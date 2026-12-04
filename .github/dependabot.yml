@@ -1,0 +1,42 @@
+version: 2
+
+# Actions, Python packages and the base image. The cooldown keeps anything
+# released in the last seven days from being offered.
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+    open-pull-requests-limit: 3
+
+  # This reads pyproject.toml, not the .lock files, so only the direct runtime
+  # dependencies are offered. A bump that touches only pyproject.toml leaves
+  # the lock files behind, and the lock files are what gets installed: edit the
+  # pin there, run scripts/lock_hashes.py in the same pull request, and commit
+  # what it writes.
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps"
+    open-pull-requests-limit: 3
+
+  # The base image, pinned by digest. A digest never moves on its own. The
+  # cooldown reads the version, not the digest's age, so check that by hand
+  # before accepting a bump; the Dockerfile says how.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps"
+    open-pull-requests-limit: 3

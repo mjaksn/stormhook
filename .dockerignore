@@ -1,0 +1,27 @@
+# The Dockerfile copies six things by name: the two lock files it installs,
+# pyproject.toml, the readme and licence the build reads, and the package.
+# Everything else is kept out of the build context.
+
+.venv/
+.venv-*/
+venv/
+.git/
+.github/
+.claude/
+.idea/
+.vscode/
+tests/
+docs/
+scripts/
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+*.local.toml
+*.local.yaml
+/data/

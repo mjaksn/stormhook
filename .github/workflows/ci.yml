@@ -1,0 +1,120 @@
+name: CI
+
+# On pull requests, on pushes to main after a merge, and on demand. The
+# pull_request trigger is what a ruleset can require; a dispatched run's checks
+# do not enter a pull request's status rollup.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - name: install, every file checked against its hash
+        run: |
+          pip install --require-hashes --only-binary :all: -r requirements-dev.lock -r requirements-build.lock
+          pip install --no-deps --no-build-isolation -e .
+      - name: ruff
+        run: ruff check .
+      - name: ruff format
+        run: ruff format --check .
+      - name: mypy
+        run: mypy stormhook tests
+
+  test:
+    name: tests ${{ matrix.python }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # The floor in pyproject.toml up to the version the image runs.
+        python: ["3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: install, every file checked against its hash
+        run: |
+          pip install --require-hashes --only-binary :all: -r requirements-dev.lock -r requirements-build.lock
+          pip install --no-deps --no-build-isolation -e .
+          pip check
+      - name: run the suite
+        run: pytest
+
+  docker:
+    name: the image builds and starts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: build it
+        # amd64 only and no push: this proves the Dockerfile still builds and
+        # the image still starts. The arm legs build under emulation, which
+        # takes minutes, and belong to a release workflow when there is one.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: stormhook:ci
+      - name: start it and ask it how it is
+        run: |
+          docker run --detach --name probe --publish 5002:5002 stormhook:ci
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:5002/health > health.json; then
+              break
+            fi
+            sleep 1
+          done
+          cat health.json
+          docker logs probe
+          test -s health.json || {
+            echo "::error::the container never answered on /health"
+            exit 1
+          }
+      - name: it must be running as the unprivileged user
+        # A change that dropped USER from the Dockerfile would still build,
+        # start and pass everything above.
+        run: |
+          who="$(docker exec probe id --user --name)"
+          echo "running as $who"
+          [ "$who" = "stormhook" ] || {
+            echo "::error::the container is running as $who, not stormhook"
+            exit 1
+          }
+
+  gate:
+    name: gate
+    # The one check for the ruleset on main to require. It runs whatever the
+    # others did, so a failure upstream is reported here rather than leaving
+    # the gate skipped and the requirement satisfied by default.
+    if: always()
+    needs: [lint, test, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - name: every job must have succeeded
+        run: |
+          echo "lint   ${{ needs.lint.result }}"
+          echo "test   ${{ needs.test.result }}"
+          echo "docker ${{ needs.docker.result }}"
+          [ "${{ needs.lint.result }}"   = "success" ] || exit 1
+          [ "${{ needs.test.result }}"   = "success" ] || exit 1
+          [ "${{ needs.docker.result }}" = "success" ] || exit 1
