@@ -227,7 +227,7 @@ per platform:
 
 ```
 pip install --dry-run --ignore-installed --only-binary :all: --target <scratch> \
-  --python-version 3.14 --platform manylinux_2_31_armv7l --platform manylinux_2_28_armv7l \
+  --python-version 3.15 --platform manylinux_2_31_armv7l --platform manylinux_2_28_armv7l \
   --platform manylinux_2_17_armv7l --platform manylinux2014_armv7l <every runtime pin>
 ```
 
@@ -239,8 +239,8 @@ is in the runtime lock with nothing in the code using it.
 
 ## Environment
 
-- Python 3.12 or later. The image runs 3.14 (`python:3.14.9-slim`, pinned by
-  digest); CI tests 3.12, 3.13 and 3.14 on Ubuntu and Windows.
+- Python 3.12 or later. The image runs 3.15 (`python:3.15.1-slim`, pinned by
+  digest); CI tests 3.12, 3.13, 3.14 and 3.15 on Ubuntu and Windows.
 - The service listens on port 5002, not readerboard's 5001, because both are meant
   to run on the same Raspberry Pi.
 
@@ -268,7 +268,7 @@ Every command here was run in this checkout on 2026-12-03, on Python 3.12.10 and
 | Type check | `mypy stormhook tests` | strict, clean |
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002 |
 | Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 stormhook` | amd64 built, healthy, runs as `stormhook` |
-| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | built under emulation from wheels alone (only stormhook itself was built), about a minute; runs |
+| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.14, built under emulation from wheels alone (only stormhook itself was built), about a minute, and ran. On 3.15 not rebuilt yet: the wheels-only dry run above passes for arm/v7, arm64 and amd64 |
 
 CI runs the same, and adds Linux and Python 3.13, which were not run locally: lint,
 the test matrix and the image probe, all summarised by one job named `gate`, which is

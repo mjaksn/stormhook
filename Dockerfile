@@ -11,9 +11,9 @@
 #
 # A patch tag rather than a rolling one, and not the newest patch: the newest is
 # rebuilt while it is current, so its digest may be days old, and nothing that
-# young is used here. 3.14.9-slim's digest was last pushed on 2026-10-24, 41
-# days before it was pinned; 3.14.10-slim's had been pushed 6 days before.
-# Check the digest's age, not the version's, when moving this.
+# young is used here. 3.15.1-slim's digest was last pushed on 2026-10-24, 41
+# days before it was pinned. Check the digest's age, not the version's, when
+# moving this.
 FROM python:3.15.1-slim@sha256:533b0b2f9b5d46fd097091cf826f27902f1d6c3bca714b6dc74551356aa97a51 AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
