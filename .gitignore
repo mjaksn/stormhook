@@ -1,0 +1,39 @@
+# Python build output and tool caches.
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Virtual environments.
+.venv/
+venv/
+
+# Local configuration and state. These hold the things that must never reach
+# the repository: the home location the service watches, the webhook URLs it
+# calls (whose ids are the whole of their authentication), and the record of
+# what it has sent. Examples belong in a tracked file with an invented location.
+.env
+*.local.toml
+*.local.yaml
+/data/
+
+# PyCharm keeps per-machine state in .idea beside the shared run
+# configurations, so everything there is ignored and only runConfigurations is
+# let back through. The negation needs the /* on the line above it, because git
+# will not descend into a directory it has already ignored.
+.idea/*
+!.idea/runConfigurations/
+
+# Agent tooling scratch. A worktree is a checkout of this repository living
+# inside it, which git would otherwise try to record as a nested repo, and
+# settings.local.json is per-user. A shared .claude/settings.json is
+# deliberately not ignored, so one can still be committed if ever wanted.
+.claude/worktrees/
+.claude/settings.local.json
