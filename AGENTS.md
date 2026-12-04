@@ -152,8 +152,24 @@ Two collisions to keep straight:
 - **It runs on the same Raspberry Pi as readerboard, or one at least as new.** Every
   runtime dependency must publish wheels for each architecture the image targets; this
   is the constraint most likely to rule a library out.
-- The user interface for configuring triggers and targets is central to the project.
-  How it is built is not yet decided.
+- **The configuration UI is central to the project, and server-rendered.** FastAPI
+  renders Jinja2 pages; htmx adds in-place updates such as a test's live result. htmx
+  is one vendored file, checked against the npm registry's integrity value and served
+  from the image, never from a CDN; there is no npm build chain.
+- **The UI is behind a password login.** One local user. The password is hashed with
+  the standard library's `hashlib.scrypt` and kept in `secrets.toml`; the session is a
+  signed, `HttpOnly`, `SameSite=Strict` cookie, and every form that changes anything
+  also carries a CSRF token. Until a password is set, the UI shows only the page that
+  sets one, and that page asks for a one-time setup code stormhook prints to its log at
+  start, so whoever reaches the port first on the LAN cannot claim it. The callback and
+  health endpoints are not behind the login; the callback token is its own
+  authentication.
+- **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host
+  and the last four characters of the webhook id) and the SMTP password not at all. A
+  field can be replaced, never read back in full.
+- **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
+  whole, atomically (write a temporary file, then rename). Hand edits work while
+  stormhook is stopped, but comments and layout are not kept across a UI save.
 
 ## Data sensitivity: Level 2
 

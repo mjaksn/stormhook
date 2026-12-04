@@ -285,7 +285,10 @@ read:
   the service's user only, and nothing stormhook logs or displays prints it in full.
 
 Each setting lives in exactly one of the two; a setting in the wrong file is a
-configuration error, not a value to merge. Examples use an invented location.
+configuration error, not a value to merge. The UI owns both files and rewrites them
+whole, so hand edits made while stormhook is stopped are read, but their comments and
+layout do not survive the next save. `secrets.toml` also holds the UI password's scrypt
+hash. Examples use an invented location.
 
 ### Global
 
