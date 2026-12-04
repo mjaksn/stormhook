@@ -1,0 +1,345 @@
+# Payload and configuration: draft for review
+
+Status: **draft, 2026-12-04.** Nothing here is built. It turns the decisions in
+`AGENTS.md` and the findings in `docs/research/` into a concrete payload schema and
+configuration model, and ends with the questions that need an answer before code. Field
+names and examples are proposals; "delivery" is a working name for one sent request.
+
+## The model in one paragraph
+
+A **source** (NWS alerts, NWS forecast, SPC outlook, SPC mesoscale discussion) turns
+what it fetches into **items**, each with a stable identity. A **trigger** is a
+condition on one source's items. Whenever the condition becomes true for an item, the
+trigger **starts** for it; while it stays true and the item changes, it **updates**;
+when it stops being true, or the item disappears, it **ends**. Each transition the
+trigger is configured to report becomes one **delivery**: a JSON payload sent to the
+trigger's **target**. A trigger that expects a **callback** waits for the receiving
+automation to confirm each delivery.
+
+### One shape for both kinds of trigger (proposal)
+
+`AGENTS.md` says two trigger shapes are needed: one that follows a state (a warning in
+effect) and one that fires once when a threshold is crossed (tomorrow's outlook reaching
+Enhanced). This draft treats them as one shape, a condition with three transitions, and
+lets each trigger choose which transitions it reports:
+
+| Trigger | Reports | Behaves as |
+| --- | --- | --- |
+| Tornado warning covers the point | started, updated, ended | follows the state |
+| Tomorrow's outlook Enhanced or higher | started | fires once when crossed |
+| Tomorrow's outlook Enhanced or higher | started, ended | fires when crossed, and again if it is downgraded below |
+
+One engine, one payload shape, and the threshold trigger gains a useful option (tell me
+when the risk goes away, so the reminders can stop) for nothing.
+
+## The payload
+
+Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant fills
+`trigger.json` only for a JSON content type). The body:
+
+```json
+{
+  "schema": "stormhook.delivery/1",
+  "delivery": {
+    "id": "dlv_6Jx3TqkV9Rz2mWbN4cA8",
+    "attempt": 1,
+    "sent_at": "2026-12-04T21:43:09Z",
+    "test": false,
+    "callback": {
+      "url": "http://192.0.2.10:5002/callbacks/cb_q8Lr2...",
+      "expires_at": "2026-12-04T21:48:09Z"
+    }
+  },
+  "trigger": {
+    "id": "tornado-warning",
+    "name": "Tornado warning at home"
+  },
+  "transition": "started",
+  "item": {
+    "source": "nws.alerts",
+    "id": "KSHV.TO.W.0060.2026",
+    "...": "source-specific fields, below"
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | Name and major version of this format. A change that could break a receiver bumps the number; adding a field does not. |
+| `delivery.id` | Unique per delivery and **the same on every retry of it**, so it is the idempotency key. |
+| `delivery.attempt` | 1 on the first send, counting up on retries. |
+| `delivery.test` | `true` for a test sent from the UI. A receiver should do something visible but harmless. |
+| `delivery.callback` | `null` unless the trigger expects a callback. `url` holds a single-use token and is a secret; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. |
+| `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people. |
+| `transition` | `started`, `updated` or `ended`. |
+| `item` | The thing the trigger is about, as of this delivery. `item.source` says which of the shapes below it has. |
+
+Deliberately absent: the configured latitude and longitude. The receiver already knows
+where home is, and leaving coordinates out keeps them out of every log and history the
+receiver keeps.
+
+Every timestamp is UTC in ISO 8601 with a `Z`. Where a calendar date matters, an item
+also carries a `local_date` in the location's time zone.
+
+### `item` for `nws.alerts`
+
+```json
+{
+  "source": "nws.alerts",
+  "id": "KSHV.TO.W.0060.2026",
+  "event": "Tornado Warning",
+  "significance": "warning",
+  "headline": "Tornado Warning issued December 3 at 3:43PM CST until December 3 at 4:30PM CST by NWS Shreveport LA",
+  "severity": "Extreme",
+  "urgency": "Immediate",
+  "certainty": "Observed",
+  "issued_at": "2026-12-03T21:43:00Z",
+  "expires_at": "2026-12-03T22:30:00Z",
+  "ends_at": "2026-12-03T22:30:00Z",
+  "office": "KSHV",
+  "area": "De Soto, LA; Sabine, LA",
+  "description": "...",
+  "instruction": "...",
+  "tags": {
+    "tornado_detection": "RADAR INDICATED",
+    "max_hail_size_in": 1.0,
+    "max_wind_gust_mph": null
+  },
+  "vtec_action": "CON",
+  "message_id": "urn:oid:2.49.0.1.840.0....001.1",
+  "url": "https://api.weather.gov/alerts/urn:oid:..."
+}
+```
+
+- `id` is the VTEC office, phenomena, significance and event number, plus the year,
+  which is what stays the same across a warning's updates. A product without VTEC (a
+  Special Weather Statement) uses its message id and ends at `expires_at`.
+- `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
+  significance letter.
+- `ends_at` can be `null` (some flood warnings run "until further notice").
+- `tags` normalises the NWS `parameters` that matter for decisions into typed values;
+  any it does not carry are `null`.
+- On `ended`, the item is the last version stormhook saw. The NWS gives no reliable
+  cancellation message in the active feed, so an `ended` item carries
+  `"end_reason": "gone"`, or `"expired"` when `expires_at` has passed.
+
+### `item` for `spc.outlook`
+
+```json
+{
+  "source": "spc.outlook",
+  "id": "categorical/2026-12-05T12:00Z",
+  "product": "categorical",
+  "local_date": "2026-12-05",
+  "valid_from": "2026-12-05T12:00:00Z",
+  "valid_to": "2026-12-06T12:00:00Z",
+  "outlook_day": 2,
+  "issued_at": "2026-12-04T17:11:00Z",
+  "category": { "label": "ENH", "level": 3, "name": "Enhanced Risk" },
+  "previous_category": { "label": "SLGT", "level": 2, "name": "Slight Risk" },
+  "url": "https://www.spc.noaa.gov/products/outlook/day2otlk.html"
+}
+```
+
+- `id` is the product and the period's start, so the same day keeps one identity as it
+  moves from the Day 3 file through Day 2 to the Day 1 updates. `outlook_day` says which
+  file this version came from.
+- `category.level` is the familiar 1 to 5 ladder (TSTM is 0), not SPC's internal DN
+  value, which a receiver should never need.
+- For the probabilistic products, `category` is replaced by
+  `"probability": { "percent": 15, "conditional_intensity": "CIG1" }`.
+- `previous_category` is `null` the first time the period is seen.
+
+### `item` for `spc.md`
+
+```json
+{
+  "source": "spc.md",
+  "id": "2026-2484",
+  "number": 2484,
+  "concerning": "Tornado Watch 707",
+  "valid_from": "2026-12-04T00:21:00Z",
+  "valid_to": "2026-12-04T01:45:00Z",
+  "watch_probability_percent": 40,
+  "url": "https://www.spc.noaa.gov/products/md/md2484.html"
+}
+```
+
+`watch_probability_percent` is `null` when the discussion gives none, which includes
+one about an existing watch.
+
+### `item` for `nws.forecast`
+
+```json
+{
+  "source": "nws.forecast",
+  "id": "min_temperature/2026-12-05",
+  "metric": "min_temperature",
+  "value": 27,
+  "unit": "F",
+  "at": "2026-12-05T12:00:00Z",
+  "local_date": "2026-12-05",
+  "forecast_updated_at": "2026-12-04T19:02:11Z",
+  "url": "https://api.weather.gov/gridpoints/OUN/100,83"
+}
+```
+
+A forecast item is the forecast's extreme for one metric over one window, so "freezing
+in the next 24 hours" starts when a forecast below the threshold appears, updates as the
+value moves, and ends if a later forecast lifts it back above. `value` is in the unit the
+trigger was configured with.
+
+## The callback
+
+`POST {callback.url}` with any body or none. stormhook answers:
+
+| Status | When |
+| --- | --- |
+| 204 | Accepted, in time or late. Late ones are recorded as late and send the all-clear. |
+| 404 | No such token, or it was already used. |
+
+A minimal Home Assistant automation, for illustration only (check the syntax against
+the Home Assistant version in use):
+
+```yaml
+rest_command:
+  stormhook_confirm:
+    url: "{{ url }}"
+    method: post
+
+automation:
+  - alias: Tornado warning from stormhook
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret stormhook_tornado_webhook
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - if: "{{ trigger.json.delivery.callback is not none }}"
+        then:
+          - action: rest_command.stormhook_confirm
+            data:
+              url: "{{ trigger.json.delivery.callback.url }}"
+      # ... then whatever the automation is for
+```
+
+Confirming first means the callback proves the automation started, which is what was
+decided. An automation that wants to confirm only after its real work has finished can
+move the call to the end, at the cost of a slow action looking like a failure.
+
+## Delivery rules
+
+- **Retries** happen only when the request itself fails: connection refused, timeout,
+  or a 5xx, 408 or 429. Proposed: three attempts with backoff over about two minutes.
+  Any other 4xx is a configuration error and is not retried; a 405 or 400 from Home
+  Assistant means a wrong method or a proxy misconfiguration.
+- **A 2xx means only "the receiver answered".** Without a callback, that is all
+  stormhook ever claims.
+- **Order** is kept per item and trigger: an `updated` is never sent before its
+  `started`, and nothing for an item follows its `ended`.
+- **After a restart** stormhook reconciles rather than replays: items that vanished
+  while it was down get their `ended`, items that appeared get their `started`, and
+  nothing already delivered is sent again.
+
+## Configuration
+
+Three kinds of thing, all written by the UI to a local file a person can still read
+and back up. Examples use an invented location.
+
+### Global
+
+```toml
+[location]
+latitude = 35.2226
+longitude = -97.4395
+
+[contact]
+# Required before any source is polled. Sent only to sources that ask (the NWS API).
+email = "someone@example.com"
+
+[callbacks]
+# How the receiver reaches stormhook. Required if any trigger expects a callback.
+base_url = "http://192.0.2.10:5002"
+timeout_seconds = 300
+
+[email]
+to = "someone@example.com"
+from = "stormhook@example.com"
+smtp_host = "smtp.example.com"
+smtp_port = 587
+security = "starttls"   # "starttls", "tls" or "none"
+username = "stormhook@example.com"
+password = "..."        # a secret
+
+[staleness]
+# How long a source may go without a successful fetch before the failure email.
+nws_alerts_minutes = 10
+nws_forecast_minutes = 180
+spc_outlook_minutes = 120
+spc_md_minutes = 30
+```
+
+### Targets
+
+```toml
+[[targets]]
+id = "ha-tornado"
+name = "Home Assistant: tornado automation"
+url = "http://homeassistant.local:8123/api/webhook/..."   # a secret
+```
+
+### Triggers
+
+```toml
+[[triggers]]
+id = "tornado-warning"
+name = "Tornado warning at home"
+enabled = true
+target = "ha-tornado"
+expect_callback = true
+report = ["started", "updated", "ended"]
+source = "nws.alerts"
+events = ["Tornado Warning"]
+
+[[triggers]]
+id = "severe-tomorrow"
+name = "Enhanced risk or higher tomorrow"
+enabled = true
+target = "ha-prep-reminders"
+expect_callback = false
+report = ["started", "ended"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"          # "today", "tomorrow" or "day_after_tomorrow"
+at_least = "ENH"
+
+[[triggers]]
+id = "freeze-24h"
+name = "Freeze in the next 24 hours"
+enabled = true
+target = "ha-freeze"
+expect_callback = false
+report = ["started"]
+source = "nws.forecast"
+metric = "min_temperature"
+below = 32
+unit = "F"
+within_hours = 24
+```
+
+`day = "tomorrow"` means the SPC period that starts at 12Z on tomorrow's local date,
+as decided; the payload's `valid_from` and `valid_to` say exactly which.
+
+## Questions before code
+
+1. **One trigger shape** with selectable transitions, as proposed above, in place of two
+   kinds of trigger?
+2. **One target per trigger?** Still open in `AGENTS.md`. One keeps the model and the
+   callback simple (one callback per delivery); Home Assistant can fan out itself.
+3. **Secrets**: target URLs, the SMTP password and callback tokens in the same file as
+   everything else, or in a separate secrets file (or environment variables) so the main
+   file can be backed up and shared freely?
+4. **Units**: US customary by default with a per-trigger `unit`, as drafted?
+5. **"Delivery"** as the name for one sent request and its outcome, which the payload
+   now uses?
+6. **No coordinates in the payload**, as drafted?
