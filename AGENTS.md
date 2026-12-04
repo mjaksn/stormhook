@@ -89,19 +89,25 @@ with its outcome is called in a history view.
   the trigger's real payload, with a test marker the receiver can check. For a trigger
   that does not expect a callback, the UI says only that the receiver answered, because
   Home Assistant answers 200 whether or not an automation exists or ran. For one that
-  does, the test waits for the callback and reports whether the automation confirmed.
+  does, the test waits for the callback and reports whether the automation confirmed it
+ran successfully.
 - **A trigger can expect a callback**, set per trigger, so that a 200 from Home
   Assistant is not taken as proof an automation ran. It is for triggers whose silent
   failure matters (a tornado warning); a nice-to-have trigger leaves it off, so a
   transient failure there makes no noise.
   - Each delivery from such a trigger carries a callback URL holding a random,
-    single-use token. The automation's first action POSTs to it, from Home Assistant
+    single-use token. The automation's last action POSTs to it, from Home Assistant
     with a `rest_command` given the URL from `trigger.json`. The token is the whole of
     the authentication, so it is treated like a target URL: never logged in full.
   - Every delivery the trigger makes expects one, its started, updated and ended
     transitions alike.
-  - A callback confirms that the automation started, not that every action in it
-    succeeded.
+  - **A callback means the automation ran and, as far as it can tell, everything in it
+    succeeded.** It is sent last, after the automation has checked the results it can
+    check, such as the response of a third-party notification service it relied on. An
+    automation that sees a failure does not call back, and the missing callback is
+    what reports it. stormhook takes the callback at its word and cannot verify it.
+  - The timeout therefore has to cover the automation's whole run, not only its
+    start, including any waits or retries inside it.
   - No callback within the timeout means an email, not a resend. The webhook is resent
     only when the request itself fails; resending on a missing callback could run an
     automation twice when only the callback was lost.

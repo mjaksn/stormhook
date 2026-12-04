@@ -215,17 +215,29 @@ automation:
         allowed_methods: [POST]
         local_only: true
     actions:
+      # ... first, whatever the automation is for. Check the result of anything
+      # whose failure matters, such as a third-party notification service's
+      # response, and stop if it failed.
       - if: "{{ trigger.json.delivery.callback is not none }}"
         then:
           - action: rest_command.stormhook_confirm
             data:
               url: "{{ trigger.json.delivery.callback.url }}"
-      # ... then whatever the automation is for
 ```
 
-Confirming first means the callback proves the automation started, which is what was
-decided. An automation that wants to confirm only after its real work has finished can
-move the call to the end, at the cost of a slow action looking like a failure.
+The callback is the automation's last action and means it ran and, as far as it can
+tell, everything in it succeeded. Two things make that work in Home Assistant:
+
+- An action that raises an error stops the automation by default, so the callback is
+  never reached and the missing callback reports the failure. An action marked
+  `continue_on_error: true` defeats this, and should not be used before the callback
+  on anything that matters.
+- Some services report success without having delivered anything. Where an action
+  returns a response (`response_variable`), the automation should check it before
+  calling back. stormhook can only take the callback at its word.
+
+`callbacks.timeout_seconds` has to cover the automation's whole run, including any
+delays or retries inside it.
 
 ## Delivery rules
 
@@ -343,3 +355,7 @@ as decided; the payload's `valid_from` and `valid_to` say exactly which.
 5. **"Delivery"** as the name for one sent request and its outcome, which the payload
    now uses?
 6. **No coordinates in the payload**, as drafted?
+7. **An explicit failure callback?** An automation that detects a failure could POST
+   `{"status": "failed", "reason": "..."}` to the same URL, so the failure email goes out
+   at once, carrying the reason, instead of after the timeout. Silence would still mean
+   failure; this only makes a known failure faster and clearer.
