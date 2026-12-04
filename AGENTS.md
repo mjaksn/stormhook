@@ -18,12 +18,20 @@ exists; the Commands section covers what does.
 
 ## The one action
 
-**The only thing stormhook ever does in response to data is send an HTTP request with
-a JSON payload to a configured URL.** This rule exists to stop scope creep and is a
-boundary, not a starting point. stormhook does not drive a sign, send a phone
-notification, remind anyone of anything or call any other service's API directly.
-Outcomes are decided by whatever receives the request, usually a Home Assistant
-automation, which is where that complexity belongs.
+**The only thing stormhook ever does in response to weather data is send an HTTP
+request with a JSON payload to a configured URL.** This rule exists to stop scope
+creep and is a boundary, not a starting point. stormhook does not drive a sign, send a
+phone notification, remind anyone of anything or call any other service's API
+directly. Outcomes are decided by whatever receives the request, usually a Home
+Assistant automation, which is where that complexity belongs.
+
+**One exception, and it is narrow: email about stormhook's own health.** stormhook
+sends email through a user-provided SMTP connection only to report that stormhook
+itself is failing: a callback that did not arrive or reported a failure, a delivery
+that could not be made, a source that has gone stale, and the follow-up when a late
+callback does arrive. Email is never a target, no trigger can choose it, and no
+weather data is ever reported by it. A request to let a trigger send email is a
+request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -33,7 +41,9 @@ building it, and suggest how the receiver could do it from the payload instead.
 | Term | Meaning |
 | --- | --- |
 | **trigger** | A configured condition on the data, such as "a tornado warning covers my location" or "the forecast calls for freezing temperatures in the next 24 hours". A trigger **fires** when its condition is met and **calls** its target. Triggers can be enabled and disabled. |
-| **target** | The webhook URL a trigger calls, configured once and referred to by name. |
+| **target** | The webhook URL a trigger calls, configured once and referred to by name. A trigger has exactly one. |
+| **delivery** | One request sent to a target, with its outcome: answered, failed, and for a trigger that expects one, confirmed, confirmed late, reported failed or never confirmed. |
+| **callback** | A request the receiving automation sends back to stormhook, as its last action, to say it ran and everything in it succeeded. Triggers that expect one say so per trigger. |
 
 Two collisions to keep straight:
 
@@ -44,9 +54,6 @@ Two collisions to keep straight:
   Service and the Storm Prediction Center. Do not use any of them as names for
   stormhook's own concepts.
 
-Still open: whether a trigger may have more than one target, and what one sent request
-with its outcome is called in a history view.
-
 ## Decisions so far
 
 - **Location is a latitude and longitude supplied by the user.** Everything else the
@@ -56,10 +63,13 @@ with its outcome is called in a history view.
   extended, cancelled, expired. Triggers act on changes to those items, not on raw poll
   responses, so that an update is not mistaken for a new event and a restart does not
   fire anything a second time.
-- **Both trigger shapes are needed.** Some follow a state for as long as it lasts (a
-  warning in effect) and the payload must say which transition it reports: started,
-  updated or ended. Others fire once when a threshold is crossed (an outlook category
-  reaching a level).
+- **There is one shape of trigger**, and it covers both behaviours needed: following a
+  state for as long as it lasts (a warning in effect) and firing once when a threshold
+  is crossed (an outlook category reaching a level). A trigger's condition starts,
+  updates and ends per item; each trigger chooses which of those transitions it
+  reports, and the payload says which one it is.
+- **A trigger has exactly one target.** One delivery, one callback to track; a Home
+  Assistant automation can fan out to several actions itself.
 - **Watches are handled as well as warnings.**
 - **The first version reads four sources**: NWS alerts, NWS gridpoint forecasts (for
   threshold triggers such as a freeze), SPC convective outlooks for Days 1 to 3, and SPC
@@ -77,16 +87,63 @@ with its outcome is called in a history view.
   hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
   no dependence on NOAA's ArcGIS point query service.
 - **Testing a target sends a realistic payload flagged as a test**: shaped exactly like
-  the trigger's real payload, with a test marker the receiver can check. The UI says
-  only that the receiver answered, because Home Assistant answers 200 whether or not an
-  automation exists or ran.
+  the trigger's real payload, with a test marker the receiver can check. For a trigger
+  that does not expect a callback, the UI says only that the receiver answered, because
+  Home Assistant answers 200 whether or not an automation exists or ran. For one that
+  does, the test waits for the callback and reports whether the automation confirmed it
+  ran successfully.
+- **A trigger can expect a callback**, set per trigger, so that a 200 from Home
+  Assistant is not taken as proof an automation ran. It is for triggers whose silent
+  failure matters (a tornado warning); a nice-to-have trigger leaves it off, so a
+  transient failure there makes no noise.
+  - Each delivery from such a trigger carries a callback URL holding a random,
+    single-use token. The automation's last action POSTs to it, from Home Assistant
+    with a `rest_command` given the URL from `trigger.json`. The token is the whole of
+    the authentication, so it is treated like a target URL: never logged in full.
+  - Every delivery the trigger makes expects one, its started, updated and ended
+    transitions alike.
+  - **A callback means the automation ran and, as far as it can tell, everything in it
+    succeeded.** It is sent last, after the automation has checked the results it can
+    check, such as the response of a third-party notification service it relied on. An
+    automation that sees a failure does not call back, and the missing callback is
+    what reports it. stormhook takes the callback at its word and cannot verify it.
+  - The timeout therefore has to cover the automation's whole run, not only its
+    start, including any waits or retries inside it.
+  - No callback within the timeout means an email, not a resend. The webhook is resent
+    only when the request itself fails; resending on a missing callback could run an
+    automation twice when only the callback was lost.
+  - An automation that detects a failure may say so, optionally, with a callback whose
+    body is `{"status": "failed", "reason": "..."}`. The failure email then goes out at
+    once with the reason, as plain text. Silence still means failure; the explicit
+    form only makes a known failure faster and clearer.
+  - A callback that arrives after the timeout is recorded as late. A late success sends
+    a short all-clear after the failure email; a late failure sends a follow-up with its
+    reason.
+  - The receiver has to be able to reach stormhook's callback endpoint, which is the
+    service's one inbound surface besides its own UI and health check.
+- **The failure email covers three things**: a callback that was missed or reported a
+  failure, a delivery to a callback-expecting trigger's target that could not be made
+  after its retries (refused, timed out or an error status), and a source that has not
+  been fetched successfully for too long. Delivery failures on triggers that expect no
+  callback are not emailed; they show in the delivery history and the health check.
+- **Emails are batched.** When Home Assistant or the network is down, every delivery
+  fails at once; that is one email describing the outage, not one per delivery.
+- **The callback timeout, the email destination and the SMTP settings are global**,
+  not per trigger. Email goes through the standard library's `smtplib`, so it adds no
+  dependency.
+- **Configuration is two local files.** `config.toml` holds nothing secret or personal
+  and can be backed up and shared freely. `secrets.toml` holds target URLs, SMTP
+  credentials, the contact and email addresses and the location, readable by the
+  service's user only. Each setting lives in exactly one of them.
 - **A contact address is required before any source is polled.** NWS asks for one in
   the User-Agent. It is personal data: it lives only in local configuration, and it is
   sent only to sources whose policy asks for it, never to targets.
 - **The payload is a fixed, documented, versioned schema.** Users do not template it;
   the receiver reshapes it. It carries the item's stable identity and expiry so the
   receiver can manage its own state, and an idempotency key per request so a retry can
-  be recognised.
+  be recognised. It never carries the configured coordinates: the receiver knows
+  where home is. Units are US customary by default, with a per-trigger override.
+  `docs/design/payload-and-config.md` holds the schema and the configuration model.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.
@@ -95,8 +152,24 @@ with its outcome is called in a history view.
 - **It runs on the same Raspberry Pi as readerboard, or one at least as new.** Every
   runtime dependency must publish wheels for each architecture the image targets; this
   is the constraint most likely to rule a library out.
-- The user interface for configuring triggers and targets is central to the project.
-  How it is built is not yet decided.
+- **The configuration UI is central to the project, and server-rendered.** FastAPI
+  renders Jinja2 pages; htmx adds in-place updates such as a test's live result. htmx
+  is one vendored file, checked against the npm registry's integrity value and served
+  from the image, never from a CDN; there is no npm build chain.
+- **The UI is behind a password login.** One local user. The password is hashed with
+  the standard library's `hashlib.scrypt` and kept in `secrets.toml`; the session is a
+  signed, `HttpOnly`, `SameSite=Strict` cookie, and every form that changes anything
+  also carries a CSRF token. Until a password is set, the UI shows only the page that
+  sets one, and that page asks for a one-time setup code stormhook prints to its log at
+  start, so whoever reaches the port first on the LAN cannot claim it. The callback and
+  health endpoints are not behind the login; the callback token is its own
+  authentication.
+- **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host
+  and the last four characters of the webhook id) and the SMTP password not at all. A
+  field can be replaced, never read back in full.
+- **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
+  whole, atomically (write a temporary file, then rename). Hand edits work while
+  stormhook is stopped, but comments and layout are not kept across a UI save.
 
 ## Data sensitivity: Level 2
 
@@ -203,8 +276,8 @@ the only check the ruleset on `main` should require.
 
 Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
 propose bumps for the two direct runtime dependencies only (UNVERIFIED until its first
-run here). The dev tools and every transitive pin move by
-hand, and a Dependabot bump needs `scripts/lock_hashes.py` run in the same pull request.
+run here). The dev tools and every transitive pin move by hand, and a Dependabot bump
+needs `scripts/lock_hashes.py` run in the same pull request.
 
 ## Testing
 
