@@ -59,17 +59,18 @@ of depending on a second service.
 have wheels for arm/v7, arm64 and amd64 on `python:3.13-slim`. argon2, cryptography,
 shapely and Alpine are out. htmx can be vendored as one file under 0BSD.
 
-## Decisions this leaves for the author
+## Decisions taken from it
 
-1. Which sources are in the first version. NWS alerts and SPC outlooks are the two use
-   cases; NWS forecast thresholds (such as a freeze) come from the same API cheaply.
-2. Whether "tomorrow" means the SPC period described above or a local calendar day,
-   which no SPC product describes exactly.
-3. Local point-in-polygon on product files, or the official ArcGIS point query services,
-   for SPC and the WPC products.
-4. Licence-restricted sources. Blitzortung forbids use in storm warning systems and is
-   excluded by its own terms. Open-Meteo's free tier is non-commercial only. AirNow asks
-   for its data to be passed on unaltered and marked preliminary.
-5. What a "test target" button should promise, given what a 200 does and does not prove.
-6. Whether the User-Agent carries a contact address, which NWS recommends. A
-   user-configurable field, empty by default, keeps the choice with each user.
+Settled by the author on 2026-12-03 and recorded in `AGENTS.md`:
+
+1. **First version sources**: NWS alerts, NWS gridpoint forecasts, SPC convective
+   outlooks for Days 1 to 3, and SPC mesoscale discussions.
+2. **"Tomorrow"** is the SPC period starting 12Z that date, with the exact valid window
+   in the payload, not an approximated calendar day.
+3. **Point-in-polygon is local**, on the product GeoJSON, with no ArcGIS dependency.
+4. **Only sources usable without a key or conditions.** Blitzortung, Open-Meteo's free
+   tier and AirNow are out.
+5. **Testing a target** sends a realistic payload flagged as a test, and the UI claims
+   only that the receiver answered.
+6. **A contact address is required** before polling, sent only to sources that ask
+   for one.
