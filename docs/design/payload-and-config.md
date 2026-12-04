@@ -1,9 +1,9 @@
-# Payload and configuration: draft for review
+# Payload and configuration
 
-Status: **draft, 2026-12-04.** Nothing here is built. It turns the decisions in
-`AGENTS.md` and the findings in `docs/research/` into a concrete payload schema and
-configuration model, and ends with the questions that need an answer before code. Field
-names and examples are proposals; "delivery" is a working name for one sent request.
+Status: **design, decided 2026-12-04; nothing here is built yet.** It turns the
+decisions in `AGENTS.md` and the findings in `docs/research/` into a concrete payload
+schema and configuration model. The decisions it rests on are listed at the end. Field
+names and examples are still open to change until the code that produces them lands.
 
 ## The model in one paragraph
 
@@ -13,15 +13,15 @@ condition on one source's items. Whenever the condition becomes true for an item
 trigger **starts** for it; while it stays true and the item changes, it **updates**;
 when it stops being true, or the item disappears, it **ends**. Each transition the
 trigger is configured to report becomes one **delivery**: a JSON payload sent to the
-trigger's **target**. A trigger that expects a **callback** waits for the receiving
-automation to confirm each delivery.
+trigger's one **target**. A trigger that expects a **callback** waits for the receiving
+automation to report that each delivery was handled successfully.
 
-### One shape for both kinds of trigger (proposal)
+### One shape for both kinds of trigger
 
-`AGENTS.md` says two trigger shapes are needed: one that follows a state (a warning in
-effect) and one that fires once when a threshold is crossed (tomorrow's outlook reaching
-Enhanced). This draft treats them as one shape, a condition with three transitions, and
-lets each trigger choose which transitions it reports:
+There are two kinds of behaviour to cover: following a state (a warning in effect) and
+firing once when a threshold is crossed (tomorrow's outlook reaching Enhanced). Both are
+one shape, a condition with three transitions, and each trigger chooses which
+transitions it reports:
 
 | Trigger | Reports | Behaves as |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
 | `delivery.id` | Unique per delivery and **the same on every retry of it**, so it is the idempotency key. |
 | `delivery.attempt` | 1 on the first send, counting up on retries. |
 | `delivery.test` | `true` for a test sent from the UI. A receiver should do something visible but harmless. |
-| `delivery.callback` | `null` unless the trigger expects a callback. `url` holds a single-use token and is a secret; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. |
+| `delivery.callback` | `null` unless the trigger expects a callback. `url` holds a single-use token and is a secret; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
 | `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people. |
 | `transition` | `started`, `updated` or `ended`. |
 | `item` | The thing the trigger is about, as of this delivery. `item.source` says which of the shapes below it has. |
@@ -186,17 +186,33 @@ one about an existing watch.
 
 A forecast item is the forecast's extreme for one metric over one window, so "freezing
 in the next 24 hours" starts when a forecast below the threshold appears, updates as the
-value moves, and ends if a later forecast lifts it back above. `value` is in the unit the
-trigger was configured with.
+value moves, and ends if a later forecast lifts it back above. `value` is in the
+trigger's own unit if it names one, or the default from `[units]` if not.
 
 ## The callback
 
-`POST {callback.url}` with any body or none. stormhook answers:
+`POST {callback.url}`. The body says how the automation went:
+
+| Body | Means |
+| --- | --- |
+| none, or `{"status": "succeeded"}` | The automation ran and, as far as it can tell, everything in it succeeded. |
+| `{"status": "failed", "reason": "..."}` | The automation ran and found that something it relied on failed. `reason` is optional, plain text, kept to its first 500 characters. |
+
+Silence until the timeout is a failure too. An explicit `failed` is optional: it only
+makes a known failure immediate and says why. The failure email goes out at once and
+carries the reason, as plain text, never rendered as markup.
+
+stormhook answers:
 
 | Status | When |
 | --- | --- |
-| 204 | Accepted, in time or late. Late ones are recorded as late and send the all-clear. |
+| 204 | Accepted, in time or late. The token is used up. |
 | 404 | No such token, or it was already used. |
+| 422 | A body stormhook cannot read. The token is not used up, so a corrected call still counts. |
+
+After the timeout, the failure email has already gone. A late `succeeded` is recorded
+as late and sends the all-clear; a late `failed` is recorded and sends a short
+follow-up carrying the reason.
 
 A minimal Home Assistant automation, for illustration only (check the syntax against
 the Home Assistant version in use):
@@ -224,6 +240,10 @@ automation:
             data:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
+
+To report a failure explicitly, give the `rest_command` a JSON payload and call it
+with `{"status": "failed", "reason": "..."}` from the branch that detected the failure,
+then stop.
 
 The callback is the automation's last action and means it ran and, as far as it can
 tell, everything in it succeeded. Two things make that work in Home Assistant:
@@ -255,10 +275,48 @@ delays or retries inside it.
 
 ## Configuration
 
-Three kinds of thing, all written by the UI to a local file a person can still read
-and back up. Examples use an invented location.
+Three kinds of thing, all written by the UI to two local files a person can still
+read:
+
+- `config.toml` holds everything that is neither a secret nor personal data. It is safe
+  to back up anywhere and to share when asking for help.
+- `secrets.toml` holds the rest: target URLs, the SMTP credentials, the contact and
+  email addresses, and the location, which is the user's home. It is written readable by
+  the service's user only, and nothing stormhook logs or displays prints it in full.
+
+Each setting lives in exactly one of the two; a setting in the wrong file is a
+configuration error, not a value to merge. Examples use an invented location.
 
 ### Global
+
+In `config.toml`:
+
+```toml
+[callbacks]
+# How the receiver reaches stormhook. Required if any trigger expects a callback.
+base_url = "http://192.0.2.10:5002"
+timeout_seconds = 300
+
+[email]
+smtp_host = "smtp.example.com"
+smtp_port = 587
+security = "starttls"   # "starttls", "tls" or "none"
+
+[units]
+# US customary by default; a trigger can still name its own unit.
+temperature = "F"
+speed = "mph"
+length = "in"
+
+[staleness]
+# How long a source may go without a successful fetch before the failure email.
+nws_alerts_minutes = 10
+nws_forecast_minutes = 180
+spc_outlook_minutes = 120
+spc_md_minutes = 30
+```
+
+In `secrets.toml`:
 
 ```toml
 [location]
@@ -269,35 +327,24 @@ longitude = -97.4395
 # Required before any source is polled. Sent only to sources that ask (the NWS API).
 email = "someone@example.com"
 
-[callbacks]
-# How the receiver reaches stormhook. Required if any trigger expects a callback.
-base_url = "http://192.0.2.10:5002"
-timeout_seconds = 300
-
 [email]
 to = "someone@example.com"
 from = "stormhook@example.com"
-smtp_host = "smtp.example.com"
-smtp_port = 587
-security = "starttls"   # "starttls", "tls" or "none"
 username = "stormhook@example.com"
-password = "..."        # a secret
+password = "..."
 
-[staleness]
-# How long a source may go without a successful fetch before the failure email.
-nws_alerts_minutes = 10
-nws_forecast_minutes = 180
-spc_outlook_minutes = 120
-spc_md_minutes = 30
+[targets.ha-tornado]
+url = "http://homeassistant.local:8123/api/webhook/..."
 ```
 
 ### Targets
+
+A target's name lives in `config.toml` and its URL in `secrets.toml`, joined by id:
 
 ```toml
 [[targets]]
 id = "ha-tornado"
 name = "Home Assistant: tornado automation"
-url = "http://homeassistant.local:8123/api/webhook/..."   # a secret
 ```
 
 ### Triggers
@@ -342,20 +389,18 @@ within_hours = 24
 `day = "tomorrow"` means the SPC period that starts at 12Z on tomorrow's local date,
 as decided; the payload's `valid_from` and `valid_to` say exactly which.
 
-## Questions before code
+## Decisions this rests on
 
-1. **One trigger shape** with selectable transitions, as proposed above, in place of two
-   kinds of trigger?
-2. **One target per trigger?** Still open in `AGENTS.md`. One keeps the model and the
-   callback simple (one callback per delivery); Home Assistant can fan out itself.
-3. **Secrets**: target URLs, the SMTP password and callback tokens in the same file as
-   everything else, or in a separate secrets file (or environment variables) so the main
-   file can be backed up and shared freely?
-4. **Units**: US customary by default with a per-trigger `unit`, as drafted?
-5. **"Delivery"** as the name for one sent request and its outcome, which the payload
-   now uses?
-6. **No coordinates in the payload**, as drafted?
-7. **An explicit failure callback?** An automation that detects a failure could POST
-   `{"status": "failed", "reason": "..."}` to the same URL, so the failure email goes out
-   at once, carrying the reason, instead of after the timeout. Silence would still mean
-   failure; this only makes a known failure faster and clearer.
+Settled by the author on 2026-12-04, and recorded in `AGENTS.md`:
+
+1. **One trigger shape**, a condition with started, updated and ended transitions, each
+   trigger choosing which it reports, in place of two kinds of trigger.
+2. **One target per trigger.** One delivery, one callback; a Home Assistant automation
+   can fan out to several actions itself.
+3. **Secrets and personal data in a separate file**, `secrets.toml`, so `config.toml`
+   can be backed up and shared freely.
+4. **US customary units by default**, with a per-trigger `unit`.
+5. **"Delivery"** is the name for one sent request and its outcome.
+6. **No coordinates in the payload.**
+7. **An explicit failure callback is allowed and optional.** Silence still means
+   failure.
