@@ -348,7 +348,17 @@ A target's name lives in `config.toml` and its URL in `secrets.toml`, joined by 
 [[targets]]
 id = "ha-tornado"
 name = "Home Assistant: tornado automation"
+
+[[targets]]
+id = "ha-prep-reminders"
+name = "Home Assistant: severe weather prep reminders"
+
+[[targets]]
+id = "ha-freeze"
+name = "Home Assistant: freeze warning"
 ```
+
+with a URL for each under `[targets.<id>]` in `secrets.toml`.
 
 ### Triggers
 
