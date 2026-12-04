@@ -1,6 +1,6 @@
-# The Dockerfile copies five things by name: the two lock files it installs,
-# pyproject.toml, the readme the build reads, and the package. Everything else
-# is kept out of the build context.
+# The Dockerfile copies six things by name: the two lock files it installs,
+# pyproject.toml, the readme and licence the build reads, and the package.
+# Everything else is kept out of the build context.
 
 .venv/
 .venv-*/

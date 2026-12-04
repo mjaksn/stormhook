@@ -34,7 +34,7 @@ RUN pip install --require-hashes --only-binary :all: --requirement requirements.
 # version the lock did not choose; --no-build-isolation so the wheel is built
 # with the setuptools pinned above rather than an unverified one. setuptools
 # then comes back out, since nothing needs it at run time.
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY stormhook ./stormhook
 RUN pip install --no-deps --no-build-isolation . \
     && pip uninstall --yes setuptools
@@ -44,7 +44,8 @@ FROM python:3.14.9-slim@sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a0
 
 LABEL org.opencontainers.image.title="stormhook" \
       org.opencontainers.image.description="Watches public weather data for one location and calls webhooks when configured triggers fire" \
-      org.opencontainers.image.source="https://github.com/mjaksn/stormhook"
+      org.opencontainers.image.source="https://github.com/mjaksn/stormhook" \
+      org.opencontainers.image.licenses="MIT"
 
 # A fixed UID and GID, above the range Debian hands to system accounts, so a
 # bind-mounted state directory can be given a matching owner on the host.
