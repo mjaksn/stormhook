@@ -11,8 +11,8 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: design stage. There is no code yet.** The order of work is a research round
-on the data sources, then the first code. Until then this file records decisions made,
+**Status: design stage. There is no code yet.** The research round is done and recorded
+in `docs/research/`; the first code comes next. Until then this file records decisions made,
 not behaviour that exists; nothing below has a command or a test behind it.
 
 ## The one action
@@ -59,8 +59,29 @@ with its outcome is called in a history view.
   warning in effect) and the payload must say which transition it reports: started,
   updated or ended. Others fire once when a threshold is crossed (an outlook category
   reaching a level).
-- **Watches are handled as well as warnings.** Which other products and sources are in
-  scope is for the research round.
+- **Watches are handled as well as warnings.**
+- **The first version reads four sources**: NWS alerts, NWS gridpoint forecasts (for
+  threshold triggers such as a freeze), SPC convective outlooks for Days 1 to 3, and SPC
+  mesoscale discussions. `docs/research/` holds what each actually does, checked live.
+- **Only sources whose terms permit this use without a key or conditions.** NOAA and
+  USGS data is public domain and qualifies. Blitzortung forbids use in storm warning
+  systems, Open-Meteo's free tier is non-commercial only, and AirNow needs a key and
+  imposes handling conditions; none of them is used. Record a source's terms beside the
+  code that reads it.
+- **An SPC "day" is the SPC's own period.** A trigger on the outlook for a date means the
+  period starting 12Z that date (06:00 CST, 07:00 CDT) and ending 12Z the next, and the
+  payload states the exact valid window. It is never approximated to a local calendar
+  day.
+- **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
+  hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
+  no dependence on NOAA's ArcGIS point query service.
+- **Testing a target sends a realistic payload flagged as a test**: shaped exactly like
+  the trigger's real payload, with a test marker the receiver can check. The UI says
+  only that the receiver answered, because Home Assistant answers 200 whether or not an
+  automation exists or ran.
+- **A contact address is required before any source is polled.** NWS asks for one in
+  the User-Agent. It is personal data: it lives only in local configuration, and it is
+  sent only to sources whose policy asks for it, never to targets.
 - **The payload is a fixed, documented, versioned schema.** Users do not template it;
   the receiver reshapes it. It carries the item's stable identity and expiry so the
   receiver can manage its own state, and an idempotency key per request so a retry can
