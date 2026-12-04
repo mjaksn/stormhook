@@ -18,12 +18,20 @@ exists; the Commands section covers what does.
 
 ## The one action
 
-**The only thing stormhook ever does in response to data is send an HTTP request with
-a JSON payload to a configured URL.** This rule exists to stop scope creep and is a
-boundary, not a starting point. stormhook does not drive a sign, send a phone
-notification, remind anyone of anything or call any other service's API directly.
-Outcomes are decided by whatever receives the request, usually a Home Assistant
-automation, which is where that complexity belongs.
+**The only thing stormhook ever does in response to weather data is send an HTTP
+request with a JSON payload to a configured URL.** This rule exists to stop scope
+creep and is a boundary, not a starting point. stormhook does not drive a sign, send a
+phone notification, remind anyone of anything or call any other service's API
+directly. Outcomes are decided by whatever receives the request, usually a Home
+Assistant automation, which is where that complexity belongs.
+
+**One exception, and it is narrow: email about stormhook's own health.** stormhook
+sends email through a user-provided SMTP connection only to report that stormhook
+itself is failing: a callback that did not arrive, a delivery that could not be made,
+a source that has gone stale, and the all-clear when a late callback does arrive.
+Email is never a target, no trigger can choose it, and no weather data is ever
+reported by it. A request to let a trigger send email is a request to break this
+rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -34,6 +42,7 @@ building it, and suggest how the receiver could do it from the payload instead.
 | --- | --- |
 | **trigger** | A configured condition on the data, such as "a tornado warning covers my location" or "the forecast calls for freezing temperatures in the next 24 hours". A trigger **fires** when its condition is met and **calls** its target. Triggers can be enabled and disabled. |
 | **target** | The webhook URL a trigger calls, configured once and referred to by name. |
+| **callback** | A request the receiving automation sends back to stormhook to confirm it is running. Triggers that expect one say so per trigger. |
 
 Two collisions to keep straight:
 
@@ -77,9 +86,40 @@ with its outcome is called in a history view.
   hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
   no dependence on NOAA's ArcGIS point query service.
 - **Testing a target sends a realistic payload flagged as a test**: shaped exactly like
-  the trigger's real payload, with a test marker the receiver can check. The UI says
-  only that the receiver answered, because Home Assistant answers 200 whether or not an
-  automation exists or ran.
+  the trigger's real payload, with a test marker the receiver can check. For a trigger
+  that does not expect a callback, the UI says only that the receiver answered, because
+  Home Assistant answers 200 whether or not an automation exists or ran. For one that
+  does, the test waits for the callback and reports whether the automation confirmed.
+- **A trigger can expect a callback**, set per trigger, so that a 200 from Home
+  Assistant is not taken as proof an automation ran. It is for triggers whose silent
+  failure matters (a tornado warning); a nice-to-have trigger leaves it off, so a
+  transient failure there makes no noise.
+  - Each delivery from such a trigger carries a callback URL holding a random,
+    single-use token. The automation's first action POSTs to it, from Home Assistant
+    with a `rest_command` given the URL from `trigger.json`. The token is the whole of
+    the authentication, so it is treated like a target URL: never logged in full.
+  - Every delivery the trigger makes expects one, its started, updated and ended
+    transitions alike.
+  - A callback confirms that the automation started, not that every action in it
+    succeeded.
+  - No callback within the timeout means an email, not a resend. The webhook is resent
+    only when the request itself fails; resending on a missing callback could run an
+    automation twice when only the callback was lost.
+  - A callback that arrives after the timeout is recorded as confirmed late, and a
+    short all-clear email follows the failure email.
+  - The receiver has to be able to reach stormhook's callback endpoint, which is the
+    service's one inbound surface besides its own UI and health check.
+- **The failure email covers three things**: a missed callback, a delivery to a
+  callback-expecting trigger's target that could not be made after its retries
+  (refused, timed out or an error status), and a source that has not been fetched
+  successfully for too long. Delivery failures on triggers that expect no callback are
+  not emailed; they show in the delivery history and the health check.
+- **Emails are batched.** When Home Assistant or the network is down, every delivery
+  fails at once; that is one email describing the outage, not one per delivery.
+- **The callback timeout, the email destination and the SMTP settings are global**,
+  not per trigger. SMTP credentials and the destination address are secrets and
+  personal data: local configuration only. Email goes through the standard library's
+  `smtplib`, so it adds no dependency.
 - **A contact address is required before any source is polled.** NWS asks for one in
   the User-Agent. It is personal data: it lives only in local configuration, and it is
   sent only to sources whose policy asks for it, never to targets.
