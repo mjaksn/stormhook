@@ -67,8 +67,13 @@ class ConfigError(Exception):
 
 def _check_http_url(value: str, *, allow_path: bool) -> str:
     """Check that a URL is http or https with a host, and return it unchanged."""
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        # urllib's own messages quote the URL, credentials included.
+        raise ValueError("is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not host:
         raise ValueError("must be an http or https URL with a host")
     if parts.query or parts.fragment:
         raise ValueError("must not have a query or fragment")
@@ -221,14 +226,14 @@ class Config(_Model):
 class Location(_Model):
     """The point watched. Personal data: it is the user's home."""
 
-    latitude: float = Field(ge=-90, le=90)
-    longitude: float = Field(ge=-180, le=180)
+    latitude: float = Field(ge=-90, le=90, repr=False)
+    longitude: float = Field(ge=-180, le=180, repr=False)
 
 
 class Contact(_Model):
     """The address sent to sources that ask for one (the NWS API, in its User-Agent)."""
 
-    email: str
+    email: str = Field(repr=False)
 
     @field_validator("email")
     @classmethod
@@ -239,9 +244,9 @@ class Contact(_Model):
 class EmailAccount(_Model):
     """Who failure email goes to and the account it is sent with."""
 
-    to: str
-    from_: str = Field(alias="from")
-    username: str | None = None
+    to: str = Field(repr=False)
+    from_: str = Field(alias="from", repr=False)
+    username: str | None = Field(default=None, repr=False)
     password: SecretStr | None = None
 
     @field_validator("to", "from_")
@@ -300,12 +305,10 @@ class Settings:
         for target in self.config.targets:
             if target.id not in self.secrets.targets:
                 found.append(f"Target {target.id} has no URL.")
-        if any(t.expect_callback for t in self.config.triggers) and (
-            self.config.email is None or self.secrets.email is None
-        ):
+        if self.config.triggers and (self.config.email is None or self.secrets.email is None):
             found.append(
-                "A trigger expects a callback but email is not set up, so a missed "
-                "callback could not be reported."
+                "Email is not set up, so stormhook could not report its own failures: "
+                "a stale source, a failed delivery or a missed callback."
             )
         return found
 

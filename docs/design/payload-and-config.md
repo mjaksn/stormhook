@@ -402,6 +402,11 @@ within_hours = 24
 `day = "tomorrow"` means the SPC period that starts at 12Z on tomorrow's local date,
 as decided; the payload's `valid_from` and `valid_to` say exactly which.
 
+Not specified yet, so `stormhook/config.py` refuses them until their shape is agreed:
+triggers on SPC mesoscale discussions, triggers on the probabilistic outlooks (only
+`product = "categorical"` is accepted), forecast metrics other than the minimum and
+maximum temperature, and the `[ui]` table that will hold the password hash.
+
 ## Decisions this rests on
 
 Settled by the author on 2026-12-04, and recorded in `AGENTS.md`:

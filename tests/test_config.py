@@ -137,6 +137,7 @@ def test_save_then_load_gives_back_the_same_settings(tmp_path: Path) -> None:
     save(out, original)
     again = load(out)
     assert again.config == original.config
+    assert again.secrets == original.secrets
     assert again.target_url("ha-tornado") == original.target_url("ha-tornado")
     assert again.secrets.email is not None
     assert again.secrets.email.password is not None
@@ -202,10 +203,28 @@ def test_errors_never_carry_a_secret_value(tmp_path: Path) -> None:
     assert "email.extra" in text
 
 
-def test_secrets_are_masked_in_repr(tmp_path: Path) -> None:
-    settings = load(write(tmp_path))
-    assert WEBHOOK_ID not in repr(settings)
-    assert SMTP_PASSWORD not in repr(settings)
+def test_nothing_from_secrets_toml_is_in_repr(tmp_path: Path) -> None:
+    text = repr(load(write(tmp_path)))
+    for private in (WEBHOOK_ID, SMTP_PASSWORD, "someone@example.com", "stormhook@", "35.2226"):
+        assert private not in text
+
+
+# The second host holds a fullwidth number sign, which urllib refuses under NFKC.
+@pytest.mark.parametrize(
+    "host", ["[not-an-address-SECRETHOST]", "user:SECRETPASS@ho" + chr(0xFF03) + "st"]
+)
+def test_urllib_errors_do_not_leak_the_url(tmp_path: Path, host: str) -> None:
+    text = SECRETS_TOML.replace("homeassistant.example.com:8123", host, 1)
+    error = str(error_for(write(tmp_path, secrets_text=text)))
+    assert "targets.ha-tornado.url" in error
+    assert "SECRET" not in error
+
+
+def test_a_first_run_saves_and_loads_empty_settings(tmp_path: Path) -> None:
+    empty = load(tmp_path)
+    save(tmp_path, empty)
+    assert (tmp_path / config.SECRETS_FILE).exists()
+    assert load(tmp_path) == empty
 
 
 def test_a_secret_in_config_toml_is_refused(tmp_path: Path) -> None:
@@ -287,11 +306,11 @@ def test_a_url_without_a_target_is_ignored_and_not_saved(tmp_path: Path) -> None
     assert "gone-0000" not in (tmp_path / config.SECRETS_FILE).read_text(encoding="utf-8")
 
 
-def test_callbacks_without_email_is_a_problem(tmp_path: Path) -> None:
+def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
     text = SECRETS_TOML.split("[email]")[0] + "[targets" + SECRETS_TOML.split("[targets", 1)[1]
     settings = load(write(tmp_path, secrets_text=text))
     assert len(settings.problems()) == 1
-    assert "email is not set up" in settings.problems()[0]
+    assert settings.problems()[0].startswith("Email is not set up")
 
 
 def test_a_bad_contact_address_is_refused(tmp_path: Path) -> None:
