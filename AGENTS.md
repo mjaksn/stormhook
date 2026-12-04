@@ -42,7 +42,7 @@ building it, and suggest how the receiver could do it from the payload instead.
 | --- | --- |
 | **trigger** | A configured condition on the data, such as "a tornado warning covers my location" or "the forecast calls for freezing temperatures in the next 24 hours". A trigger **fires** when its condition is met and **calls** its target. Triggers can be enabled and disabled. |
 | **target** | The webhook URL a trigger calls, configured once and referred to by name. |
-| **callback** | A request the receiving automation sends back to stormhook to confirm it is running. Triggers that expect one say so per trigger. |
+| **callback** | A request the receiving automation sends back to stormhook, as its last action, to say it ran and everything in it succeeded. Triggers that expect one say so per trigger. |
 
 Two collisions to keep straight:
 
@@ -90,7 +90,7 @@ with its outcome is called in a history view.
   that does not expect a callback, the UI says only that the receiver answered, because
   Home Assistant answers 200 whether or not an automation exists or ran. For one that
   does, the test waits for the callback and reports whether the automation confirmed it
-ran successfully.
+  ran successfully.
 - **A trigger can expect a callback**, set per trigger, so that a 200 from Home
   Assistant is not taken as proof an automation ran. It is for triggers whose silent
   failure matters (a tornado warning); a nice-to-have trigger leaves it off, so a
@@ -249,8 +249,8 @@ the only check the ruleset on `main` should require.
 
 Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
 propose bumps for the two direct runtime dependencies only (UNVERIFIED until its first
-run here). The dev tools and every transitive pin move by
-hand, and a Dependabot bump needs `scripts/lock_hashes.py` run in the same pull request.
+run here). The dev tools and every transitive pin move by hand, and a Dependabot bump
+needs `scripts/lock_hashes.py` run in the same pull request.
 
 ## Testing
 
