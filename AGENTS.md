@@ -106,11 +106,84 @@ with other data, so treat all of it as sensitive.
 - Pin every dependency by version and hash.
 - Use no third-party release less than seven days old.
 - Read any install-time scripts of an unfamiliar package before it is installed.
+- Add a dependency with the change that first uses it, not ahead of it.
+
+Three lock files, each naming every package with `==` and a hash for every file the
+index publishes for that version. Nothing resolves them, so a new package's own
+dependencies are pinned by hand beside it, with a `# via` line under each transitive
+pin.
+
+| File | Holds |
+| --- | --- |
+| `requirements.lock` | what the service imports at run time |
+| `requirements-dev.lock` | the test and lint tools, layered with `-r requirements.lock` |
+| `requirements-build.lock` | setuptools, so the wheel builds with `--no-build-isolation` |
+
+To move a version, edit the pin, then run `python scripts/lock_hashes.py` over all
+three files; `--check` exits 1 if any would change. That script is a byte for byte
+copy of `lock-hashes/lock_hashes.py` from `mjaksn/toolshed` at commit `88d47d8`. Do
+not edit it here: change it in toolshed and copy it again. ruff skips it for that
+reason.
+
+Every runtime dependency must publish a wheel for amd64, arm64 and arm/v7 Linux on
+the image's Python, because the image is built for all three and a source build
+under emulation is not an option. Check before pinning, with a wheels-only dry run
+per platform:
+
+```
+pip install --dry-run --ignore-installed --only-binary :all: --target <scratch> \
+  --python-version 3.14 --platform manylinux_2_31_armv7l --platform manylinux_2_28_armv7l \
+  --platform manylinux_2_17_armv7l --platform manylinux2014_armv7l <every runtime pin>
+```
+
+and the same with `aarch64` and `x86_64`. That rules out `uvicorn[standard]`,
+anything needing cffi (argon2, cryptography) and shapely.
+
+FastAPI 0.165 requires `opentelemetry-api` outright, not as an extra. That is why it
+is in the runtime lock with nothing in the code using it.
+
+## Environment
+
+- Python 3.12 or later. The image runs 3.14 (`python:3.14.9-slim`, pinned by
+  digest); CI tests 3.12, 3.13 and 3.14 on Ubuntu and Windows.
+- The service listens on port 5002, not readerboard's 5001, because both are meant
+  to run on the same Raspberry Pi.
+
+Set up a checkout exactly as CI does, so a missing pin fails here rather than there:
+
+```
+python -m venv .venv
+.venv/Scripts/python -m pip install --require-hashes --only-binary :all: -r requirements-dev.lock -r requirements-build.lock
+.venv/Scripts/python -m pip install --no-deps --no-build-isolation -e .
+.venv/Scripts/python -m pip check
+```
+
+(`.venv/bin/python` on Linux.)
 
 ## Commands
 
-None yet. When code lands, every command added here must have been run in this
-checkout first, and one that has not is marked `UNVERIFIED`.
+Every command here was run in this checkout on 2026-12-03, on Python 3.12.10 and
+3.14.0 on Windows.
+
+| Task | Command | Result |
+| --- | --- | --- |
+| Test | `pytest` | 2 passed |
+| Lint | `ruff check .` | clean |
+| Format | `ruff format --check .` | clean |
+| Type check | `mypy stormhook tests` | strict, clean |
+| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002 |
+| Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 stormhook` | amd64 built, healthy, runs as `stormhook` |
+| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | built under emulation from wheels alone (only stormhook itself was built), about a minute; runs |
+
+CI runs the same: lint, the test matrix and the image probe, all summarised by one job
+named `gate`, which is the only check the ruleset on `main` should require.
+
+## Testing
+
+Tests live in `tests/`. pytest runs with warnings as errors. One test checks that
+the version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version`
+agree, since nothing else keeps them in step. The HTTP tests use FastAPI's
+`TestClient`, which takes `httpx2`.
 
 ## Out of bounds
 
