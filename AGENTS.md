@@ -175,8 +175,14 @@ Every command here was run in this checkout on 2026-12-03, on Python 3.12.10 and
 | Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 stormhook` | amd64 built, healthy, runs as `stormhook` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | built under emulation from wheels alone (only stormhook itself was built), about a minute; runs |
 
-CI runs the same: lint, the test matrix and the image probe, all summarised by one job
-named `gate`, which is the only check the ruleset on `main` should require.
+CI runs the same, and adds Linux and Python 3.13, which were not run locally: lint,
+the test matrix and the image probe, all summarised by one job named `gate`, which is
+the only check the ruleset on `main` should require.
+
+Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
+propose bumps for the two direct runtime dependencies only (UNVERIFIED until its first
+run here). The dev tools and every transitive pin move by
+hand, and a Dependabot bump needs `scripts/lock_hashes.py` run in the same pull request.
 
 ## Testing
 

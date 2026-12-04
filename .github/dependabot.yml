@@ -13,9 +13,11 @@ updates:
       prefix: "ci"
     open-pull-requests-limit: 3
 
-  # A bump that touches only pyproject.toml leaves the lock files behind, and
-  # the lock files are what gets installed. Run scripts/lock_hashes.py in the
-  # same pull request and commit what it writes.
+  # This reads pyproject.toml, not the .lock files, so only the direct runtime
+  # dependencies are offered. A bump that touches only pyproject.toml leaves
+  # the lock files behind, and the lock files are what gets installed: edit the
+  # pin there, run scripts/lock_hashes.py in the same pull request, and commit
+  # what it writes.
   - package-ecosystem: pip
     directory: "/"
     schedule:
