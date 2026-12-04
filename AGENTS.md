@@ -30,8 +30,8 @@ sends email through a user-provided SMTP connection only to report that stormhoo
 itself is failing: a callback that did not arrive or reported a failure, a delivery
 that could not be made, a source that has gone stale, and the follow-up when a late
 callback does arrive. Email is never a target, no trigger can choose it, and no
-weather data is ever reported by it. A request to let a trigger send email is a request to break this
-rule; say so.
+weather data is ever reported by it. A request to let a trigger send email is a
+request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -124,8 +124,8 @@ Two collisions to keep straight:
 - **The failure email covers three things**: a callback that was missed or reported a
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
-  been fetched successfully for too long. Delivery failures on triggers that expect no callback are
-  not emailed; they show in the delivery history and the health check.
+  been fetched successfully for too long. Delivery failures on triggers that expect no
+  callback are not emailed; they show in the delivery history and the health check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery.
 - **The callback timeout, the email destination and the SMTP settings are global**,
