@@ -11,9 +11,10 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: design stage. There is no code yet.** The research round is done and recorded
-in `docs/research/`; the first code comes next. Until then this file records decisions made,
-not behaviour that exists; nothing below has a command or a test behind it.
+**Status: scaffold only.** The service runs, answers `GET /health` and does nothing
+else; no source is read and no target is called yet. The research round is recorded in
+`docs/research/`. The decisions below describe what is to be built, not behaviour that
+exists; the Commands section covers what does.
 
 ## The one action
 
