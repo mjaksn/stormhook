@@ -4,9 +4,10 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service currently answers a health check and does
-nothing else. `AGENTS.md` records the design decisions so far, and `docs/research/`
-records what the data sources and Home Assistant actually do.
+**Status: early development.** The service currently loads and checks its
+configuration at start, answers a health check, and does nothing else. `AGENTS.md`
+records the design decisions so far, and `docs/research/` records what the data
+sources and Home Assistant actually do.
 
 ## Running it
 
@@ -14,14 +15,18 @@ records what the data sources and Home Assistant actually do.
 pip install --require-hashes -r requirements.lock
 pip install --require-hashes -r requirements-build.lock
 pip install --no-deps --no-build-isolation .
-stormhook --port 5002
+stormhook --port 5002 --data-dir .
 ```
 
-or in a container:
+or in a container, with the configuration in a volume:
 
 ```
 docker build -t stormhook .
-docker run --publish 5002:5002 stormhook
+docker run --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
+
+The configuration is two files in the data directory: `config.toml`, which holds
+nothing secret, and `secrets.toml`, which holds the location, webhook URLs and email
+credentials. Neither has to exist for a first run.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`.

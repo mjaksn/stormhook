@@ -1,0 +1,67 @@
+import logging
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from stormhook import config
+from stormhook.__main__ import load_settings
+
+# Invented, like everything in the configuration tests.
+WEBHOOK_ID = "stormhook-test-3f6a9d2e7b1c4085"
+
+
+def run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "stormhook", *args], capture_output=True, text=True, check=False
+    )
+
+
+def test_a_missing_data_dir_stops_before_serving(tmp_path: Path) -> None:
+    result = run("--data-dir", str(tmp_path / "typo"))
+    assert result.returncode == 2
+    assert "is not a directory" in result.stderr
+
+
+def test_a_bad_configuration_stops_with_one_line_and_no_secret(tmp_path: Path) -> None:
+    (tmp_path / config.SECRETS_FILE).write_text(
+        f'[targets.ha]\nurl = "http://homeassistant.example.com/api/webhook/{WEBHOOK_ID}?x=1"\n',
+        encoding="utf-8",
+    )
+    result = run("--data-dir", str(tmp_path))
+    assert result.returncode == 1
+    assert result.stderr.strip().startswith("stormhook: secrets.toml: targets.ha.url")
+    assert "Traceback" not in result.stderr
+    assert WEBHOOK_ID not in result.stderr
+
+
+def test_a_first_run_says_so_and_names_what_is_missing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    settings = load_settings(tmp_path)
+    assert settings.config.triggers == []
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages[0].startswith("No configuration in ")
+    assert messages[1:] == settings.problems()
+
+
+def test_loading_logs_problems_but_no_values(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / config.CONFIG_FILE).write_text(
+        '[[targets]]\nid = "ha"\nname = "Home Assistant"\n', encoding="utf-8"
+    )
+    (tmp_path / config.SECRETS_FILE).write_text(
+        "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
+        '[contact]\nemail = "someone@example.com"\n'
+        f'[targets.ha]\nurl = "http://homeassistant.example.com/api/webhook/{WEBHOOK_ID}"\n',
+        encoding="utf-8",
+    )
+    caplog.set_level(logging.INFO, logger="stormhook")
+    load_settings(tmp_path)
+    assert caplog.records[0].getMessage().startswith("Read config.toml and secrets.toml from ")
+    assert len(caplog.records) == 1
+    for private in (WEBHOOK_ID, "someone@example.com", "35.2226"):
+        assert private not in caplog.text

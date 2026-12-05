@@ -24,6 +24,12 @@ venv/
 *.local.toml
 *.local.yaml
 /data/
+# What stormhook writes when run from the checkout with the default --data-dir,
+# and the temporary files it renames into place.
+/config.toml
+/secrets.toml
+/.config.toml.*.tmp
+/.secrets.toml.*.tmp
 
 # PyCharm keeps per-machine state in .idea beside the shared run
 # configurations, so everything there is ignored and only runConfigurations is
