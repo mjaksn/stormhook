@@ -87,8 +87,12 @@ Two collisions to keep straight:
   day.
 - **SPC probability triggers cover tornado, wind and hail** for today and tomorrow, at
   or above a chosen percent, optionally only inside a conditional intensity group
-  (the areas that replaced SPC's hatched "significant" area). SPC publishes no
-  single-hazard probability for Day 3, so those are refused.
+  (CIG1 or higher, the hatched areas on SPC's maps). That option stays a yes or no,
+  not a minimum group, until CIG2 and CIG3 have been seen in live data. SPC
+  publishes no single-hazard probability for Day 3, so those are refused, and Day
+  3's combined probability gets no trigger of its own. The payload carries no
+  previous probability. A trigger on tomorrow holds its state through the hour after
+  local midnight when tomorrow is only in the Day 3 file.
 - **A mesoscale discussion trigger starts when a discussion covers the point and ends
   when it expires**, optionally only when it states a watch probability at least as
   high as the one set. A discussion that states none does not match that minimum.
