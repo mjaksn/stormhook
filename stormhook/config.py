@@ -16,10 +16,7 @@ Nothing in this module may put a secret into an exception, a ``repr`` or a log l
 
 from __future__ import annotations
 
-import contextlib
-import os
 import re
-import secrets as _random
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,6 +35,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from stormhook.storage import write_atomic
 
 CONFIG_FILE = "config.toml"
 SECRETS_FILE = "secrets.toml"
@@ -377,8 +376,8 @@ def save(directory: Path, settings: Settings) -> None:
     secrets = settings.secrets.model_copy(
         update={"targets": {k: v for k, v in settings.secrets.targets.items() if k in known}}
     )
-    _write(directory / SECRETS_FILE, _dump(secrets), private=True)
-    _write(directory / CONFIG_FILE, _dump(settings.config), private=False)
+    write_atomic(directory / SECRETS_FILE, _dump(secrets), private=True)
+    write_atomic(directory / CONFIG_FILE, _dump(settings.config), private=False)
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -430,20 +429,3 @@ def _plain(value: Any) -> Any:
     if isinstance(value, list):
         return [_plain(v) for v in value]
     return value
-
-
-def _write(path: Path, text: str, *, private: bool) -> None:
-    # The temporary file is created owner-only from the start when it is private, so
-    # a secret is never readable by anyone else, even between creating and renaming.
-    temp = path.with_name(f".{path.name}.{_random.token_hex(8)}.tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if private else 0o644)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            temp.unlink()
-        raise

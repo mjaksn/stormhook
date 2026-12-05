@@ -1,0 +1,183 @@
+"""Polling NWS alerts for the configured point and reporting what would fire.
+
+Nothing is delivered yet: a transition a trigger would report is logged, naming the
+trigger, its target and the alert, and never the location or any target's URL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx2
+from pydantic import ValidationError
+
+from stormhook.config import NwsAlertsTrigger, Settings
+from stormhook.sources import nws_alerts
+from stormhook.sources.nws_alerts import AlertItem, FetchError
+from stormhook.storage import write_atomic
+from stormhook.tracking import Change, diff
+
+STATE_FILE = "nws-alerts.json"
+STATE_VERSION = 1
+# The API's own advice: alerts no more often than every 30 seconds.
+POLL_SECONDS = 30.0
+TIMEOUT_SECONDS = 20.0
+
+log = logging.getLogger("stormhook.nws_alerts")
+
+# httpx2 logs every request's URL at INFO, and this URL holds the location.
+for _name in ("httpx2", "httpcore2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class AlertsPoller:
+    """Keeps the alerts at the point, and the triggers' view of them, up to date."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        data_dir: Path,
+        *,
+        client: httpx2.AsyncClient | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+        interval: float = POLL_SECONDS,
+    ) -> None:
+        """Set up from loaded settings, which must hold a location and a contact."""
+        location, contact = settings.secrets.location, settings.secrets.contact
+        if location is None or contact is None:
+            raise ValueError("polling needs a location and a contact address")
+        self._settings = settings
+        self._latitude, self._longitude = location.latitude, location.longitude
+        self._contact = contact.email
+        self._state_path = data_dir / STATE_FILE
+        self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
+        self._clock = clock
+        self._interval = interval
+        self._started_at = clock()
+        self._failures = 0
+        self._stale = False
+        self.last_success: datetime | None = None
+        self.items = self._load()
+
+    async def poll_once(self) -> list[Change]:
+        """Fetch once, record what changed and log what would fire.
+
+        A failed fetch raises :class:`FetchError` and changes nothing: an alert has
+        ended only when a good response no longer lists it.
+        """
+        body = await nws_alerts.fetch(
+            self._client,
+            latitude=self._latitude,
+            longitude=self._longitude,
+            contact=self._contact,
+        )
+        now = self._clock()
+        current = nws_alerts.parse(body, now=now, known=self.items)
+        changes = diff(self.items, current, now=now)
+        self.items = current
+        self.last_success = now
+        for change in changes:
+            self._report(change)
+        if changes:
+            try:
+                self._save(current)
+            except OSError as e:
+                # Reporting goes on; a restart would report these changes again.
+                log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
+        return changes
+
+    async def run(self) -> None:
+        """Poll until cancelled. No single failure stops the loop."""
+        while True:
+            try:
+                await self.poll_once()
+            except FetchError as e:
+                self._failed(str(e))
+            except Exception as e:
+                # An odd response must not end polling. The type only: the text of
+                # an unexpected exception could quote anything.
+                self._failed(f"the response could not be read ({type(e).__name__})")
+            else:
+                self._succeeded()
+            self._check_staleness()
+            await asyncio.sleep(self._interval)
+
+    async def aclose(self) -> None:
+        """Release the HTTP client."""
+        await self._client.aclose()
+
+    def _report(self, change: Change) -> None:
+        item = change.item
+        for trigger in self._settings.config.triggers:
+            if (
+                isinstance(trigger, NwsAlertsTrigger)
+                and trigger.enabled
+                and change.transition in trigger.report
+                and item.event in trigger.events
+            ):
+                log.info(
+                    "Trigger %s would report %s to target %s: %s %s%s",
+                    trigger.id,
+                    change.transition,
+                    trigger.target,
+                    item.event,
+                    item.id,
+                    f" ({change.end_reason})" if change.end_reason else "",
+                )
+
+    def _failed(self, reason: str) -> None:
+        self._failures += 1
+        if self._failures == 1:
+            log.warning("Could not fetch NWS alerts: %s", reason)
+
+    def _succeeded(self) -> None:
+        if self._failures:
+            log.info("Fetched NWS alerts again after %d failed attempts", self._failures)
+        self._failures = 0
+
+    def _check_staleness(self) -> None:
+        limit = timedelta(minutes=self._settings.config.staleness.nws_alerts_minutes)
+        stale = self._clock() - (self.last_success or self._started_at) > limit
+        if stale and not self._stale:
+            log.warning(
+                "NWS alerts are stale: no successful fetch for over %d minutes",
+                self._settings.config.staleness.nws_alerts_minutes,
+            )
+        elif self._stale and not stale:
+            log.info("NWS alerts are current again")
+        self._stale = stale
+
+    def _load(self) -> dict[str, AlertItem]:
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            if data.get("version") != STATE_VERSION:
+                raise ValueError("unknown version")
+            return {k: AlertItem.model_validate(v) for k, v in data["items"].items()}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ValidationError) as e:
+            # Starting empty means alerts in force now will be reported as started
+            # again, which is better than not reporting them at all.
+            log.warning(
+                "Could not read %s (%s); tracking NWS alerts from nothing",
+                STATE_FILE,
+                type(e).__name__,
+            )
+            return {}
+
+    def _save(self, items: dict[str, AlertItem]) -> None:
+        # Private: the items name the counties around the location.
+        state = {
+            "version": STATE_VERSION,
+            "items": {k: v.model_dump(mode="json") for k, v in items.items()},
+        }
+        write_atomic(self._state_path, json.dumps(state, indent=2) + "\n", private=True)

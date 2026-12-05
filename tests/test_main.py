@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from stormhook import config
-from stormhook.__main__ import load_settings
+from stormhook.__main__ import load_settings, make_poller
 
 # Invented, like everything in the configuration tests.
 WEBHOOK_ID = "stormhook-test-3f6a9d2e7b1c4085"
@@ -65,3 +65,22 @@ def test_loading_logs_problems_but_no_values(
     assert len(caplog.records) == 1
     for private in (WEBHOOK_ID, "someone@example.com", "35.2226"):
         assert private not in caplog.text
+
+
+def test_no_poller_without_a_location_and_contact(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    assert make_poller(load_settings(tmp_path), tmp_path) is None
+    assert caplog.records[-1].getMessage() == (
+        "Not polling NWS alerts until a location and a contact address are set"
+    )
+
+
+def test_a_poller_once_both_are_set(tmp_path: Path) -> None:
+    (tmp_path / config.SECRETS_FILE).write_text(
+        "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
+        '[contact]\nemail = "someone@example.com"\n',
+        encoding="utf-8",
+    )
+    assert make_poller(load_settings(tmp_path), tmp_path) is not None

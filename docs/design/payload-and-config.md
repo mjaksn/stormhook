@@ -115,13 +115,14 @@ also carries a `local_date` in the location's time zone.
   which is what stays the same across a warning's updates. A product without VTEC (a
   Special Weather Statement) uses its message id and ends at `expires_at`.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
-  significance letter.
+  significance letter, and `null` for a product without VTEC.
 - `ends_at` can be `null` (some flood warnings run "until further notice").
 - `tags` normalises the NWS `parameters` that matter for decisions into typed values;
   any it does not carry are `null`.
 - On `ended`, the item is the last version stormhook saw. The NWS gives no reliable
   cancellation message in the active feed, so an `ended` item carries
-  `"end_reason": "gone"`, or `"expired"` when `expires_at` has passed.
+  `"end_reason": "gone"`, or `"expired"` when its end time has passed (`ends_at`,
+  or `expires_at` when there is no `ends_at`).
 
 ### `item` for `spc.outlook`
 

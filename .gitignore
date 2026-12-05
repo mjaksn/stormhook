@@ -30,6 +30,9 @@ venv/
 /secrets.toml
 /.config.toml.*.tmp
 /.secrets.toml.*.tmp
+# What it remembers about alerts it has seen, which names nearby counties.
+/nws-alerts.json
+/.nws-alerts.json.*.tmp
 
 # PyCharm keeps per-machine state in .idea beside the shared run
 # configurations, so everything there is ignored and only runConfigurations is

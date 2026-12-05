@@ -27,4 +27,6 @@ __pycache__/
 /data/
 config.toml
 secrets.toml
+nws-alerts.json
 .*.toml.*.tmp
+.nws-alerts.json.*.tmp

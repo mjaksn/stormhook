@@ -4,8 +4,9 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service currently loads and checks its
-configuration at start, answers a health check, and does nothing else. `AGENTS.md`
+**Status: early development.** The service loads and checks its configuration at
+start, answers a health check, and polls NWS alerts for the configured point, logging
+what each alert trigger would report; it calls no target yet. `AGENTS.md`
 records the design decisions so far, and `docs/research/` records what the data
 sources and Home Assistant actually do.
 
