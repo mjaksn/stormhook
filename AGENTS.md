@@ -270,7 +270,7 @@ on Linux in the 3.14.9 and 3.15.1 images; the rest on 2026-12-03.
 | Type check | `mypy stormhook tests` | strict, clean |
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002 |
 | Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 stormhook` | amd64 built, healthy, runs as `stormhook` |
-| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.14, built under emulation from wheels alone (only stormhook itself was built), about a minute, and ran. On 3.15 not rebuilt yet: the wheels-only dry run above passes for arm/v7, arm64 and amd64 |
+| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), about two minutes; it started, answered `/health` and ran as `stormhook` |
 
 CI runs the same, and adds Python 3.13, which was not run locally: lint, the test
 matrix on Ubuntu and Windows and the image probe, all summarised by one job named `gate`, which is
