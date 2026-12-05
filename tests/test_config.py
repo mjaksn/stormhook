@@ -304,9 +304,20 @@ def test_a_forecast_trigger_needs_exactly_one_threshold(tmp_path: Path, threshol
     assert "exactly one of below or above" in str(error_for(write(tmp_path, config_text=text)))
 
 
-def test_an_unknown_source_is_refused(tmp_path: Path) -> None:
-    text = CONFIG_TOML.replace('source = "nws.alerts"', 'source = "lightning"')
-    assert "triggers.0" in str(error_for(write(tmp_path, config_text=text)))
+@pytest.mark.parametrize(
+    ("old", "where"),
+    [
+        ('source = "nws.alerts"', "triggers.0: 'source' must be one of 'nws.alerts', "),
+        ('product = "tornado"', "triggers.3.spc.outlook: 'product' must be one of "),
+    ],
+)
+def test_an_unknown_kind_is_refused_without_echoing_it(
+    tmp_path: Path, old: str, where: str
+) -> None:
+    text = CONFIG_TOML.replace(old, old.split("=")[0] + '= "lightning"')
+    error = str(error_for(write(tmp_path, config_text=text)))
+    assert where in error
+    assert "lightning" not in error
 
 
 def test_a_target_without_a_url_is_a_problem_not_an_error(tmp_path: Path) -> None:
@@ -384,7 +395,6 @@ def test_the_categorical_outlook_still_covers_day_3(tmp_path: Path) -> None:
     [
         ("at_least_percent = 10", "at_least_percent = 0"),
         ("at_least_percent = 10", "at_least_percent = 101"),
-        ('product = "tornado"', 'product = "lightning"'),
         ("at_least_percent = 10", 'at_least = "ENH"'),
         ('at_least = "ENH"', 'at_least = "ENH"\nat_least_percent = 15'),
         ("min_watch_probability_percent = 40", "min_watch_probability_percent = 0"),

@@ -466,3 +466,9 @@ Settled by the author on 2026-12-04, and recorded in `AGENTS.md`:
 6. **No coordinates in the payload.**
 7. **An explicit failure callback is allowed and optional.** Silence still means
    failure.
+8. **Mesoscale discussion triggers** start when a discussion covers the point, end
+   when it expires, and can require a minimum watch probability.
+9. **Probability triggers** for tornado, wind and hail, at a minimum percent, with an
+   optional requirement for the conditional intensity area that replaced hatching.
+10. **The data directory** is `--data-dir`: a `/data` volume in the image, the current
+    directory otherwise.

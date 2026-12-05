@@ -85,6 +85,17 @@ Two collisions to keep straight:
   period starting 12Z that date (06:00 CST, 07:00 CDT) and ending 12Z the next, and the
   payload states the exact valid window. It is never approximated to a local calendar
   day.
+- **SPC probability triggers cover tornado, wind and hail** for today and tomorrow, at
+  or above a chosen percent, optionally only inside a conditional intensity group
+  (the areas that replaced SPC's hatched "significant" area). SPC publishes no
+  single-hazard probability for Day 3, so those are refused.
+- **A mesoscale discussion trigger starts when a discussion covers the point and ends
+  when it expires**, optionally only when it states a watch probability at least as
+  high as the one set. A discussion that states none does not match that minimum.
+- **The configuration lives in a data directory**, `--data-dir`: `/data` in the image,
+  a volume owned by the service user, and the current directory when run locally. A
+  directory that does not exist, or a file that is invalid or unreadable, stops
+  stormhook at start rather than letting it run as an empty first run.
 - **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
   hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
   no dependence on NOAA's ArcGIS point query service.

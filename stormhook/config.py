@@ -405,9 +405,14 @@ def _validate[M: BaseModel](model: type[M], file: str, data: Mapping[str, Any]) 
         return model.model_validate(data)
     except ValidationError as e:
         problems = []
-        for error in e.errors(include_input=False, include_url=False, include_context=False):
+        for error in e.errors(include_input=False, include_url=False):
             where = ".".join(str(part) for part in error["loc"]) or "(top level)"
-            problems.append(f"{where}: {error['msg']}")
+            message = error["msg"]
+            if error["type"] == "union_tag_invalid":
+                # pydantic's message here quotes the unknown tag that was found.
+                ctx = error.get("ctx", {})
+                message = f"{ctx['discriminator']} must be one of {ctx['expected_tags']}"
+            problems.append(f"{where}: {message}")
         raise ConfigError(file, problems) from None
 
 
