@@ -11,10 +11,11 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: scaffold only.** The service runs, answers `GET /health` and does nothing
-else; no source is read and no target is called yet. The research round is recorded in
-`docs/research/`. The decisions below describe what is to be built, not behaviour that
-exists; the Commands section covers what does.
+**Status: early.** The service runs and answers `GET /health`. The configuration
+model (`stormhook/config.py`) reads, validates and writes `config.toml` and
+`secrets.toml`, but nothing calls it yet; no source is read and no target is called.
+The research round is recorded in `docs/research/`. The decisions below describe what
+is to be built, not behaviour that exists; the Commands section covers what does.
 
 ## The one action
 
@@ -257,12 +258,13 @@ python -m venv .venv
 
 ## Commands
 
-Every command here was run in this checkout on 2026-12-03, on Python 3.12.10 and
-3.14.0 on Windows.
+Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
+Test, lint, format and type check were last run on 2026-12-04, the tests and mypy also
+on Linux in the 3.14.9 and 3.15.1 images; the rest on 2026-12-03.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 2 passed |
+| Test | `pytest` | 35 passed on Linux; 34 passed and 1 skipped on Windows (a POSIX file mode check) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -270,12 +272,12 @@ Every command here was run in this checkout on 2026-12-03, on Python 3.12.10 and
 | Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 stormhook` | amd64 built, healthy, runs as `stormhook` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.14, built under emulation from wheels alone (only stormhook itself was built), about a minute, and ran. On 3.15 not rebuilt yet: the wheels-only dry run above passes for arm/v7, arm64 and amd64 |
 
-CI runs the same, and adds Linux and Python 3.13, which were not run locally: lint,
-the test matrix and the image probe, all summarised by one job named `gate`, which is
+CI runs the same, and adds Python 3.13, which was not run locally: lint, the test
+matrix on Ubuntu and Windows and the image probe, all summarised by one job named `gate`, which is
 the only check the ruleset on `main` should require.
 
 Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
-propose bumps for the two direct runtime dependencies only (UNVERIFIED until its first
+propose bumps for the four direct runtime dependencies only (UNVERIFIED until its first
 run here). The dev tools and every transitive pin move by hand, and a Dependabot bump
 needs `scripts/lock_hashes.py` run in the same pull request.
 
@@ -284,7 +286,21 @@ needs `scripts/lock_hashes.py` run in the same pull request.
 Tests live in `tests/`. pytest runs with warnings as errors. One test checks that
 the version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version`
 agree, since nothing else keeps them in step. The HTTP tests use FastAPI's
-`TestClient`, which takes `httpx2`.
+`TestClient`, which takes `httpx2`. The configuration tests write their own files
+into `tmp_path` from invented values (example.com hosts, made-up webhook ids, a public
+place rather than a home) and check, among the rules, that no secret reaches an error
+message, a `repr` or `config.toml`.
+
+## Secrets in code
+
+Three pydantic behaviours each leak or destroy a secret, and each has a test:
+
+- `model_dump(mode="json")` turns every `SecretStr` into asterisks. Saving that would
+  overwrite the real secret, so `config.save` dumps in python mode and unwraps them.
+- The text of a `ValidationError` includes the offending input. Never show one; build
+  the message from `errors(include_input=False)`, as `config.ConfigError` does.
+- Its URL types normalise, adding a trailing slash, so URLs stay plain strings checked
+  by hand.
 
 ## Out of bounds
 

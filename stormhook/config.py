@@ -1,0 +1,395 @@
+"""The configuration: two TOML files the UI owns, read, validated and written back.
+
+``config.toml`` holds nothing secret or personal and is safe to back up or share.
+``secrets.toml`` holds target URLs, SMTP credentials, the contact and email addresses
+and the location. Each setting lives in exactly one of them, so a key in the wrong file
+is an error rather than something to merge.
+
+The two files are written one after the other, so a crash can leave them out of step.
+The loader tolerates both ways that can happen: a URL for a target that no longer
+exists is ignored and dropped on the next save, and a target with no URL is reported
+by :meth:`Settings.problems` rather than refused. ``secrets.toml`` is written first,
+so adding a target, the common case, can only ever leave the harmless one.
+
+Nothing in this module may put a secret into an exception, a ``repr`` or a log line.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import secrets as _random
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit
+
+import tomli_w
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+CONFIG_FILE = "config.toml"
+SECRETS_FILE = "secrets.toml"
+
+Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
+"""A target or trigger id: lower case letters, digits and hyphens, as used in URLs."""
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Transition = Literal["started", "updated", "ended"]
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class ConfigError(Exception):
+    """A configuration file could not be read or is not valid.
+
+    The message names the file and each problem's place in it, never the value found
+    there, because the value may be a secret.
+    """
+
+    def __init__(self, file: str, problems: list[str]) -> None:
+        """Record which file failed and why."""
+        self.file = file
+        self.problems = problems
+        super().__init__(f"{file}: " + "; ".join(problems))
+
+
+def _check_http_url(value: str, *, allow_path: bool) -> str:
+    """Check that a URL is http or https with a host, and return it unchanged."""
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        # urllib's own messages quote the URL, credentials included.
+        raise ValueError("is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError("must be an http or https URL with a host")
+    if parts.query or parts.fragment:
+        raise ValueError("must not have a query or fragment")
+    if not allow_path and parts.path not in ("", "/"):
+        raise ValueError("must not have a path")
+    return value
+
+
+def _check_email(value: str) -> str:
+    if not _EMAIL.match(value):
+        raise ValueError("must be an email address")
+    return value
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+# config.toml
+
+
+class Callbacks(_Model):
+    """How receivers reach stormhook to call back, and how long it waits."""
+
+    base_url: str | None = None
+    timeout_seconds: int = Field(default=300, ge=30, le=86_400)
+
+    @field_validator("base_url")
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        return None if value is None else _check_http_url(value, allow_path=False)
+
+
+class SmtpServer(_Model):
+    """Where failure email is sent from. The credentials are in ``secrets.toml``."""
+
+    smtp_host: Annotated[str, StringConstraints(min_length=1)]
+    smtp_port: int = Field(default=587, ge=1, le=65_535)
+    security: Literal["starttls", "tls", "none"] = "starttls"
+
+
+class Units(_Model):
+    """Default units for values in payloads; US customary unless changed."""
+
+    temperature: Literal["F", "C"] = "F"
+    speed: Literal["mph", "km/h", "kt"] = "mph"
+    length: Literal["in", "mm"] = "in"
+
+
+class Staleness(_Model):
+    """How long each source may go without a successful fetch before it is reported."""
+
+    nws_alerts_minutes: int = Field(default=10, ge=1)
+    nws_forecast_minutes: int = Field(default=180, ge=1)
+    spc_outlook_minutes: int = Field(default=120, ge=1)
+    spc_md_minutes: int = Field(default=30, ge=1)
+
+
+class Target(_Model):
+    """A webhook a trigger calls. Its URL is a secret and lives in ``secrets.toml``."""
+
+    id: Id
+    name: Name
+
+
+class _Trigger(_Model):
+    id: Id
+    name: Name
+    enabled: bool = True
+    target: Id
+    expect_callback: bool = False
+    report: list[Transition] = Field(min_length=1)
+
+    @field_validator("report")
+    @classmethod
+    def _no_repeats(cls, value: list[Transition]) -> list[Transition]:
+        if len(set(value)) != len(value):
+            raise ValueError("lists a transition more than once")
+        return value
+
+
+class NwsAlertsTrigger(_Trigger):
+    """Fires on NWS alerts covering the location whose event is one of ``events``."""
+
+    source: Literal["nws.alerts"]
+    events: list[Name] = Field(min_length=1)
+
+
+class SpcOutlookTrigger(_Trigger):
+    """Fires when the SPC categorical outlook for a day reaches ``at_least``."""
+
+    source: Literal["spc.outlook"]
+    product: Literal["categorical"]
+    day: Literal["today", "tomorrow", "day_after_tomorrow"]
+    at_least: Literal["TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH"]
+
+
+class NwsForecastTrigger(_Trigger):
+    """Fires when the forecast crosses a threshold within the next ``within_hours``."""
+
+    source: Literal["nws.forecast"]
+    metric: Literal["min_temperature", "max_temperature"]
+    below: float | None = None
+    above: float | None = None
+    unit: Literal["F", "C"] | None = None
+    within_hours: int = Field(ge=1, le=168)
+
+    @model_validator(mode="after")
+    def _one_threshold(self) -> Self:
+        if (self.below is None) == (self.above is None):
+            raise ValueError("needs exactly one of below or above")
+        return self
+
+
+Trigger = Annotated[
+    NwsAlertsTrigger | SpcOutlookTrigger | NwsForecastTrigger,
+    Field(discriminator="source"),
+]
+
+
+class Config(_Model):
+    """Everything in ``config.toml``."""
+
+    callbacks: Callbacks = Field(default_factory=Callbacks)
+    email: SmtpServer | None = None
+    units: Units = Field(default_factory=Units)
+    staleness: Staleness = Field(default_factory=Staleness)
+    targets: list[Target] = Field(default_factory=list)
+    triggers: list[Trigger] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        target_ids = [t.id for t in self.targets]
+        trigger_ids = [t.id for t in self.triggers]
+        for kind, ids in (("target", target_ids), ("trigger", trigger_ids)):
+            repeated = sorted({i for i in ids if ids.count(i) > 1})
+            if repeated:
+                raise ValueError(f"{kind} id used more than once: {', '.join(repeated)}")
+        for trigger in self.triggers:
+            if trigger.target not in target_ids:
+                raise ValueError(f"trigger {trigger.id} names unknown target {trigger.target}")
+        if self.callbacks.base_url is None and any(t.expect_callback for t in self.triggers):
+            raise ValueError("callbacks.base_url is required when a trigger expects a callback")
+        return self
+
+
+# secrets.toml
+
+
+class Location(_Model):
+    """The point watched. Personal data: it is the user's home."""
+
+    latitude: float = Field(ge=-90, le=90, repr=False)
+    longitude: float = Field(ge=-180, le=180, repr=False)
+
+
+class Contact(_Model):
+    """The address sent to sources that ask for one (the NWS API, in its User-Agent)."""
+
+    email: str = Field(repr=False)
+
+    @field_validator("email")
+    @classmethod
+    def _address(cls, value: str) -> str:
+        return _check_email(value)
+
+
+class EmailAccount(_Model):
+    """Who failure email goes to and the account it is sent with."""
+
+    to: str = Field(repr=False)
+    from_: str = Field(alias="from", repr=False)
+    username: str | None = Field(default=None, repr=False)
+    password: SecretStr | None = None
+
+    @field_validator("to", "from_")
+    @classmethod
+    def _address(cls, value: str) -> str:
+        return _check_email(value)
+
+
+class TargetSecret(_Model):
+    """A target's URL. For Home Assistant the webhook id in it is the whole of its key."""
+
+    url: SecretStr
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: SecretStr) -> SecretStr:
+        _check_http_url(value.get_secret_value(), allow_path=True)
+        return value
+
+
+class Secrets(_Model):
+    """Everything in ``secrets.toml``."""
+
+    location: Location | None = None
+    contact: Contact | None = None
+    email: EmailAccount | None = None
+    targets: dict[Id, TargetSecret] = Field(default_factory=dict)
+
+
+# Both files together
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The two files, loaded and validated together."""
+
+    config: Config
+    secrets: Secrets
+
+    def target_url(self, target_id: str) -> str | None:
+        """Return a target's URL, or None if ``secrets.toml`` has none for it."""
+        secret = self.secrets.targets.get(target_id)
+        return None if secret is None else secret.url.get_secret_value()
+
+    def problems(self) -> list[str]:
+        """Say what stops stormhook working fully, in words fit for the UI.
+
+        An empty list means nothing is missing. None of these stop the files loading:
+        a first run has no files at all, and the UI is how they get filled in.
+        """
+        found = []
+        if self.secrets.location is None:
+            found.append("No location is set.")
+        if self.secrets.contact is None:
+            found.append("No contact address is set; no source can be polled without one.")
+        for target in self.config.targets:
+            if target.id not in self.secrets.targets:
+                found.append(f"Target {target.id} has no URL.")
+        if self.config.triggers and (self.config.email is None or self.secrets.email is None):
+            found.append(
+                "Email is not set up, so stormhook could not report its own failures: "
+                "a stale source, a failed delivery or a missed callback."
+            )
+        return found
+
+
+def load(directory: Path) -> Settings:
+    """Read and validate both files in ``directory``. A missing file counts as empty."""
+    config = _validate(Config, CONFIG_FILE, _read(directory / CONFIG_FILE))
+    secrets = _validate(Secrets, SECRETS_FILE, _read(directory / SECRETS_FILE))
+    # A URL whose target is gone is what a crash between the two writes of a removal
+    # leaves behind. It is dropped here, and so is not written back on the next save.
+    known = {t.id for t in config.targets}
+    kept = {k: v for k, v in secrets.targets.items() if k in known}
+    return Settings(config=config, secrets=secrets.model_copy(update={"targets": kept}))
+
+
+def save(directory: Path, settings: Settings) -> None:
+    """Write both files, each atomically, ``secrets.toml`` first.
+
+    URLs for targets that are not in the configuration are not written.
+    """
+    known = {t.id for t in settings.config.targets}
+    secrets = settings.secrets.model_copy(
+        update={"targets": {k: v for k, v in settings.secrets.targets.items() if k in known}}
+    )
+    _write(directory / SECRETS_FILE, _dump(secrets), private=True)
+    _write(directory / CONFIG_FILE, _dump(settings.config), private=False)
+
+
+def _read(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return {}
+    except UnicodeDecodeError:
+        raise ConfigError(path.name, ["is not UTF-8 text"]) from None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        # tomllib's messages give a position and the kind of mistake, not the text.
+        raise ConfigError(path.name, [f"is not valid TOML: {e}"]) from None
+
+
+def _validate[M: BaseModel](model: type[M], file: str, data: Mapping[str, Any]) -> M:
+    try:
+        return model.model_validate(data)
+    except ValidationError as e:
+        problems = []
+        for error in e.errors(include_input=False, include_url=False, include_context=False):
+            where = ".".join(str(part) for part in error["loc"]) or "(top level)"
+            problems.append(f"{where}: {error['msg']}")
+        raise ConfigError(file, problems) from None
+
+
+def _dump(model: BaseModel) -> str:
+    # Python mode, not JSON mode: JSON mode replaces every SecretStr with asterisks,
+    # and saving that would overwrite the real secret.
+    return tomli_w.dumps(_plain(model.model_dump(by_alias=True, exclude_none=True)))
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, SecretStr):
+        return value.get_secret_value()
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _write(path: Path, text: str, *, private: bool) -> None:
+    # The temporary file is created owner-only from the start when it is private, so
+    # a secret is never readable by anyone else, even between creating and renaming.
+    temp = path.with_name(f".{path.name}.{_random.token_hex(8)}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if private else 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            temp.unlink()
+        raise

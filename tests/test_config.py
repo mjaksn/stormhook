@@ -1,0 +1,318 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from stormhook import config
+from stormhook.config import ConfigError, load, save
+
+# Invented throughout: example.com hosts, made-up webhook ids, a password nobody uses.
+WEBHOOK_ID = "stormhook-test-8c1e5b2f0a9d4c7e"
+SMTP_PASSWORD = "correct-horse-battery-staple"
+
+CONFIG_TOML = """
+[callbacks]
+base_url = "http://192.0.2.10:5002"
+timeout_seconds = 300
+
+[email]
+smtp_host = "smtp.example.com"
+smtp_port = 587
+security = "starttls"
+
+[units]
+temperature = "F"
+
+[[targets]]
+id = "ha-tornado"
+name = "Home Assistant: tornado automation"
+
+[[targets]]
+id = "ha-prep-reminders"
+name = "Home Assistant: severe weather prep reminders"
+
+[[targets]]
+id = "ha-freeze"
+name = "Home Assistant: freeze warning"
+
+[[triggers]]
+id = "tornado-warning"
+name = "Tornado warning at home"
+target = "ha-tornado"
+expect_callback = true
+report = ["started", "updated", "ended"]
+source = "nws.alerts"
+events = ["Tornado Warning"]
+
+[[triggers]]
+id = "severe-tomorrow"
+name = "Enhanced risk or higher tomorrow"
+target = "ha-prep-reminders"
+report = ["started", "ended"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"
+at_least = "ENH"
+
+[[triggers]]
+id = "freeze-24h"
+name = "Freeze in the next 24 hours"
+target = "ha-freeze"
+report = ["started"]
+source = "nws.forecast"
+metric = "min_temperature"
+below = 32
+unit = "F"
+within_hours = 24
+"""
+
+SECRETS_TOML = f"""
+[location]
+latitude = 35.2226
+longitude = -97.4395
+
+[contact]
+email = "someone@example.com"
+
+[email]
+to = "someone@example.com"
+from = "stormhook@example.com"
+username = "stormhook@example.com"
+password = "{SMTP_PASSWORD}"
+
+[targets.ha-tornado]
+url = "http://homeassistant.example.com:8123/api/webhook/{WEBHOOK_ID}"
+
+[targets.ha-prep-reminders]
+url = "http://homeassistant.example.com:8123/api/webhook/prep-0000"
+
+[targets.ha-freeze]
+url = "http://homeassistant.example.com:8123/api/webhook/freeze-0000"
+"""
+
+
+def write(
+    directory: Path, config_text: str = CONFIG_TOML, secrets_text: str = SECRETS_TOML
+) -> Path:
+    (directory / config.CONFIG_FILE).write_text(config_text, encoding="utf-8")
+    (directory / config.SECRETS_FILE).write_text(secrets_text, encoding="utf-8")
+    return directory
+
+
+def error_for(directory: Path) -> ConfigError:
+    with pytest.raises(ConfigError) as caught:
+        load(directory)
+    return caught.value
+
+
+def test_no_files_is_a_valid_first_run(tmp_path: Path) -> None:
+    settings = load(tmp_path)
+    assert settings.config.triggers == []
+    assert settings.problems() == [
+        "No location is set.",
+        "No contact address is set; no source can be polled without one.",
+    ]
+
+
+def test_the_full_example_loads_with_nothing_missing(tmp_path: Path) -> None:
+    settings = load(write(tmp_path))
+    assert [t.source for t in settings.config.triggers] == [
+        "nws.alerts",
+        "spc.outlook",
+        "nws.forecast",
+    ]
+    url = settings.target_url("ha-tornado")
+    assert url is not None
+    assert url.endswith(WEBHOOK_ID)
+    assert settings.secrets.email is not None
+    assert settings.secrets.email.from_ == "stormhook@example.com"
+    assert settings.problems() == []
+
+
+def test_save_then_load_gives_back_the_same_settings(tmp_path: Path) -> None:
+    original = load(write(tmp_path))
+    out = tmp_path / "out"
+    out.mkdir()
+    save(out, original)
+    again = load(out)
+    assert again.config == original.config
+    assert again.secrets == original.secrets
+    assert again.target_url("ha-tornado") == original.target_url("ha-tornado")
+    assert again.secrets.email is not None
+    assert again.secrets.email.password is not None
+    assert again.secrets.email.password.get_secret_value() == SMTP_PASSWORD
+
+
+def test_save_writes_real_secrets_not_masks(tmp_path: Path) -> None:
+    save(tmp_path, load(write(tmp_path)))
+    written = (tmp_path / config.SECRETS_FILE).read_text(encoding="utf-8")
+    assert SMTP_PASSWORD in written
+    assert WEBHOOK_ID in written
+    assert "*****" not in written
+    assert 'from = "stormhook@example.com"' in written
+
+
+def test_save_keeps_every_secret_out_of_config_toml(tmp_path: Path) -> None:
+    save(tmp_path, load(write(tmp_path)))
+    public = (tmp_path / config.CONFIG_FILE).read_text(encoding="utf-8")
+    for private in (SMTP_PASSWORD, WEBHOOK_ID, "someone@example.com", "35.2226"):
+        assert private not in public
+
+
+def test_save_leaves_no_temporary_files(tmp_path: Path) -> None:
+    save(tmp_path, load(write(tmp_path)))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [config.CONFIG_FILE, config.SECRETS_FILE]
+
+
+def test_a_failed_save_leaves_the_old_file_and_no_temporary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path)
+    settings = load(tmp_path)
+    before = (tmp_path / config.SECRETS_FILE).read_bytes()
+
+    def refuse(*args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError, match="disk full"):
+        save(tmp_path, settings)
+    assert (tmp_path / config.SECRETS_FILE).read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == [config.CONFIG_FILE, config.SECRETS_FILE]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_secrets_file_is_readable_by_its_owner_only(tmp_path: Path) -> None:
+    save(tmp_path, load(write(tmp_path)))
+    assert (tmp_path / config.SECRETS_FILE).stat().st_mode & 0o777 == 0o600
+
+
+def test_errors_never_carry_a_secret_value(tmp_path: Path) -> None:
+    bad = SECRETS_TOML.replace(
+        f"/api/webhook/{WEBHOOK_ID}", f"/api/webhook/{WEBHOOK_ID}?leak=1"
+    ).replace(
+        f'password = "{SMTP_PASSWORD}"', f'password = "{SMTP_PASSWORD}"\nextra = "{SMTP_PASSWORD}"'
+    )
+    error = error_for(write(tmp_path, secrets_text=bad))
+    assert error.file == config.SECRETS_FILE
+    text = str(error)
+    assert WEBHOOK_ID not in text
+    assert SMTP_PASSWORD not in text
+    assert "targets.ha-tornado.url" in text
+    assert "email.extra" in text
+
+
+def test_nothing_from_secrets_toml_is_in_repr(tmp_path: Path) -> None:
+    text = repr(load(write(tmp_path)))
+    for private in (WEBHOOK_ID, SMTP_PASSWORD, "someone@example.com", "stormhook@", "35.2226"):
+        assert private not in text
+
+
+# The second host holds a fullwidth number sign, which urllib refuses under NFKC.
+@pytest.mark.parametrize(
+    "host", ["[not-an-address-SECRETHOST]", "user:SECRETPASS@ho" + chr(0xFF03) + "st"]
+)
+def test_urllib_errors_do_not_leak_the_url(tmp_path: Path, host: str) -> None:
+    text = SECRETS_TOML.replace("homeassistant.example.com:8123", host, 1)
+    error = str(error_for(write(tmp_path, secrets_text=text)))
+    assert "targets.ha-tornado.url" in error
+    assert "SECRET" not in error
+
+
+def test_a_first_run_saves_and_loads_empty_settings(tmp_path: Path) -> None:
+    empty = load(tmp_path)
+    save(tmp_path, empty)
+    assert (tmp_path / config.SECRETS_FILE).exists()
+    assert load(tmp_path) == empty
+
+
+def test_a_secret_in_config_toml_is_refused(tmp_path: Path) -> None:
+    misplaced = CONFIG_TOML.replace(
+        'security = "starttls"', 'security = "starttls"\npassword = "x"'
+    )
+    error = error_for(write(tmp_path, config_text=misplaced))
+    assert error.file == config.CONFIG_FILE
+    assert "email.password" in str(error)
+
+
+def test_invalid_toml_names_the_file(tmp_path: Path) -> None:
+    error = error_for(write(tmp_path, secrets_text='[location\nlatitude = "'))
+    assert error.file == config.SECRETS_FILE
+    assert "not valid TOML" in str(error)
+
+
+def test_base_url_is_kept_exactly_as_written(tmp_path: Path) -> None:
+    settings = load(write(tmp_path))
+    assert settings.config.callbacks.base_url == "http://192.0.2.10:5002"
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["ftp://192.0.2.10", "http://", "http://192.0.2.10:5002/?x=1", "http://192.0.2.10/callbacks"],
+)
+def test_bad_base_urls_are_refused(tmp_path: Path, base_url: str) -> None:
+    text = CONFIG_TOML.replace("http://192.0.2.10:5002", base_url)
+    assert "callbacks.base_url" in str(error_for(write(tmp_path, config_text=text)))
+
+
+def test_a_trigger_must_name_a_known_target(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace('target = "ha-freeze"', 'target = "nowhere"')
+    assert "unknown target nowhere" in str(error_for(write(tmp_path, config_text=text)))
+
+
+def test_ids_must_be_unique(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace('id = "freeze-24h"', 'id = "tornado-warning"')
+    assert "trigger id used more than once" in str(error_for(write(tmp_path, config_text=text)))
+
+
+def test_a_callback_trigger_needs_a_base_url(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace('base_url = "http://192.0.2.10:5002"\n', "")
+    assert "base_url is required" in str(error_for(write(tmp_path, config_text=text)))
+
+
+@pytest.mark.parametrize("report", ["[]", '["started", "started"]', '["begun"]'])
+def test_report_must_be_distinct_known_transitions(tmp_path: Path, report: str) -> None:
+    text = CONFIG_TOML.replace('report = ["started"]\n', f"report = {report}\n")
+    assert "triggers.2" in str(error_for(write(tmp_path, config_text=text)))
+
+
+@pytest.mark.parametrize("threshold", ["", "below = 32\nabove = 90"])
+def test_a_forecast_trigger_needs_exactly_one_threshold(tmp_path: Path, threshold: str) -> None:
+    text = CONFIG_TOML.replace("below = 32", threshold)
+    assert "exactly one of below or above" in str(error_for(write(tmp_path, config_text=text)))
+
+
+def test_an_unknown_source_is_refused(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace('source = "nws.alerts"', 'source = "lightning"')
+    assert "triggers.0" in str(error_for(write(tmp_path, config_text=text)))
+
+
+def test_a_target_without_a_url_is_a_problem_not_an_error(tmp_path: Path) -> None:
+    text = SECRETS_TOML.split("[targets.ha-freeze]")[0]
+    settings = load(write(tmp_path, secrets_text=text))
+    assert settings.target_url("ha-freeze") is None
+    assert settings.problems() == ["Target ha-freeze has no URL."]
+
+
+def test_a_url_without_a_target_is_ignored_and_not_saved(tmp_path: Path) -> None:
+    text = (
+        SECRETS_TOML
+        + '\n[targets.gone]\nurl = "http://homeassistant.example.com/api/webhook/gone-0000"\n'
+    )
+    settings = load(write(tmp_path, secrets_text=text))
+    assert settings.target_url("gone") is None
+    save(tmp_path, settings)
+    assert "gone-0000" not in (tmp_path / config.SECRETS_FILE).read_text(encoding="utf-8")
+
+
+def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
+    text = SECRETS_TOML.split("[email]")[0] + "[targets" + SECRETS_TOML.split("[targets", 1)[1]
+    settings = load(write(tmp_path, secrets_text=text))
+    assert len(settings.problems()) == 1
+    assert settings.problems()[0].startswith("Email is not set up")
+
+
+def test_a_bad_contact_address_is_refused(tmp_path: Path) -> None:
+    text = SECRETS_TOML.replace('email = "someone@example.com"', 'email = "someone"', 1)
+    assert "contact.email" in str(error_for(write(tmp_path, secrets_text=text)))
