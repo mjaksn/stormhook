@@ -65,6 +65,25 @@ metric = "min_temperature"
 below = 32
 unit = "F"
 within_hours = 24
+
+[[triggers]]
+id = "tornado-tomorrow"
+name = "Ten percent tornado risk tomorrow, inside an intensity group"
+target = "ha-prep-reminders"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"
+day = "tomorrow"
+at_least_percent = 10
+require_conditional_intensity = true
+
+[[triggers]]
+id = "md-watch-possible"
+name = "Mesoscale discussion here, watch possible"
+target = "ha-tornado"
+report = ["started", "ended"]
+source = "spc.md"
+min_watch_probability_percent = 40
 """
 
 SECRETS_TOML = f"""
@@ -121,6 +140,8 @@ def test_the_full_example_loads_with_nothing_missing(tmp_path: Path) -> None:
         "nws.alerts",
         "spc.outlook",
         "nws.forecast",
+        "spc.outlook",
+        "spc.md",
     ]
     url = settings.target_url("ha-tornado")
     assert url is not None
@@ -316,3 +337,70 @@ def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
 def test_a_bad_contact_address_is_refused(tmp_path: Path) -> None:
     text = SECRETS_TOML.replace('email = "someone@example.com"', 'email = "someone"', 1)
     assert "contact.email" in str(error_for(write(tmp_path, secrets_text=text)))
+
+
+def test_the_spc_triggers_keep_their_settings(tmp_path: Path) -> None:
+    triggers = {t.id: t for t in load(write(tmp_path)).config.triggers}
+    tornado = triggers["tornado-tomorrow"]
+    assert isinstance(tornado, config.SpcProbabilityTrigger)
+    assert (tornado.product, tornado.at_least_percent) == ("tornado", 10)
+    assert tornado.require_conditional_intensity
+    md = triggers["md-watch-possible"]
+    assert isinstance(md, config.SpcMdTrigger)
+    assert md.min_watch_probability_percent == 40
+
+
+def test_conditional_intensity_and_watch_probability_are_optional(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace("require_conditional_intensity = true\n", "").replace(
+        "min_watch_probability_percent = 40\n", ""
+    )
+    triggers = {t.id: t for t in load(write(tmp_path, config_text=text)).config.triggers}
+    tornado = triggers["tornado-tomorrow"]
+    md = triggers["md-watch-possible"]
+    assert isinstance(tornado, config.SpcProbabilityTrigger)
+    assert isinstance(md, config.SpcMdTrigger)
+    assert not tornado.require_conditional_intensity
+    assert md.min_watch_probability_percent is None
+
+
+def test_no_single_hazard_probability_for_day_3(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace(
+        'day = "tomorrow"\nat_least_percent', 'day = "day_after_tomorrow"\nat_least_percent'
+    )
+    error = str(error_for(write(tmp_path, config_text=text)))
+    assert "triggers.3" in error
+    assert "no single-hazard probability for Day 3" in error
+
+
+def test_the_categorical_outlook_still_covers_day_3(tmp_path: Path) -> None:
+    text = CONFIG_TOML.replace(
+        'day = "tomorrow"\nat_least = "ENH"', 'day = "day_after_tomorrow"\nat_least = "ENH"'
+    )
+    assert load(write(tmp_path, config_text=text)).problems() == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("at_least_percent = 10", "at_least_percent = 0"),
+        ("at_least_percent = 10", "at_least_percent = 101"),
+        ('product = "tornado"', 'product = "lightning"'),
+        ("at_least_percent = 10", 'at_least = "ENH"'),
+        ('at_least = "ENH"', 'at_least = "ENH"\nat_least_percent = 15'),
+        ("min_watch_probability_percent = 40", "min_watch_probability_percent = 0"),
+        ("min_watch_probability_percent = 40", 'day = "today"'),
+    ],
+)
+def test_spc_trigger_mistakes_are_refused(tmp_path: Path, old: str, new: str) -> None:
+    assert CONFIG_TOML.count(old) == 1
+    text = CONFIG_TOML.replace(old, new)
+    assert "triggers." in str(error_for(write(tmp_path, config_text=text)))
+
+
+def test_an_unreadable_file_is_a_config_error(tmp_path: Path) -> None:
+    # A directory in the file's place fails to read on every platform, as a
+    # permission problem does on a bind mount.
+    (tmp_path / config.SECRETS_FILE).mkdir()
+    error = error_for(tmp_path)
+    assert error.file == config.SECRETS_FILE
+    assert "could not be read" in str(error)

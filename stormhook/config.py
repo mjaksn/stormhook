@@ -162,13 +162,57 @@ class NwsAlertsTrigger(_Trigger):
     events: list[Name] = Field(min_length=1)
 
 
-class SpcOutlookTrigger(_Trigger):
+OutlookDay = Literal["today", "tomorrow", "day_after_tomorrow"]
+
+
+class SpcCategoricalTrigger(_Trigger):
     """Fires when the SPC categorical outlook for a day reaches ``at_least``."""
 
     source: Literal["spc.outlook"]
     product: Literal["categorical"]
-    day: Literal["today", "tomorrow", "day_after_tomorrow"]
+    day: OutlookDay
     at_least: Literal["TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH"]
+
+
+class SpcProbabilityTrigger(_Trigger):
+    """Fires when one hazard's SPC probability for a day reaches ``at_least_percent``.
+
+    With ``require_conditional_intensity`` it also needs the point to be inside a
+    conditional intensity group (CIG1 or higher), which replaced the old hatched
+    "significant" area.
+    """
+
+    source: Literal["spc.outlook"]
+    product: Literal["tornado", "wind", "hail"]
+    day: OutlookDay
+    at_least_percent: int = Field(ge=1, le=100)
+    require_conditional_intensity: bool = False
+
+    @field_validator("day")
+    @classmethod
+    def _published(cls, value: OutlookDay) -> OutlookDay:
+        # The Day 3 outlook has a categorical and a combined severe probability,
+        # but no tornado, wind or hail probability of its own.
+        if value == "day_after_tomorrow":
+            raise ValueError("SPC publishes no single-hazard probability for Day 3")
+        return value
+
+
+SpcOutlookTrigger = Annotated[
+    SpcCategoricalTrigger | SpcProbabilityTrigger, Field(discriminator="product")
+]
+
+
+class SpcMdTrigger(_Trigger):
+    """Fires while an SPC mesoscale discussion covers the location.
+
+    With ``min_watch_probability_percent`` it needs the discussion to give at least
+    that probability of a watch; one that gives none, such as one about a watch
+    already in force, does not match.
+    """
+
+    source: Literal["spc.md"]
+    min_watch_probability_percent: int | None = Field(default=None, ge=1, le=100)
 
 
 class NwsForecastTrigger(_Trigger):
@@ -189,7 +233,7 @@ class NwsForecastTrigger(_Trigger):
 
 
 Trigger = Annotated[
-    NwsAlertsTrigger | SpcOutlookTrigger | NwsForecastTrigger,
+    NwsAlertsTrigger | SpcOutlookTrigger | SpcMdTrigger | NwsForecastTrigger,
     Field(discriminator="source"),
 ]
 
@@ -342,6 +386,11 @@ def _read(path: Path) -> dict[str, Any]:
         text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return {}
+    except OSError as e:
+        # strerror only ("Permission denied"); the path is the caller's to state.
+        raise ConfigError(
+            path.name, [f"could not be read: {e.strerror or type(e).__name__}"]
+        ) from None
     except UnicodeDecodeError:
         raise ConfigError(path.name, ["is not UTF-8 text"]) from None
     try:

@@ -1,14 +1,27 @@
 """Command line entry point: `stormhook` or `python -m stormhook`."""
 
 import argparse
+import logging
+import sys
+from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__
+from stormhook import __version__, config
 from stormhook.app import create_app
 
 # Not 5001, which readerboard uses and which is likely to be on the same Pi.
 DEFAULT_PORT = 5002
+
+log = logging.getLogger("stormhook")
+
+
+def _directory(value: str) -> Path:
+    path = Path(value)
+    if not path.is_dir():
+        # A mistyped path must not start as an empty first run.
+        raise argparse.ArgumentTypeError(f"{value} is not a directory")
+    return path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,12 +39,40 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--port", type=int, default=DEFAULT_PORT, help="port to listen on (default: %(default)s)"
     )
+    parser.add_argument(
+        "--data-dir",
+        type=_directory,
+        default=Path(),
+        help=(
+            f"directory holding {config.CONFIG_FILE} and {config.SECRETS_FILE}, which need "
+            "not exist yet (default: the current directory; the container uses /data)"
+        ),
+    )
     return parser
 
 
+def load_settings(directory: Path) -> config.Settings:
+    """Load the configuration and log what is missing, never what is set."""
+    settings = config.load(directory)
+    present = [n for n in (config.CONFIG_FILE, config.SECRETS_FILE) if (directory / n).exists()]
+    if present:
+        log.info("Read %s from %s", " and ".join(present), directory.resolve())
+    else:
+        log.info("No configuration in %s yet; starting with nothing set", directory.resolve())
+    for problem in settings.problems():
+        log.warning("%s", problem)
+    return settings
+
+
 def main(argv: list[str] | None = None) -> None:
-    """Parse the command line and run the server in the foreground."""
+    """Parse the command line, load the configuration and serve in the foreground."""
     args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    try:
+        load_settings(args.data_dir)
+    except config.ConfigError as e:
+        # The message names the file and the setting, never a value.
+        sys.exit(f"stormhook: {e}")
     uvicorn.run(create_app(), host=args.host, port=args.port)
 
 

@@ -49,8 +49,13 @@ LABEL org.opencontainers.image.title="stormhook" \
 
 # A fixed UID and GID, above the range Debian hands to system accounts, so a
 # bind-mounted state directory can be given a matching owner on the host.
+# /data holds config.toml and secrets.toml, so it is the service user's alone;
+# a new named volume takes its owner and mode from here.
 RUN groupadd --gid 10001 stormhook \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin stormhook
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin stormhook \
+    && install --directory --owner stormhook --group stormhook --mode 0700 /data
+
+VOLUME /data
 
 COPY --from=builder /opt/stormhook/venv /opt/stormhook/venv
 
@@ -66,4 +71,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 USER stormhook
 
-ENTRYPOINT ["stormhook", "--host", "0.0.0.0"]
+ENTRYPOINT ["stormhook", "--host", "0.0.0.0", "--data-dir", "/data"]

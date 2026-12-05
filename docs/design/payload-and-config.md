@@ -146,8 +146,15 @@ also carries a `local_date` in the location's time zone.
   file this version came from.
 - `category.level` is the familiar 1 to 5 ladder (TSTM is 0), not SPC's internal DN
   value, which a receiver should never need.
-- For the probabilistic products, `category` is replaced by
-  `"probability": { "percent": 15, "conditional_intensity": "CIG1" }`.
+- For the probabilistic products, `id` starts with the hazard instead
+  (`tornado/2026-12-05T12:00Z`), and `category` and `previous_category` are replaced
+  by `"probability": { "percent": 15, "conditional_intensity": "CIG1" }` and
+  `previous_probability`. `conditional_intensity` is `null` outside every
+  conditional intensity group, the areas that replaced SPC's old hatching.
+- Only Days 1 and 2 have tornado, wind and hail probabilities; Day 3 has only a
+  combined severe probability. "Tomorrow" sits in the Day 3 file for about an hour
+  after local midnight, until the Day 2 outlook is issued, so for that hour a
+  probability trigger on tomorrow has nothing to read and its state carries over.
 - `previous_category` is `null` the first time the period is seen.
 
 ### `item` for `spc.md`
@@ -276,7 +283,9 @@ delays or retries inside it.
 ## Configuration
 
 Three kinds of thing, all written by the UI to two local files a person can still
-read:
+read. Both live in the data directory, given by `--data-dir`: `/data` in the image,
+which is a volume, and the current directory otherwise. A directory that does not
+exist stops stormhook at start; missing files are an empty first run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.
@@ -397,15 +406,50 @@ metric = "min_temperature"
 below = 32
 unit = "F"
 within_hours = 24
+
+[[triggers]]
+id = "tornado-tomorrow"
+name = "Ten percent tornado risk tomorrow"
+enabled = true
+target = "ha-prep-reminders"
+expect_callback = false
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"       # "tornado", "wind" or "hail"
+day = "tomorrow"          # "today" or "tomorrow"
+at_least_percent = 10
+require_conditional_intensity = false
+
+[[triggers]]
+id = "md-here"
+name = "Mesoscale discussion covering home"
+enabled = true
+target = "ha-prep-reminders"
+expect_callback = false
+report = ["started", "ended"]
+source = "spc.md"
+min_watch_probability_percent = 40
 ```
 
 `day = "tomorrow"` means the SPC period that starts at 12Z on tomorrow's local date,
 as decided; the payload's `valid_from` and `valid_to` say exactly which.
 
+A probability trigger's condition holds while the hazard's probability at the point
+is at least `at_least_percent`. Any whole percent is accepted, since SPC's levels
+differ by hazard (tornado 2, 5, 10, 15, 30, 45, 60; wind and hail from 5). With
+`require_conditional_intensity` it also needs the point inside a conditional
+intensity group, CIG1 or higher, the areas that replaced SPC's hatched "significant"
+area. `day = "day_after_tomorrow"` is refused for these products, because SPC publishes
+no single-hazard probability for Day 3.
+
+A mesoscale discussion trigger starts when a discussion's area covers the point and
+ends when the discussion expires. `min_watch_probability_percent` is optional; with
+it, a discussion matches only if it states a watch probability at least that high, so
+one that states none, such as one about a watch already in force, does not match.
+
 Not specified yet, so `stormhook/config.py` refuses them until their shape is agreed:
-triggers on SPC mesoscale discussions, triggers on the probabilistic outlooks (only
-`product = "categorical"` is accepted), forecast metrics other than the minimum and
-maximum temperature, and the `[ui]` table that will hold the password hash.
+forecast metrics other than the minimum and maximum temperature, and the `[ui]` table
+that will hold the password hash.
 
 ## Decisions this rests on
 

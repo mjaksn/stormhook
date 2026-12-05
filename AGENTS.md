@@ -11,9 +11,10 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`. The configuration
-model (`stormhook/config.py`) reads, validates and writes `config.toml` and
-`secrets.toml`, but nothing calls it yet; no source is read and no target is called.
+**Status: early.** The service runs and answers `GET /health`. At start it loads
+`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses
+to run if either is invalid, and logs what is missing; nothing else uses them yet,
+so no source is read and no target is called.
 The research round is recorded in `docs/research/`. The decisions below describe what
 is to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -259,17 +260,17 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
-Test, lint, format and type check were last run on 2026-12-04, the tests and mypy also
-on Linux in the 3.14.9 and 3.15.1 images; the rest on 2026-12-03.
+All were last run on 2026-12-04 (Run on 3.14 only), and the tests and mypy also on
+Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 35 passed on Linux; 34 passed and 1 skipped on Windows (a POSIX file mode check) |
+| Test | `pytest` | 51 passed on Linux; 50 passed and 1 skipped on Windows (a POSIX file mode check) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
-| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002 |
-| Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 stormhook` | amd64 built, healthy, runs as `stormhook` |
+| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration read from the current directory; `--data-dir` names another |
+| Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700) |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), about two minutes; it started, answered `/health` and ran as `stormhook` |
 
 CI runs the same, and adds Python 3.13, which was not run locally: lint, the test
@@ -289,7 +290,10 @@ agree, since nothing else keeps them in step. The HTTP tests use FastAPI's
 `TestClient`, which takes `httpx2`. The configuration tests write their own files
 into `tmp_path` from invented values (example.com hosts, made-up webhook ids, a public
 place rather than a home) and check, among the rules, that no secret reaches an error
-message, a `repr` or `config.toml`.
+message, a `repr` or `config.toml`. The start-up tests run `python -m stormhook` as a
+subprocess only where it exits before serving (a bad `--data-dir`, an invalid file),
+and call `load_settings` directly for the rest, checking that the log names what is
+missing and never a value.
 
 ## Secrets in code
 
