@@ -285,8 +285,10 @@ delays or retries inside it.
 
 Three kinds of thing, all written by the UI to two local files a person can still
 read. Both live in the data directory, given by `--data-dir`: `/data` in the image,
-which is a volume, and the current directory otherwise. A directory that does not
-exist stops stormhook at start; missing files are an empty first run.
+which is a volume, and the current directory otherwise. The directory also holds
+`nws-alerts.json`, the alerts stormhook has seen, which stormhook alone writes. A
+directory that does not exist stops stormhook at start; missing files are an empty
+first run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.

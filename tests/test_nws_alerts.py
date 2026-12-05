@@ -168,6 +168,23 @@ def test_an_unknown_event_name_is_kept() -> None:
     assert next(iter(items.values())).event == "Invented Event Warning"
 
 
+def test_vtec_in_an_unexpected_form_is_kept_by_message_id() -> None:
+    odd = feature(["/X.NEW.KOUN.TO.W.0042.261205T2247Z-261205T2345Z/"])
+    items = parse(collection(odd), now=NOW, known={})
+    assert list(items) == [odd["properties"]["id"]]
+    assert items[odd["properties"]["id"]].vtec_action is None
+
+
+def test_an_event_without_an_end_outlasts_its_message_expiry() -> None:
+    flood = feature(
+        ["/O.CON.KOUN.FL.W.0012.000000T0000Z-000000T0000Z/"],
+        event="Flood Warning",
+        expires="2026-12-05T16:00:00-06:00",
+        ends=None,
+    )
+    assert list(parse(collection(flood), now=NOW, known={})) == ["KOUN.FL.W.0012.2026"]
+
+
 def test_of_several_segments_the_newest_message_wins_every_time() -> None:
     older = feature([TOR], message="a")
     newer = feature([TOR.replace("NEW", "CON")], message="b", sent="2026-12-05T16:55:00-06:00")
@@ -333,6 +350,10 @@ async def test_matching_transitions_are_logged_and_nothing_private_is(
         (lambda f: f.queue({"oops": True}, status=503), "HTTP 503"),
         (lambda f: f.fail(), "request failed: ConnectError"),
         (lambda f: f.queue([1, 2]), "the response was not a FeatureCollection"),
+        (
+            lambda f: f.responses.append(lambda r: httpx2.Response(200, text="<html>")),
+            "the response was not JSON",
+        ),
     ],
 )
 async def test_a_failed_fetch_changes_nothing(

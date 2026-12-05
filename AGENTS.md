@@ -98,7 +98,11 @@ Two collisions to keep straight:
 - **The configuration lives in a data directory**, `--data-dir`: `/data` in the image,
   a volume owned by the service user, and the current directory when run locally. A
   directory that does not exist, or a file that is invalid or unreadable, stops
-  stormhook at start rather than letting it run as an empty first run.
+  stormhook at start rather than letting it run as an empty first run. The same
+  directory holds `nws-alerts.json`, the alerts already seen, written owner-only
+  because the alerts name the counties around the location.
+- **The HTTP client is `httpx2`**, for polling now and for deliveries later: async,
+  with per-request timeouts and a mock transport for tests.
 - **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
   hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
   no dependence on NOAA's ArcGIS point query service.
@@ -288,7 +292,7 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 76 passed on Linux; 74 passed and 2 skipped on Windows (two POSIX file mode checks) |
+| Test | `pytest` | 79 passed on Linux; 77 passed and 2 skipped on Windows (two POSIX file mode checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -303,7 +307,8 @@ the only check the ruleset on `main` should require.
 Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
 propose bumps for the five direct runtime dependencies only (UNVERIFIED until its first
 run here). The dev tools and every transitive pin move by hand, and a Dependabot bump
-needs `scripts/lock_hashes.py` run in the same pull request.
+needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins
+`httpcore2` exactly, so a bump of one moves both pins in the same pull request.
 
 ## Testing
 

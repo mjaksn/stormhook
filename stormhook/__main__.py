@@ -29,7 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Describe the command line."""
     parser = argparse.ArgumentParser(
         prog="stormhook",
-        description="Serve stormhook's HTTP interface.",
+        description="Watch NWS alerts for the configured point and serve stormhook's HTTP "
+        "interface.",
     )
     parser.add_argument("--version", action="version", version=f"stormhook {__version__}")
     parser.add_argument(
@@ -45,8 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=_directory,
         default=Path(),
         help=(
-            f"directory holding {config.CONFIG_FILE} and {config.SECRETS_FILE}, which need "
-            "not exist yet (default: the current directory; the container uses /data)"
+            f"directory holding {config.CONFIG_FILE}, {config.SECRETS_FILE} and the alert "
+            "state, none of which need exist yet (default: the current directory; the "
+            "container uses /data)"
         ),
     )
     return parser

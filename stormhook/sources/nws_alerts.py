@@ -166,7 +166,7 @@ def _item(
 
     vtec = [m for v in parameters.get("VTEC", []) if (m := _VTEC.match(v))]
     live = [m for m in vtec if m["action"] not in _ENDING]
-    if parameters.get("VTEC") and not live:
+    if vtec and not live:
         return None
     if live:
         v = live[0]
@@ -176,10 +176,15 @@ def _item(
         significance: Significance | None = _SIGNIFICANCE.get(v["significance"])
         action: str | None = v["action"]
     else:
-        # No VTEC, as for a Special Weather Statement: each message is its own item.
+        # No VTEC, as for a Special Weather Statement, or none in a form this reads
+        # (an unexpected one is kept rather than lost): each message is its own item.
         id_ = p["id"]
         office = significance = action = None
-    if (ends_at or expires_at) <= now:
+    if ends_at is not None and ends_at <= now:
+        return None
+    # An event with no end ("until further notice") is reissued before its message
+    # expires; it lasts while the feed lists it, not until that expiry.
+    if ends_at is None and not live and expires_at <= now:
         return None
 
     return AlertItem(

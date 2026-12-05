@@ -28,6 +28,8 @@ docker run --publish 5002:5002 --volume stormhook-data:/data stormhook
 
 The configuration is two files in the data directory: `config.toml`, which holds
 nothing secret, and `secrets.toml`, which holds the location, webhook URLs and email
-credentials. Neither has to exist for a first run.
+credentials. Neither has to exist for a first run. The same directory holds
+`nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
+them again.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`.
