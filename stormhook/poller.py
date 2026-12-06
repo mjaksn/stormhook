@@ -248,8 +248,9 @@ class AlertsPoller:
 
     def _succeeded(self) -> None:
         if self._failures:
+            # Not "fetched": a failure counted here may have come after a good fetch.
             log.info(
-                "Fetched NWS alerts again after %d failed attempt%s",
+                "Polling NWS alerts works again after %d failed attempt%s",
                 self._failures,
                 "" if self._failures == 1 else "s",
             )
@@ -275,7 +276,9 @@ class AlertsPoller:
             pass
         except (OSError, ValueError) as e:
             # Unreadable or undecodable is not a move: keep the state rather than
-            # report every alert in force as started again, or fail to start.
+            # report every alert in force as started again, or fail to start. The
+            # cost is a move made while the file cannot be read, which is not seen:
+            # the alerts tracked for the old point then end here, as expired or gone.
             log.warning(
                 "Could not read %s (%s); keeping the NWS alert state",
                 POINT_FILE,

@@ -9,9 +9,11 @@ request only, and the poller waits at least 30 seconds between requests.
 An alert's identity is its VTEC event (office, phenomena, significance, event number and
 year), which stays the same across the messages that update it, not the message id,
 which is new every time. The active feed drops cancelled and expired messages rather
-than carrying them, so an alert ends by leaving the point's active list; when that
-counts as ending is :func:`stormhook.tracking.diff`'s rule. ``docs/research/nws-api.md``
-holds the evidence for each of these rules.
+than carrying them, as a rule, so an alert ends by leaving the point's active list;
+when that counts as ending is :func:`stormhook.tracking.diff`'s rule. The year in the
+identity is the year the event was first issued, which is the year its number belongs
+to (NWS Instruction 10-1703, section 2.1.6), not the year it begins.
+``docs/research/nws-api.md`` holds the evidence for each of these rules.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx2
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from stormhook import __version__
 
@@ -32,11 +34,18 @@ URL = "https://api.weather.gov/alerts/active"
 
 _VTEC = re.compile(
     r"^/O\.(?P<action>[A-Z]{3})\.(?P<office>[A-Z]{4})\.(?P<phenomena>[A-Z]{2})\."
-    r"(?P<significance>[A-Z])\.(?P<number>\d{4})\.(?P<begins>\d{6}T\d{4}Z)-\d{6}T\d{4}Z/$"
+    r"(?P<significance>[A-Z])\.(?P<number>\d{4})\."
+    r"(?P<begins>\d{6}T\d{4}Z)-(?P<ends>\d{6}T\d{4}Z)/$"
 )
+# The product class is the first letter (NWS Instruction 10-1703, section 2.1.1). A
+# test product's content "does not reflect real-time environmental conditions or
+# events"; an experimental one (E, or X in an operational product) does, so only T
+# is left out.
+_TEST_CLASS = "/T."
 _NO_TIME = "000000T0000Z"
-# Messages that end an event. The active feed should not carry them, but a feature
-# may still list one beside a live event, as an upgrade does.
+# Messages that end an event. The active feed drops most of them but was seen
+# listing some on 2026-12-06, and a feature may list one beside a live event, as an
+# upgrade does.
 _ENDING = {"CAN", "EXP", "UPG"}
 # Hail can be written without a leading zero (".75", "<.75").
 _NUMBER = re.compile(r"\d*\.?\d+")
@@ -81,9 +90,11 @@ class AlertItem(BaseModel):
     severity: str | None
     urgency: str | None
     certainty: str | None
-    issued_at: datetime
-    expires_at: datetime
-    ends_at: datetime | None
+    # Aware, so a time without a zone in a saved state file is refused when it is
+    # loaded, not when it is first compared with the clock.
+    issued_at: AwareDatetime
+    expires_at: AwareDatetime
+    ends_at: AwareDatetime | None
     office: str | None
     area: str | None
     description: str | None
@@ -172,7 +183,9 @@ def parse(
 
     ``over`` collects, by identity, the newest message for each event the feed still
     lists but whose own end time has already passed, so a tracked event can end as
-    expired with its latest version rather than being missed.
+    expired with its latest version rather than being missed. An event with such a
+    message is not in force when that message was sent after every message still
+    listing it as live: the later one is the event's own word that it is over.
 
     A feature that cannot be read is left out rather than failing the rest, so one
     malformed alert cannot hide a tornado warning beside it. ``skipped`` collects the
@@ -183,6 +196,7 @@ def parse(
     unread: list[str] = []
     others: list[str] = []
     found: dict[str, AlertItem] = {}
+    past: dict[str, AlertItem] = {} if over is None else over
     for feature in body["features"]:
         mine: list[str] = []
         try:
@@ -195,13 +209,20 @@ def parse(
         # The other events it lists count whether or not its own event is over.
         others.extend(mine)
         if item.is_over(now):
-            if over is not None and _newest(item, over.get(item.id)):
-                over[item.id] = item
+            if _newest(item, past.get(item.id)):
+                past[item.id] = item
             continue
         # One event can arrive as several segments. Keep the newest message, and pick
         # the same one every time so a repeat poll is not mistaken for an update.
         if _newest(item, found.get(item.id)):
             found[item.id] = item
+    # A later message that is over outranks an older one the feed has not dropped.
+    # By sent time alone: segments of one product share theirs, and one segment
+    # ending says nothing about another.
+    for key, last in past.items():
+        live = found.get(key)
+        if live is not None and last.issued_at > live.issued_at:
+            del found[key]
     if skipped is not None:
         skipped.extend(unread)
     if extra is not None:
@@ -232,13 +253,22 @@ def _item(
     live = [m for m in vtec if m["action"] not in _ENDING]
     if vtec and not live:
         return None
+    if not vtec and any(str(v).startswith(_TEST_CLASS) for v in strings):
+        # A drill, even one sent with status Actual. Test strings are never mixed
+        # with operational ones; if they were, the operational event is kept.
+        return None
     if live:
         v = _choose(live, p["event"])
-        references = p.get("references") or []
+        named = _references(p.get("references"), parameters.get("expiredReferences"))
+        if ends_at is None:
+            # The API has given ``ends`` whenever the VTEC string states an end;
+            # this is the backstop for a message where it does not.
+            ends_at = _vtec_time(v["ends"])
 
         def key(m: re.Match[str]) -> str:
             base = _base(m)
-            return f"{base}.{_year(m['begins'], base, issued_at, known, references)}"
+            year = _year(m["action"], m["begins"], base, issued_at, known, named)
+            return f"{base}.{year}"
 
         # Full identities, year included: event numbers restart every January.
         extra.extend(key(m) for m in live if m is not v)
@@ -377,44 +407,84 @@ _PHENOMENA: dict[str, tuple[str, ...]] = {
 
 
 def _year(
+    action: str,
     begins: str,
     base: str,
     issued_at: datetime,
     known: Mapping[str, AlertItem],
-    references: list[Any],
+    named: Mapping[str, str | None],
 ) -> str:
-    """Work out the year of an update's event when its VTEC begin time no longer says.
+    """Work out the year an event was first issued, which its number belongs to.
 
-    In order: the tracked event whose message it names in ``references``; else the
-    one tracked event with that number from a year in which a message it names was
-    sent, which covers a chain whose latest message stormhook missed; else the year
-    the update was sent. A tracked event from another year is never assumed without
-    such a reference: if stormhook missed this year's NEW, that would hide a new
-    event as an update. An update across New Year naming nothing from the old year
-    is seen as a new event, which is louder, not quieter.
+    A NEW message is the first issue, so it is the year that message was sent, or
+    the year the event begins if that is earlier; never a later begin year, since
+    an event issued on 31 December to begin in January keeps December's number.
+
+    A later message does not say. In order: the tracked event whose message it
+    names (``named``, from :func:`_references`); else the one tracked event with
+    that number from a year in which a message it names was sent, which covers a
+    chain whose latest message stormhook missed; else the same year a NEW would
+    get. A tracked event from another year is never assumed without such a
+    reference: if stormhook missed this year's NEW, that would hide a new event as
+    an update. An update across New Year naming nothing from the old year is seen
+    as a new event, which is louder, not quieter.
     """
+    year = issued_at.year
     if begins != _NO_TIME:
-        return "20" + begins[:2]
-    # Each reference is {"identifier": <message id>, "sender": ..., "sent": ...}.
-    named: set[str] = set()
-    sent_in: set[str] = set()
-    for ref in references:
-        if not isinstance(ref, Mapping):
-            continue
-        if isinstance(ref.get("identifier"), str):
-            named.add(ref["identifier"])
-        with contextlib.suppress(KeyError, TypeError, ValueError):
-            sent_in.add(str(_time(ref["sent"]).year))
+        year = min(year, 2000 + int(begins[:2]))
+    if action == "NEW":
+        return str(year)
     matches = {
         id_.rsplit(".", 1)[1]: item for id_, item in known.items() if id_.rsplit(".", 1)[0] == base
     }
-    for year, item in matches.items():
+    for tracked, item in matches.items():
         if item.message_id in named:
-            return year
-    years = sent_in.intersection(matches)
+            return tracked
+    years = {sent for sent in named.values() if sent is not None}.intersection(matches)
     if len(years) == 1:
         return years.pop()
-    return str(issued_at.year)
+    return str(year)
+
+
+def _references(references: Any, expired: Any) -> dict[str, str | None]:
+    """Collect the earlier messages a message names, each with its sent year if given.
+
+    ``references`` is a list of {"identifier": <message id>, "sent": ...}. Messages
+    past their own expiry move out of it into the ``expiredReferences`` parameter,
+    strings of "sender,identifier,sent" triples with spaces between; on 2026-12-06
+    one continuation in seventeen named its earlier messages only there. Anything
+    in another shape is passed over.
+    """
+    named: dict[str, str | None] = {}
+
+    def add(identifier: object, sent: object) -> None:
+        if not isinstance(identifier, str) or not identifier:
+            return
+        year = named.get(identifier)
+        if isinstance(sent, str):
+            with contextlib.suppress(ValueError):
+                year = str(_time(sent).year)
+        named[identifier] = year
+
+    for ref in references if isinstance(references, list) else []:
+        if isinstance(ref, Mapping):
+            add(ref.get("identifier"), ref.get("sent"))
+    strings = [expired] if isinstance(expired, str) else expired
+    for string in strings if isinstance(strings, list) else []:
+        for triple in str(string).split():
+            parts = triple.split(",")
+            if len(parts) == 3:
+                add(parts[1], parts[2])
+    return named
+
+
+def _vtec_time(value: str) -> datetime | None:
+    if value == _NO_TIME:
+        return None
+    try:
+        return datetime.strptime(value, "%y%m%dT%H%MZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def _time(value: str) -> datetime:

@@ -31,7 +31,9 @@ nothing secret, and `secrets.toml`, which holds the location, webhook URLs and e
 credentials. Neither has to exist for a first run. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
 them again, and `nws-alerts.point`, the location it was kept for. Changing the
-location empties the alert state, and stormhook starts tracking afresh.
+location empties the alert state, and stormhook starts tracking afresh. The one
+exception is a start at which `nws-alerts.point` cannot be read: the state is kept,
+so after a move made at the same time the old location's alerts are reported ended.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
 alerts has succeeded for longer than `staleness.nws_alerts_minutes`, it answers 503

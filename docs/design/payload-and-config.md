@@ -112,27 +112,33 @@ also carries a `local_date` in the location's time zone.
 ```
 
 - `id` is the VTEC office, phenomena, significance and event number, plus the year,
-  which is what stays the same across a warning's updates. An update that gives no
-  begin time takes the year of the tracked event whose message it names in
-  `references`; failing that, of the one tracked event with that number from a year
-  in which a message it names was sent, which covers a missed message in the chain;
-  failing both, the year it was sent. A tracked event from another year is never
-  assumed without such a reference, so a missed new event is not hidden as an update
-  of last year's. A product without VTEC (a Special Weather Statement), or with VTEC
-  in a form stormhook does not read, uses its message id and ends at `expires_at`;
-  one whose CAP message type is `Cancel` is not an item at all.
+  which is what stays the same across a warning's updates. The year is the one the
+  event was first issued in, which is the year its number belongs to, even when it
+  begins in the next: for a `NEW` message, the year it was sent, or the year the
+  event begins if that is earlier. Any later message takes the year of the tracked
+  event whose message it names in `references` or in the `expiredReferences`
+  parameter; failing that, of the one tracked event with that number from a year in
+  which a message it names was sent, which covers a missed message in the chain;
+  failing both, the year a `NEW` message would get. A tracked event from another
+  year is never assumed without such a reference, so a missed new event is not
+  hidden as an update of last year's. A product without VTEC (a
+  Special Weather Statement), or with VTEC in a form stormhook does not read, uses
+  its message id and ends at `expires_at`; one whose CAP message type is `Cancel`,
+  or whose VTEC marks it a test product (class `T`), is not an item at all.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
   significance letter, and `null` for a product without VTEC or with any other
   letter.
 - `ends_at` can be `null` (some flood warnings run "until further notice"). Such an
-  event lasts while the feed lists it, not until its message's `expires_at`.
+  event lasts while the feed lists it, not until its message's `expires_at`. It is
+  the alert's `ends`, or the end time in its VTEC string if the alert gives none.
 - `tags` normalises the NWS `parameters` that matter for decisions into typed values;
   any it does not carry are `null`.
 - On `ended`, the item is the last version stormhook saw. The NWS gives no reliable
   cancellation message in the active feed, so an item ends with `"end_reason":
   "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
   product without VTEC), including when the first update stormhook sees has already
-  moved the end into the past, in which case that update is the item; and with
+  moved the end into the past, in which case that update is the item, even while
+  the feed still lists an older message of the event as in force; and with
   `"gone"` once two good responses in a row have left it out. One response is not
   enough: a copy that is briefly behind would otherwise end a live warning and start
   it again a poll later. A response holding an alert stormhook cannot read does not
@@ -323,7 +329,9 @@ which is a volume, and the current directory otherwise. The directory also holds
 which stormhook alone writes, and `nws-alerts.point`, the point that state was kept
 for. Both are owner-only. When the configured location no longer matches the point
 recorded, the state is emptied and the new point recorded, so alerts tracked at the
-old point are not reported ended at the new one. A directory that does not exist
+old point are not reported ended at the new one. If the point file cannot be read
+the state is kept, since that is not a move; one made at the same time is then not
+seen, and the old point's alerts end at the new one. A directory that does not exist
 stops stormhook at start; missing files are an empty first run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe

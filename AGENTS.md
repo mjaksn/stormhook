@@ -105,7 +105,9 @@ Two collisions to keep straight:
   the point they were kept for, owner-only like `secrets.toml`. The coordinates are
   never in the state file: a hash of them would sit beside the county names, which
   narrow a search for the point enough to recover it. When the location changes the
-  state is emptied and the new point recorded.
+  state is emptied and the new point recorded. A point file that cannot be read is
+  not taken as a change: the state is kept, and a move made at the same time shows
+  only as the old point's alerts ending.
 - **The HTTP client is `httpx2`**, for polling now and for deliveries later: async,
   with per-request timeouts and a mock transport for tests.
 - **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
@@ -292,12 +294,12 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
-All were last run on 2026-12-05 (Run on 3.14 only), and the tests and mypy also on
-Linux in the 3.15.1 image.
+The tests, lint, format and type check were last run on 2026-12-06, and the tests and
+mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 155 passed on Linux; 149 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 174 passed on Linux; 168 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

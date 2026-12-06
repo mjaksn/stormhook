@@ -511,7 +511,7 @@ async def test_run_survives_failures_and_reports_staleness(
         "Could not fetch NWS alerts: request failed: ConnectError",
         "Could not fetch NWS alerts: HTTP 503",
         "NWS alerts are stale: no successful fetch for over 10 minutes",
-        "Fetched NWS alerts again after 2 failed attempts",
+        "Polling NWS alerts works again after 2 failed attempts",
         "NWS alerts are current again",
     ]
 
@@ -883,7 +883,7 @@ async def test_one_failed_attempt_is_singular(
     with pytest.raises(asyncio.CancelledError):
         await poller.run()
     await poller.aclose()
-    assert "Fetched NWS alerts again after 1 failed attempt" in [
+    assert "Polling NWS alerts works again after 1 failed attempt" in [
         r.getMessage() for r in caplog.records
     ]
 
@@ -1450,3 +1450,220 @@ def test_a_product_without_vtec_ends_at_its_expiry_whatever_its_ends() -> None:
         ends="2026-12-05T18:00:00-06:00",
     )
     assert parse(collection(sps), now=NOW, known={}) == {}
+
+
+# Fixes from the eleventh review
+
+KEY = "KOUN.TO.W.0042.2026"
+
+
+def _shortened() -> dict[str, Any]:
+    # A later message that moves the end into the past, listed beside the message
+    # it should have replaced.
+    return feature(
+        [TOR.replace("NEW", "CON")],
+        message="002",
+        sent=LATER,
+        ends="2026-12-05T16:58:00-06:00",
+    )
+
+
+def test_a_later_message_that_is_over_outranks_an_older_one_still_listed() -> None:
+    body = collection(feature([TOR]), _shortened())
+    assert parse(body, now=NOW, known={}) == {}
+    over: dict[str, AlertItem] = {}
+    current = parse(body, now=NOW, known={}, over=over)
+    assert current == {}
+    assert diff({}, current, now=NOW, over=over).changes == []
+    result = diff(items_from(feature([TOR])), current, now=NOW, over=over)
+    assert summary(result.changes) == [("ended", KEY, "expired")]
+    assert result.changes[0].item.message_id.endswith("test002.001.1")
+
+
+def test_a_segment_that_is_over_does_not_end_one_sent_with_it() -> None:
+    # Two segments of one product share a sent time; only a later message outranks.
+    ended = feature([TOR], message="002", ends="2026-12-05T16:58:00-06:00")
+    items = parse(collection(feature([TOR]), ended), now=NOW, known={})
+    assert list(items) == [KEY]
+    assert items[KEY].message_id.endswith("test001.001.1")
+
+
+def test_a_test_product_is_not_an_item_whatever_its_status() -> None:
+    drill = feature([TOR.replace("/O.", "/T.")])
+    assert parse(collection(drill), now=NOW, known={}) == {}
+
+
+def test_a_test_string_beside_an_operational_one_does_not_hide_it() -> None:
+    mixed = feature([TOR.replace("/O.", "/T.").replace("0042", "0099"), TOR])
+    assert list(parse(collection(mixed), now=NOW, known={})) == [KEY]
+
+
+def test_an_experimental_product_is_kept_by_message_id() -> None:
+    trial = feature([TOR.replace("/O.", "/E.")])
+    assert list(parse(collection(trial), now=NOW, known={})) == [trial["properties"]["id"]]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["issued_at", "expires_at", "ends_at"])
+async def test_a_state_file_with_a_time_without_a_zone_starts_from_nothing(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    await first.poll_once()
+    await first.aclose()
+    path = data_dir / STATE_FILE
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["items"][KEY][name] = "2026-12-05T22:47:00"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    again = poller_for(data_dir, feed)
+    assert again.items == {}
+    assert f"Could not read {STATE_FILE} (ValidationError)" in caplog.text
+    # And polling works from there, where a zoneless time once failed every poll.
+    feed.queue(collection(feature([TOR])))
+    assert summary(await again.poll_once()) == [("started", KEY, None)]
+    await again.aclose()
+
+
+def test_an_event_with_no_ends_takes_the_end_time_in_its_vtec() -> None:
+    alert = feature([TOR], ends=None, expires="2026-12-05T16:50:00-06:00")
+    item = parse(collection(alert), now=NOW, known={})[KEY]
+    assert item.ends_at == datetime(2026, 12, 5, 23, 45, tzinfo=UTC)
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(alert), now=NOW + timedelta(hours=1), known={}, over=over) == {}
+    assert list(over) == [KEY]
+
+
+def test_a_vtec_end_time_that_is_no_date_leaves_the_event_without_an_end() -> None:
+    alert = feature([TOR.replace("261205T2345Z", "269999T9999Z")], ends=None)
+    assert parse(collection(alert), now=NOW, known={})[KEY].ends_at is None
+
+
+# NWS Instruction 10-1703, section 2.1.6: an event first issued in one year keeps that
+# year's number "even if the Event Beginning Time is in the new year". Its example is
+# a Winter Storm Watch issued at 2100 UTC on 31 December that begins on 2 January.
+WATCH = "KOUN.WS.A.0007"
+
+
+def _watch(action: str, begins: str, *, message: str, sent: str) -> dict[str, Any]:
+    return feature(
+        [f"/O.{action}.{WATCH}.{begins}-270103T0000Z/"],
+        event="Winter Storm Watch",
+        message=message,
+        sent=sent,
+        expires="2027-01-02T12:00:00+00:00",
+        ends="2027-01-03T00:00:00+00:00",
+    )
+
+
+def _issued_in_december() -> dict[str, AlertItem]:
+    first = _watch("NEW", "270102T0600Z", message="w1", sent="2026-12-31T21:00:00+00:00")
+    return parse(collection(first), now=datetime(2026, 12, 31, 22, tzinfo=UTC), known={})
+
+
+def test_an_event_is_keyed_by_the_year_it_was_issued_not_the_year_it_begins() -> None:
+    assert list(_issued_in_december()) == [f"{WATCH}.2026"]
+
+
+@pytest.mark.parametrize("begins", ["270102T0600Z", "000000T0000Z"])
+@pytest.mark.parametrize("where", ["references", "expiredReferences"])
+def test_a_january_update_of_a_december_event_keeps_its_year(begins: str, where: str) -> None:
+    known = _issued_in_december()
+    named = known[f"{WATCH}.2026"].message_id
+    update = _watch("CON", begins, message="w2", sent="2027-01-02T09:00:00+00:00")
+    if where == "references":
+        update["properties"]["references"] = [{"identifier": named}]
+    else:
+        # Messages past their expiry move here, as one string of triples.
+        update["properties"]["parameters"]["expiredReferences"] = [
+            "w-nws.webmaster@noaa.gov,urn:oid:2.49.0.1.840.0.other.001.1,"
+            "2026-12-31T09:00:00-06:00 "
+            f"w-nws.webmaster@noaa.gov,{named},2026-12-31T15:00:00-06:00"
+        ]
+    items = parse(collection(update), now=datetime(2027, 1, 2, 10, tzinfo=UTC), known=known)
+    assert list(items) == [f"{WATCH}.2026"]
+
+
+def test_a_january_update_naming_nothing_is_this_years_event() -> None:
+    # Louder, not quieter: without a named message it cannot be told from an update
+    # of this year's event with the same number, whose NEW stormhook missed.
+    update = _watch("CON", "270102T0600Z", message="w2", sent="2027-01-01T09:00:00+00:00")
+    items = parse(
+        collection(update), now=datetime(2027, 1, 1, 10, tzinfo=UTC), known=_issued_in_december()
+    )
+    assert list(items) == [f"{WATCH}.2027"]
+
+
+def test_decembers_event_and_januarys_first_with_its_number_stay_apart() -> None:
+    def ice(message: str, sent: str, begins: str) -> dict[str, Any]:
+        return feature(
+            [f"/O.NEW.KOUN.IS.W.0001.{begins}-270108T0000Z/"],
+            event="Ice Storm Warning",
+            message=message,
+            sent=sent,
+            expires="2027-01-07T00:00:00+00:00",
+            ends="2027-01-08T00:00:00+00:00",
+        )
+
+    body = collection(
+        ice("old", "2026-12-31T21:00:00+00:00", "270101T0600Z"),
+        ice("new", "2027-01-04T21:00:00+00:00", "270105T0600Z"),
+    )
+    items = parse(body, now=datetime(2027, 1, 4, 22, tzinfo=UTC), known={})
+    assert sorted(items) == ["KOUN.IS.W.0001.2026", "KOUN.IS.W.0001.2027"]
+
+
+@pytest.mark.anyio
+async def test_recovering_from_a_bug_is_not_called_a_fetch(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    real = diff
+    calls: list[None] = []
+
+    def broken_once(*args: Any, **kwargs: Any) -> Any:
+        calls.append(None)
+        if len(calls) == 1:
+            raise KeyError("x")
+        return real(*args, **kwargs)
+
+    def stop(request: httpx2.Request) -> httpx2.Response:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("stormhook.poller.diff", broken_once)
+    feed.queue(collection())
+    feed.queue(collection())
+    feed.responses.append(stop)
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    assert [r.getMessage() for r in caplog.records] == [
+        "Polling NWS alerts failed (KeyError)",
+        "Polling NWS alerts works again after 1 failed attempt",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_move_behind_an_unreadable_point_file_ends_the_old_alerts_as_gone(
+    data_dir: Path, feed: Feed
+) -> None:
+    # The state is kept when the point file cannot be read, so a move made at the
+    # same time is not seen: the old point's alerts end here, as gone.
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    await first.poll_once()
+    await first.aclose()
+    (data_dir / POINT_FILE).write_bytes(b"\xff\xfe")
+    (data_dir / config.SECRETS_FILE).write_text(
+        SECRETS_TOML.replace(str(LATITUDE), "36.1540"), encoding="utf-8"
+    )
+    moved = poller_for(data_dir, feed)
+    assert list(moved.items) == [KEY]
+    feed.queue(collection())
+    feed.queue(collection())
+    assert await moved.poll_once() == []
+    assert summary(await moved.poll_once()) == [("ended", KEY, "gone")]
+    await moved.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").startswith("36.1540,")
