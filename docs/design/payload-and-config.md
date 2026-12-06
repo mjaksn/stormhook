@@ -313,10 +313,11 @@ Three kinds of thing, all written by the UI to two local files a person can stil
 read. Both live in the data directory, given by `--data-dir`: `/data` in the image,
 which is a volume, and the current directory otherwise. The directory also holds
 `nws-alerts.json`, the alerts stormhook is tracking and those that ended recently,
-which stormhook alone writes. It records which point it was written for as a salted
-scrypt hash, never the coordinates, and is set aside when the location changes, so
-alerts tracked at the old point are not reported ended at the new one. A directory
-that does not exist stops stormhook at start; missing files are an empty first run.
+which stormhook alone writes, and `nws-alerts.point`, the point that state was kept
+for. Both are owner-only. When the configured location no longer matches the point
+recorded, the state is emptied and the new point recorded, so alerts tracked at the
+old point are not reported ended at the new one. A directory that does not exist
+stops stormhook at start; missing files are an empty first run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.

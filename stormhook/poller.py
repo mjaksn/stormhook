@@ -7,10 +7,8 @@ trigger, its target and the alert, and never the location or any target's URL.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
-import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +23,9 @@ from stormhook.storage import write_atomic
 from stormhook.tracking import Change, Ended, diff
 
 STATE_FILE = "nws-alerts.json"
+# The point the state was kept for, beside it. Owner-only like secrets.toml, which
+# holds the same coordinates; the state file itself never does.
+POINT_FILE = "nws-alerts.point"
 STATE_VERSION = 1
 # The API's own advice: alerts no more often than every 30 seconds.
 POLL_SECONDS = 30.0
@@ -42,14 +43,6 @@ for _name in ("httpx2", "httpcore2"):
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-def _has_point(data: object) -> bool:
-    try:
-        bytes.fromhex(data["point"]["salt"])  # type: ignore[index]
-        return True
-    except (TypeError, KeyError, ValueError):
-        return False
 
 
 def _parse_time(value: str) -> datetime:
@@ -79,6 +72,7 @@ class AlertsPoller:
         self._latitude, self._longitude = location.latitude, location.longitude
         self._contact = contact.email
         self._state_path = data_dir / STATE_FILE
+        self._point_path = data_dir / POINT_FILE
         self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
         self._clock = clock
         self._interval = interval
@@ -92,7 +86,6 @@ class AlertsPoller:
         self.missing: set[str] = set()
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
-        self._point: dict[str, str] = {}
         self.items, self.ended = self._load()
 
     async def poll_once(self) -> list[Change]:
@@ -133,22 +126,25 @@ class AlertsPoller:
                 ", ".join(extra),
             )
         self._skipped, self._extra = skipped, extra
-        # A tracked event now listed only inside another alert is still in force; like
-        # an unreadable alert, it means this response cannot end anything as gone.
-        tracked_bases = {key.rsplit(".", 1)[0] for key in self.items}
-        complete = not skipped and not tracked_bases.intersection(extra)
+        # A tracked event now listed only inside another alert is still in force, so
+        # it cannot end as gone; the others still can.
+        listed = {key for key in self.items if key.rsplit(".", 1)[0] in set(extra)}
         result = diff(
             self.items,
             current,
             now=now,
             missing=self.missing,
-            complete=complete,
+            complete=not skipped,
+            listed=listed,
             ended=self.ended,
             returning=self.returning,
             over=over,
         )
         for key in sorted(result.returning - self.returning):
-            log.info("Holding back %s: it ended, and is listed again unchanged", key)
+            log.info(
+                "Holding back %s: it ended, and is listed again with the same or an older message",
+                key,
+            )
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
         self.returning = result.returning
         self.last_success = now
@@ -237,36 +233,43 @@ class AlertsPoller:
             log.info("NWS alerts are current again")
         self._stale = stale
 
-    def _fingerprint(self, salt: bytes) -> str:
-        # Which point the state was written for, without the coordinates: salted and
-        # slow, since the few billion four-decimal points in a country could
-        # otherwise be tried one by one against a plain hash.
-        point = f"{self._latitude:.4f},{self._longitude:.4f}".encode()
-        return hashlib.scrypt(point, salt=salt, n=2**14, r=8, p=1).hex()
+    def _same_point(self) -> bool:
+        point = f"{self._latitude:.4f},{self._longitude:.4f}"
+        try:
+            if self._point_path.read_text(encoding="utf-8").strip() == point:
+                return True
+        except OSError:
+            pass
+        # Another point, or none recorded: alerts tracked for it would otherwise end
+        # as gone here. Empty the state first and record the point after, so a crash
+        # between the two only clears it again at the next start.
+        try:
+            if self._state_path.exists():
+                log.warning(
+                    "%s was kept for another location; tracking NWS alerts from nothing",
+                    STATE_FILE,
+                )
+                self.items, self.ended = {}, {}
+                self._write(self._state_text())
+            write_atomic(self._point_path, point + "\n", private=True)
+        except OSError as e:
+            log.warning("Could not record the location for %s (%s)", STATE_FILE, type(e).__name__)
+        return False
 
     def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended]]:
+        if not self._same_point():
+            return {}, {}
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            data = None
+            return {}, {}
         except (OSError, ValueError) as e:
             data = e
-        salt = bytes.fromhex(data["point"]["salt"]) if _has_point(data) else os.urandom(16)
-        self._point = {"salt": salt.hex(), "fingerprint": self._fingerprint(salt)}
-        if data is None:
-            return {}, {}
         try:
             if isinstance(data, Exception):
                 raise data
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
-            if data.get("point") != self._point:
-                # Alerts tracked at another point would otherwise end as gone here.
-                log.warning(
-                    "%s was written for another location; tracking NWS alerts from nothing",
-                    STATE_FILE,
-                )
-                return {}, {}
             return (
                 {k: AlertItem.model_validate(v) for k, v in data["items"].items()},
                 {
@@ -287,7 +290,6 @@ class AlertsPoller:
     def _state_text(self) -> str:
         state = {
             "version": STATE_VERSION,
-            "point": self._point,
             "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
             "ended": {
                 k: {"item": v.item.model_dump(mode="json"), "until": v.until.isoformat()}

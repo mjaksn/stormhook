@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from stormhook import config, storage
 from stormhook.app import create_app
-from stormhook.poller import STATE_FILE, AlertsPoller
+from stormhook.poller import POINT_FILE, STATE_FILE, AlertsPoller
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
 from stormhook.tracking import Change, diff
@@ -477,6 +477,7 @@ async def test_the_state_file_is_private(data_dir: Path, feed: Feed) -> None:
 def test_an_unreadable_state_file_starts_from_nothing(
     data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
 ) -> None:
+    (data_dir / POINT_FILE).write_text(f"{LATITUDE:.4f},{LONGITUDE:.4f}", encoding="utf-8")
     (data_dir / STATE_FILE).write_text("{not json", encoding="utf-8")
     poller = poller_for(data_dir, feed)
     assert poller.items == {}
@@ -1062,7 +1063,29 @@ async def test_state_from_another_location_is_not_used(
     moved = poller_for(data_dir, feed)
     assert moved.items == {}
     assert moved.ended == {}
-    assert "written for another location" in caplog.text
+    assert "kept for another location" in caplog.text
+    # Emptied on disk too, and the new point recorded, so the old alerts cannot come
+    # back at a later start.
+    assert json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))["items"] == {}
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() == "36.1000,-97.4395"
+    assert poller_for(data_dir, feed).items == {}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_the_point_file_is_private(data_dir: Path, feed: Feed) -> None:
+    poller_for(data_dir, feed)
+    assert (data_dir / POINT_FILE).stat().st_mode & 0o777 == 0o600
+
+
+def test_only_the_event_listed_inside_another_alert_is_kept_from_ending() -> None:
+    tracked = items_from(
+        feature([WW], event="Winter Weather Advisory", ends="2026-12-06T12:00:00-06:00"),
+        feature([TOR], message="tor"),
+    )
+    once = diff(tracked, {}, now=NOW, listed={"KOUN.WW.Y.0012.2026"})
+    twice = diff(once.tracked, {}, now=NOW, missing=once.missing, listed={"KOUN.WW.Y.0012.2026"})
+    assert summary(twice.changes) == [("ended", "KOUN.TO.W.0042.2026", "gone")]
+    assert "KOUN.WW.Y.0012.2026" in twice.tracked
 
 
 @pytest.mark.anyio

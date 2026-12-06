@@ -63,6 +63,7 @@ def diff(
     ended: Mapping[str, Ended] | None = None,
     returning: Set[str] = frozenset(),
     over: Mapping[str, AlertItem] | None = None,
+    listed: Set[str] = frozenset(),
 ) -> Diff:
     """Compare two snapshots taken from good responses, never from a failed fetch.
 
@@ -87,6 +88,9 @@ def diff(
     ``complete`` is false when the response held alerts that could not be read. One
     of them may be the missing item's latest update, so nothing ends as "gone" on
     such a response; it stays tracked, and still counts as missed once.
+
+    ``listed`` names tracked items the response still lists, but only inside
+    another alert's message: they are in force, so they do not end as "gone".
 
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with a newer one there has expired, and ends with it.
@@ -124,7 +128,7 @@ def diff(
         elif item.is_over(now):
             changes.append(Change("ended", item, "expired"))
             recent[key] = _remember(item, now)
-        elif key in missing and complete:
+        elif key in missing and complete and key not in listed:
             changes.append(Change("ended", item, "gone"))
             recent[key] = _remember(item, now)
         else:

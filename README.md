@@ -30,7 +30,8 @@ The configuration is two files in the data directory: `config.toml`, which holds
 nothing secret, and `secrets.toml`, which holds the location, webhook URLs and email
 credentials. Neither has to exist for a first run. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
-them again. Changing the location sets it aside, and stormhook starts tracking afresh.
+them again, and `nws-alerts.point`, the location it was kept for. Changing the
+location empties the alert state, and stormhook starts tracking afresh.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`. If NWS alert polling
 ever stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with

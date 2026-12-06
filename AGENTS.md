@@ -101,9 +101,11 @@ Two collisions to keep straight:
   directory that does not exist, or a file that is invalid or unreadable, stops
   stormhook at start rather than letting it run as an empty first run. The same
   directory holds `nws-alerts.json`, the alerts already seen, written owner-only
-  because the alerts name the counties around the location. It records the point it
-  was written for only as a salted scrypt hash, and is set aside when the location
-  changes.
+  because the alerts name the counties around the location, and `nws-alerts.point`,
+  the point they were kept for, owner-only like `secrets.toml`. The coordinates are
+  never in the state file: a hash of them would sit beside the county names, which
+  narrow a search for the point enough to recover it. When the location changes the
+  state is emptied and the new point recorded.
 - **The HTTP client is `httpx2`**, for polling now and for deliveries later: async,
   with per-request timeouts and a mock transport for tests.
 - **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
@@ -295,7 +297,7 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 129 passed on Linux; 124 passed and 5 skipped on Windows (two POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 131 passed on Linux; 125 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
