@@ -292,7 +292,7 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 79 passed on Linux; 77 passed and 2 skipped on Windows (two POSIX file mode checks) |
+| Test | `pytest` | 91 passed on Linux; 89 passed and 2 skipped on Windows (two POSIX file mode checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

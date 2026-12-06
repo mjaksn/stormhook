@@ -64,7 +64,11 @@ class AlertsPoller:
         self._interval = interval
         self._started_at = clock()
         self._failures = 0
+        self._last_reason: str | None = None
         self._stale = False
+        self._unsaved = False
+        self._skipped: list[str] = []
+        self.missing: set[str] = set()
         self.last_success: datetime | None = None
         self.items = self._load()
 
@@ -81,19 +85,32 @@ class AlertsPoller:
             contact=self._contact,
         )
         now = self._clock()
-        current = nws_alerts.parse(body, now=now, known=self.items)
-        changes = diff(self.items, current, now=now)
-        self.items = current
+        skipped: list[str] = []
+        current = nws_alerts.parse(body, now=now, known=self.items, skipped=skipped)
+        if skipped and skipped != self._skipped:
+            # Once per new pattern, not every 30 seconds while it lasts.
+            log.warning(
+                "Left out %d alert(s) that could not be read (%s)",
+                len(skipped),
+                ", ".join(sorted(set(skipped))),
+            )
+        self._skipped = skipped
+        result = diff(self.items, current, now=now, missing=self.missing)
+        self.items, self.missing = result.tracked, result.missing
         self.last_success = now
-        for change in changes:
+        for change in result.changes:
             self._report(change)
-        if changes:
+        if result.changes or self._unsaved:
             try:
-                self._save(current)
+                self._save(self.items)
+                self._unsaved = False
             except OSError as e:
-                # Reporting goes on; a restart would report these changes again.
-                log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
-        return changes
+                # Reporting goes on, and the save is retried on every poll until it
+                # succeeds; until then a restart would report these changes again.
+                if not self._unsaved:
+                    log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
+                self._unsaved = True
+        return result.changes
 
     async def run(self) -> None:
         """Poll until cancelled. No single failure stops the loop."""
@@ -136,13 +153,17 @@ class AlertsPoller:
 
     def _failed(self, reason: str) -> None:
         self._failures += 1
-        if self._failures == 1:
+        # Once per cause: a run of the same failure is one line, but a new cause
+        # during it is not hidden behind the first.
+        if reason != self._last_reason:
             log.warning("Could not fetch NWS alerts: %s", reason)
+        self._last_reason = reason
 
     def _succeeded(self) -> None:
         if self._failures:
             log.info("Fetched NWS alerts again after %d failed attempts", self._failures)
         self._failures = 0
+        self._last_reason = None
 
     def _check_staleness(self) -> None:
         limit = timedelta(minutes=self._settings.config.staleness.nws_alerts_minutes)

@@ -35,7 +35,8 @@ _NO_TIME = "000000T0000Z"
 # Messages that end an event. The active feed should not carry them, but a feature
 # may still list one beside a live event, as an upgrade does.
 _ENDING = {"CAN", "EXP", "UPG"}
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# Hail can be written without a leading zero (".75", "<.75").
+_NUMBER = re.compile(r"\d*\.?\d+")
 
 Significance = Literal["warning", "watch", "advisory", "statement"]
 _SIGNIFICANCE: dict[str, Significance] = {
@@ -89,9 +90,16 @@ class AlertItem(BaseModel):
     message_id: str
     url: str | None
 
-    def ends(self) -> datetime:
-        """When the alert is due to end: its event end, or its message's expiry."""
-        return self.ends_at or self.expires_at
+    def is_over(self, now: datetime) -> bool:
+        """Whether the alert's own end time has passed.
+
+        That is the event's end, or for a product without VTEC its message's expiry.
+        An event with no end ("until further notice") is reissued before its message
+        expires, so the clock never ends it; it lasts while the feed lists it.
+        """
+        if self.ends_at is not None:
+            return self.ends_at <= now
+        return self.vtec_action is None and self.expires_at <= now
 
 
 async def fetch(
@@ -130,16 +138,29 @@ async def fetch(
 
 
 def parse(
-    body: Mapping[str, Any], *, now: datetime, known: Mapping[str, AlertItem]
+    body: Mapping[str, Any],
+    *,
+    now: datetime,
+    known: Mapping[str, AlertItem],
+    skipped: list[str] | None = None,
 ) -> dict[str, AlertItem]:
     """Turn a FeatureCollection into the alerts in force at ``now``, keyed by identity.
 
     ``known`` is what was tracked before; an update that no longer states its event's
     year takes it from there, so an alert running across New Year keeps one identity.
+
+    A feature that cannot be read is left out rather than failing the rest, so one
+    malformed alert cannot hide a tornado warning beside it. The type of each such
+    failure is appended to ``skipped``; its text could quote the feed.
     """
     found: dict[str, AlertItem] = {}
     for feature in body["features"]:
-        item = _item(feature, now=now, known=known)
+        try:
+            item = _item(feature, now=now, known=known)
+        except Exception as e:
+            if skipped is not None:
+                skipped.append(type(e).__name__)
+            continue
         if item is None:
             continue
         # One event can arrive as several segments. Keep the newest message, and pick
@@ -164,14 +185,14 @@ def _item(
     expires_at = _time(p["expires"])
     ends_at = _time(p["ends"]) if p.get("ends") else None
 
-    vtec = [m for v in parameters.get("VTEC", []) if (m := _VTEC.match(v))]
+    vtec = [m for v in parameters.get("VTEC") or [] if (m := _VTEC.match(str(v)))]
     live = [m for m in vtec if m["action"] not in _ENDING]
     if vtec and not live:
         return None
     if live:
         v = live[0]
         base = f"{v['office']}.{v['phenomena']}.{v['significance']}.{v['number']}"
-        id_ = f"{base}.{_year(v['begins'], base, issued_at, known)}"
+        id_ = f"{base}.{_year(v['begins'], base, issued_at, known, _references(p))}"
         office: str | None = v["office"]
         significance: Significance | None = _SIGNIFICANCE.get(v["significance"])
         action: str | None = v["action"]
@@ -180,14 +201,8 @@ def _item(
         # (an unexpected one is kept rather than lost): each message is its own item.
         id_ = p["id"]
         office = significance = action = None
-    if ends_at is not None and ends_at <= now:
-        return None
-    # An event with no end ("until further notice") is reissued before its message
-    # expires; it lasts while the feed lists it, not until that expiry.
-    if ends_at is None and not live and expires_at <= now:
-        return None
 
-    return AlertItem(
+    item = AlertItem(
         id=id_,
         event=p["event"],
         significance=significance,
@@ -211,15 +226,37 @@ def _item(
         message_id=p["id"],
         url=feature.get("id"),
     )
+    return None if item.is_over(now) else item
 
 
-def _year(begins: str, base: str, issued_at: datetime, known: Mapping[str, AlertItem]) -> str:
+def _year(
+    begins: str,
+    base: str,
+    issued_at: datetime,
+    known: Mapping[str, AlertItem],
+    references: set[str],
+) -> str:
     if begins != _NO_TIME:
         return "20" + begins[:2]
-    for id_ in known:
-        if id_.rsplit(".", 1)[0] == base:
+    matches = {id_: item for id_, item in known.items() if id_.rsplit(".", 1)[0] == base}
+    # Two matches mean last year's event is still running when this year's with the
+    # same number begins. The message names the one it replaces, when it says.
+    for id_, item in matches.items():
+        if item.message_id in references:
             return id_.rsplit(".", 1)[1]
+    if len(matches) == 1:
+        return next(iter(matches)).rsplit(".", 1)[1]
+    # Neither, or both without a reference: the year it was sent in.
     return str(issued_at.year)
+
+
+def _references(p: Mapping[str, Any]) -> set[str]:
+    # Each is {"identifier": <message id>, "sender": ..., "sent": ...}.
+    return {
+        ref["identifier"]
+        for ref in p.get("references") or []
+        if isinstance(ref, Mapping) and isinstance(ref.get("identifier"), str)
+    }
 
 
 def _time(value: str) -> datetime:

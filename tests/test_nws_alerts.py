@@ -11,11 +11,11 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from stormhook import config
+from stormhook import config, storage
 from stormhook.app import create_app
 from stormhook.poller import STATE_FILE, AlertsPoller
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
-from stormhook.tracking import diff
+from stormhook.tracking import Change, diff
 
 # Invented throughout. The shape follows a live api.weather.gov response from
 # 2026-12-05; every place, polygon and text here is made up.
@@ -200,22 +200,58 @@ def items_from(*features: dict[str, Any]) -> dict[str, AlertItem]:
     return parse(collection(*features), now=NOW, known={})
 
 
-def test_diff_gives_started_updated_and_ended() -> None:
-    first = items_from(feature([TOR]), feature([TOR.replace("0042", "0050")], message="x"))
+def summary(changes: list[Change]) -> list[tuple[str, str, str | None]]:
+    return [(c.transition, c.item.id, c.end_reason) for c in changes]
+
+
+def test_diff_gives_started_and_updated() -> None:
+    first = items_from(feature([TOR]))
     second = items_from(feature([TOR.replace("NEW", "CON")], message="002"))
-    changes = diff(first, second, now=NOW)
-    assert [(c.transition, c.item.id, c.end_reason) for c in changes] == [
-        ("updated", "KOUN.TO.W.0042.2026", None),
-        ("ended", "KOUN.TO.W.0050.2026", "gone"),
+    assert summary(diff({}, first, now=NOW).changes) == [("started", "KOUN.TO.W.0042.2026", None)]
+    assert summary(diff(first, second, now=NOW).changes) == [
+        ("updated", "KOUN.TO.W.0042.2026", None)
     ]
-    assert diff({}, second, now=NOW)[0].transition == "started"
-    assert diff(second, second, now=NOW) == []
+    assert diff(second, second, now=NOW).changes == []
 
 
-def test_an_item_gone_after_its_end_time_expired() -> None:
+def test_an_item_is_gone_only_after_two_good_responses_lack_it() -> None:
+    first = items_from(feature([TOR]))
+    once = diff(first, {}, now=NOW)
+    assert once.changes == []
+    assert once.missing == {"KOUN.TO.W.0042.2026"}
+    assert list(once.tracked) == ["KOUN.TO.W.0042.2026"]
+    twice = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(twice.changes) == [("ended", "KOUN.TO.W.0042.2026", "gone")]
+    assert twice.tracked == {}
+
+
+def test_an_item_back_after_one_miss_is_not_restarted() -> None:
+    first = items_from(feature([TOR]))
+    once = diff(first, {}, now=NOW)
+    back = diff(once.tracked, first, now=NOW, missing=once.missing)
+    assert back.changes == []
+    assert back.missing == set()
+
+
+def test_an_item_past_its_end_time_expires_at_once() -> None:
     first = items_from(feature([TOR]))
     later = NOW + timedelta(hours=1)
-    assert diff(first, {}, now=later)[0].end_reason == "expired"
+    assert summary(diff(first, {}, now=later).changes) == [
+        ("ended", "KOUN.TO.W.0042.2026", "expired")
+    ]
+
+
+def test_an_event_with_no_end_that_drops_out_is_gone_not_expired() -> None:
+    flood = feature(
+        ["/O.CON.KOUN.FL.W.0012.000000T0000Z-000000T0000Z/"],
+        event="Flood Warning",
+        expires="2026-12-05T16:00:00-06:00",
+        ends=None,
+    )
+    first = items_from(flood)
+    once = diff(first, {}, now=NOW)
+    twice = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(twice.changes) == [("ended", "KOUN.FL.W.0012.2026", "gone")]
 
 
 # Polling
@@ -326,13 +362,15 @@ async def test_matching_transitions_are_logged_and_nothing_private_is(
     )
     feed.queue(collection(feature([TOR.replace("NEW", "CON")], message="002")))
     feed.queue(collection())
+    feed.queue(collection())
     poller = poller_for(data_dir, feed)
-    for _ in range(3):
+    for _ in range(4):
         await poller.poll_once()
     await poller.aclose()
     reports = [r.getMessage() for r in caplog.records if r.name == "stormhook.nws_alerts"]
     # The update is not in the trigger's report list, the severe thunderstorm warning
-    # is not one of its events, and the disabled trigger says nothing.
+    # is not one of its events, the disabled trigger says nothing, and the end comes
+    # on the second response without the warning.
     assert reports == [
         "Trigger tornado-warning would report started to target ha-tornado: "
         "Tornado Warning KOUN.TO.W.0042.2026",
@@ -431,7 +469,7 @@ async def test_run_survives_failures_and_reports_staleness(
         raise asyncio.CancelledError
 
     feed.fail()
-    feed.queue({"type": "FeatureCollection", "features": [{"no": "properties"}]})
+    feed.queue({"oops": True}, status=503)
     feed.queue(collection())
     feed.responses.append(stop)
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
@@ -441,6 +479,7 @@ async def test_run_survives_failures_and_reports_staleness(
     await poller.aclose()
     assert [r.getMessage() for r in caplog.records] == [
         "Could not fetch NWS alerts: request failed: ConnectError",
+        "Could not fetch NWS alerts: HTTP 503",
         "NWS alerts are stale: no successful fetch for over 10 minutes",
         "Fetched NWS alerts again after 2 failed attempts",
         "NWS alerts are current again",
@@ -456,3 +495,108 @@ def test_the_app_starts_and_stops_the_poller(data_dir: Path, feed: Feed) -> None
         assert http.get("/health").status_code == 200
     assert feed.requests
     assert client.is_closed
+
+
+# Fixes from review
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"type": "Feature", "id": "x"},
+        feature(None, message="nullvtec", VTEC=None),  # type: ignore[arg-type]
+        {
+            **feature([TOR], message="nullexp"),
+            "properties": {**feature([TOR])["properties"], "expires": None},
+        },
+    ],
+)
+def test_one_unreadable_alert_does_not_hide_the_others(bad: dict[str, Any]) -> None:
+    skipped: list[str] = []
+    items = parse(collection(bad, feature([TOR])), now=NOW, known={}, skipped=skipped)
+    assert "KOUN.TO.W.0042.2026" in items
+    assert len(skipped) <= 1
+    assert all(name.isidentifier() for name in skipped)
+
+
+@pytest.mark.parametrize(("hail", "inches"), [([".75"], 0.75), (["<.75"], 0.75), (["2"], 2.0)])
+def test_hail_without_a_leading_zero(hail: list[str], inches: float) -> None:
+    item = next(
+        iter(parse(collection(feature([TOR], maxHailSize=hail)), now=NOW, known={}).values())
+    )
+    assert item.tags.max_hail_size_in == inches
+
+
+def test_two_events_sharing_a_number_across_new_year_stay_apart() -> None:
+    later = datetime(2027, 1, 2, tzinfo=UTC)
+    old = feature(
+        ["/O.CON.KOUN.FL.W.0001.000000T0000Z-000000T0000Z/"],
+        event="Flood Warning",
+        message="old",
+        ends=None,
+        sent="2026-12-30T10:00:00+00:00",
+        expires="2027-01-03T10:00:00+00:00",
+    )
+    new = feature(
+        ["/O.NEW.KOUN.FL.W.0001.270101T1000Z-000000T0000Z/"],
+        event="Flood Warning",
+        message="new",
+        ends=None,
+        sent="2027-01-01T10:00:00+00:00",
+        expires="2027-01-03T10:00:00+00:00",
+    )
+    known = parse(collection(old, new), now=later, known={})
+    assert sorted(known) == ["KOUN.FL.W.0001.2026", "KOUN.FL.W.0001.2027"]
+
+    def update(of: dict[str, Any], message: str) -> dict[str, Any]:
+        f = feature(
+            ["/O.CON.KOUN.FL.W.0001.000000T0000Z-000000T0000Z/"],
+            event="Flood Warning",
+            message=message,
+            ends=None,
+            sent="2027-01-01T12:00:00+00:00",
+            expires="2027-01-03T10:00:00+00:00",
+        )
+        f["properties"]["references"] = [{"identifier": of["properties"]["id"]}]
+        return f
+
+    items = parse(collection(update(old, "old2"), update(new, "new2")), now=later, known=known)
+    assert items["KOUN.FL.W.0001.2026"].message_id.endswith("testold2.001.1")
+    assert items["KOUN.FL.W.0001.2027"].message_id.endswith("testnew2.001.1")
+
+
+@pytest.mark.anyio
+async def test_unreadable_alerts_are_logged_once_per_pattern(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    for _ in range(3):
+        feed.queue(collection({"type": "Feature"}, feature([TOR])))
+    poller = poller_for(data_dir, feed)
+    for _ in range(3):
+        await poller.poll_once()
+    await poller.aclose()
+    lines = [r.getMessage() for r in caplog.records if "could not be read" in r.getMessage()]
+    assert lines == ["Left out 1 alert(s) that could not be read (KeyError)"]
+
+
+@pytest.mark.anyio
+async def test_a_failed_save_is_retried_until_it_works(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    feed.queue(collection(feature([TOR])))
+    feed.queue(collection(feature([TOR])))
+    poller = poller_for(data_dir, feed)
+    real = storage.write_atomic
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("stormhook.poller.write_atomic", full)
+    await poller.poll_once()
+    assert not (data_dir / STATE_FILE).exists()
+    monkeypatch.setattr("stormhook.poller.write_atomic", real)
+    assert await poller.poll_once() == []
+    await poller.aclose()
+    assert (data_dir / STATE_FILE).exists()

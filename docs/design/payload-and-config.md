@@ -112,17 +112,26 @@ also carries a `local_date` in the location's time zone.
 ```
 
 - `id` is the VTEC office, phenomena, significance and event number, plus the year,
-  which is what stays the same across a warning's updates. A product without VTEC (a
-  Special Weather Statement) uses its message id and ends at `expires_at`.
+  which is what stays the same across a warning's updates. An update that gives no
+  begin time takes the year of the event it names in `references`, or failing that
+  of the one tracked event with that number, or failing that the year it was sent. A
+  product without VTEC (a Special Weather Statement), or with VTEC in a form
+  stormhook does not read, uses its message id and ends at `expires_at`.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
-  significance letter, and `null` for a product without VTEC.
-- `ends_at` can be `null` (some flood warnings run "until further notice").
+  significance letter, and `null` for a product without VTEC or with any other
+  letter.
+- `ends_at` can be `null` (some flood warnings run "until further notice"). Such an
+  event lasts while the feed lists it, not until its message's `expires_at`.
 - `tags` normalises the NWS `parameters` that matter for decisions into typed values;
   any it does not carry are `null`.
 - On `ended`, the item is the last version stormhook saw. The NWS gives no reliable
-  cancellation message in the active feed, so an `ended` item carries
-  `"end_reason": "gone"`, or `"expired"` when its end time has passed (`ends_at`,
-  or `expires_at` when there is no `ends_at`).
+  cancellation message in the active feed, so an item ends with `"end_reason":
+  "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
+  product without VTEC), and with `"gone"` once two good responses in a row have left
+  it out. One response is not enough: a copy that is briefly behind would otherwise
+  end a live warning and start it again 30 seconds later.
+- An alert the feed lists but stormhook cannot read is left out and logged by error
+  type, so one malformed alert cannot hide the others.
 
 ### `item` for `spc.outlook`
 
