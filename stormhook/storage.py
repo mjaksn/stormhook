@@ -1,6 +1,7 @@
 """Writing stormhook's own files: whole, atomically, and private when they need to be."""
 
 import contextlib
+import errno
 import os
 import secrets
 from pathlib import Path
@@ -37,5 +38,10 @@ def _sync_directory(directory: Path) -> None:
     fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(fd)
+    except OSError as e:
+        # Some filesystems (SMB, some FUSE and bind mounts) refuse to sync a
+        # directory. The file is already in place, so that is not a failed write.
+        if e.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+            raise
     finally:
         os.close(fd)

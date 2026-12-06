@@ -11,13 +11,14 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`, with a 503 once alert
-polling has stopped. At start it loads `config.toml` and `secrets.toml` from
-`--data-dir` (`stormhook/config.py`), refuses to run if either is invalid, and logs
-what is missing. Once a location and a contact address are set it polls NWS alerts
-for the point every 30 seconds (`stormhook/poller.py`), tracks each alert across its
-updates, and logs the transitions each `nws.alerts` trigger would report. No target is
-called yet, and no other source is read.
+**Status: early.** The service runs and answers `GET /health`; if alert polling ever
+stops, that answers 503 and the process exits with an error. At start it loads
+`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to
+run if either is invalid, and logs what is missing. Once a location and a contact
+address are set it polls NWS alerts for the point every 30 seconds
+(`stormhook/poller.py`), tracks each alert across its updates, and logs the
+transitions each `nws.alerts` trigger would report. No target is called yet, and no
+other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what
 is to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -292,12 +293,12 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 110 passed on Linux; 107 passed and 3 skipped on Windows (two POSIX file mode checks and the directory sync) |
+| Test | `pytest` | 119 passed on Linux; 115 passed and 4 skipped on Windows (two POSIX file mode checks and two directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and alert state in the current directory; `--data-dir` names another |
-| Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
+| Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
 CI runs the same, and adds Python 3.13, which was not run locally: lint, the test

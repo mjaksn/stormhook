@@ -3,7 +3,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from fastapi import FastAPI, Response
 
@@ -26,8 +26,22 @@ def _report_end(task: "asyncio.Task[None]") -> None:
         log.error("NWS alerts polling stopped")
 
 
-def create_app(poller: AlertsPoller | None = None) -> FastAPI:
-    """Build the application, running ``poller`` in the background while it serves."""
+def create_app(
+    poller: AlertsPoller | None = None, *, on_stop: Callable[[], None] | None = None
+) -> FastAPI:
+    """Build the application, running ``poller`` in the background while it serves.
+
+    If polling ends other than at shutdown, the end is logged, ``/health`` answers
+    503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.main`
+    passes one that stops the server and exits with an error, which is what a
+    container's restart policy acts on; a failing health check alone restarts
+    nothing.
+    """
+
+    def ended(task: "asyncio.Task[None]") -> None:
+        _report_end(task)
+        if on_stop is not None and not task.cancelled():
+            on_stop()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -35,7 +49,7 @@ def create_app(poller: AlertsPoller | None = None) -> FastAPI:
             yield
             return
         task = asyncio.create_task(poller.run(), name="nws-alerts")
-        task.add_done_callback(_report_end)
+        task.add_done_callback(ended)
         app.state.polling = task
         try:
             yield
@@ -56,9 +70,8 @@ def create_app(poller: AlertsPoller | None = None) -> FastAPI:
     async def health(response: Response) -> dict[str, str]:
         """Say whether the service is up and polling, and which version it is.
 
-        It answers 503 once polling has stopped, so the image's health check fails
-        and Docker can restart the container. Without a poller there is nothing to
-        stop, and it answers 200.
+        It answers 503 once polling has stopped. Without a poller there is nothing
+        to stop, and it answers 200.
         """
         task = app.state.polling
         if task is not None and task.done():

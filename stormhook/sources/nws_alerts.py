@@ -176,13 +176,15 @@ def parse(
     others: list[str] = []
     found: dict[str, AlertItem] = {}
     for feature in body["features"]:
+        mine: list[str] = []
         try:
-            item = _item(feature, now=now, known=known, extra=others)
+            item = _item(feature, now=now, known=known, extra=mine)
         except Exception as e:
             unread.append(type(e).__name__)
             continue
         if item is None:
             continue
+        others.extend(mine)
         # One event can arrive as several segments. Keep the newest message, and pick
         # the same one every time so a repeat poll is not mistaken for an update.
         current = found.get(item.id)
@@ -194,7 +196,9 @@ def parse(
     if skipped is not None:
         skipped.extend(unread)
     if extra is not None:
-        extra.extend(others)
+        # An event that also came as an alert of its own was not left out.
+        kept = {key.rsplit(".", 1)[0] for key in found}
+        extra.extend(dict.fromkeys(e for e in others if e not in kept))
     return found
 
 

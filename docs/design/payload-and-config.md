@@ -137,7 +137,8 @@ also carries a `local_date` in the location's time zone.
   `updated` needs a message newer than the one tracked; an older one is ignored
   rather than rolling the alert back. An alert that has ended and is listed again
   with the same or an older message starts again only once two good responses in a
-  row list it. stormhook remembers what has ended until its message expires.
+  row list it. stormhook remembers what has ended for a day, or until its message
+  expires if that is later.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
 - A message naming more than one live VTEC event (none had in a national snapshot on

@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -757,12 +758,29 @@ def test_an_ended_alert_with_a_newer_message_starts_at_once() -> None:
     assert summary(back.changes) == [("started", "KOUN.TO.W.0042.2026", None)]
 
 
-def test_the_memory_of_an_ended_alert_lapses_when_its_message_expires() -> None:
+def test_the_memory_of_an_ended_alert_lapses_after_a_day() -> None:
     tracked = items_from(feature([TOR]))
     once = diff(tracked, {}, now=NOW)
     gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
-    later = datetime(2026, 12, 6, tzinfo=UTC)
+    assert diff(gone.tracked, {}, now=NOW + timedelta(hours=23), ended=gone.ended).ended
+    later = NOW + timedelta(days=1, minutes=1)
     assert diff(gone.tracked, {}, now=later, ended=gone.ended).ended == {}
+
+
+def test_an_event_with_no_end_is_remembered_after_its_message_expired() -> None:
+    # It ends after its message's expiry has passed, which used to forget it at once.
+    flood = feature(
+        ["/O.CON.KOUN.FL.W.0012.000000T0000Z-000000T0000Z/"],
+        event="Flood Warning",
+        expires="2026-12-05T16:00:00-06:00",
+        ends=None,
+    )
+    tracked = items_from(flood)
+    once = diff(tracked, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(gone.changes) == [("ended", "KOUN.FL.W.0012.2026", "gone")]
+    back = diff(gone.tracked, tracked, now=NOW + timedelta(minutes=1), ended=gone.ended)
+    assert back.changes == []
 
 
 @pytest.mark.anyio
@@ -881,3 +899,73 @@ def test_the_directory_is_synced_after_the_rename(
     monkeypatch.setattr(os, "fsync", record)
     storage.write_atomic(tmp_path / "state.json", "{}\n", private=True)
     assert len(synced) == 2
+
+
+# Fixes from the fourth review
+
+
+def test_events_are_not_counted_as_left_out_of_an_alert_that_was_not_kept() -> None:
+    extra: list[str] = []
+    unreadable = feature([WS, WW], event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
+    unreadable["properties"]["headline"] = ["not", "a", "string"]
+    over = feature(
+        [WS, WW], event="Winter Storm Warning", ends="2026-12-05T12:00:00-06:00", message="002"
+    )
+    parse(collection(unreadable, over), now=NOW, known={}, extra=extra)
+    assert extra == []
+
+
+def test_an_event_that_has_an_alert_of_its_own_is_not_left_out() -> None:
+    extra: list[str] = []
+    both = feature([WS, WW], event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
+    advisory = feature(
+        [WW], event="Winter Weather Advisory", ends="2026-12-06T12:00:00-06:00", message="002"
+    )
+    items = parse(collection(both, advisory), now=NOW, known={}, extra=extra)
+    assert sorted(items) == ["KOUN.WS.W.0008.2026", "KOUN.WW.Y.0012.2026"]
+    assert extra == []
+
+
+def test_a_stopped_poller_calls_on_stop(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feed.queue(collection())
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
+
+    def broken() -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(poller, "_check_staleness", broken)
+    calls: list[None] = []
+    with TestClient(create_app(poller, on_stop=lambda: calls.append(None))) as http:
+        assert http.get("/health").status_code == 503
+    assert calls == [None]
+
+
+def test_a_poller_cancelled_at_shutdown_does_not_call_on_stop(data_dir: Path, feed: Feed) -> None:
+    for _ in range(50):
+        feed.queue(collection())
+    calls: list[None] = []
+    with TestClient(create_app(poller_for(data_dir, feed), on_stop=lambda: calls.append(None))):
+        pass
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directories are synced on POSIX only")
+def test_a_directory_that_refuses_to_sync_is_not_a_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.fsync
+    calls = 0
+
+    def refuse_second(fd: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", refuse_second)
+    storage.write_atomic(tmp_path / "state.json", "{}", private=True)
+    assert (tmp_path / "state.json").read_text() == "{}"

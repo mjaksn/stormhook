@@ -76,7 +76,19 @@ def main(argv: list[str] | None = None) -> None:
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
         sys.exit(f"stormhook: {e}")
-    uvicorn.run(create_app(make_poller(settings, args.data_dir)), host=args.host, port=args.port)
+    stopped = False
+
+    def stop() -> None:
+        nonlocal stopped
+        stopped = True
+        server.should_exit = True
+
+    app = create_app(make_poller(settings, args.data_dir), on_stop=stop)
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
+    server.run()
+    if stopped:
+        # An error exit, so a restart policy (Docker's included) starts it again.
+        sys.exit("stormhook: NWS alerts polling stopped; exiting so it can be restarted")
 
 
 def make_poller(settings: config.Settings, directory: Path) -> AlertsPoller | None:

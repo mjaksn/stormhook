@@ -84,3 +84,34 @@ def test_a_poller_once_both_are_set(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert make_poller(load_settings(tmp_path), tmp_path) is not None
+
+
+def test_stopped_polling_ends_the_process_with_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A failing health check restarts nothing; an error exit is what a restart
+    # policy acts on.
+    import stormhook.__main__ as entry
+
+    stops: list[object] = []
+    from stormhook.app import create_app as real_create_app
+
+    def capture(poller: object = None, *, on_stop: object = None) -> object:
+        stops.append(on_stop)
+        return real_create_app(None)
+
+    class Server:
+        def __init__(self, server_config: object) -> None:
+            self.should_exit = False
+
+        def run(self) -> None:
+            stop = stops[0]
+            assert callable(stop)
+            stop()
+            assert self.should_exit
+
+    monkeypatch.setattr("stormhook.__main__.create_app", capture)
+    monkeypatch.setattr("uvicorn.Server", Server)
+    with pytest.raises(SystemExit) as caught:
+        entry.main(["--data-dir", str(tmp_path)])
+    assert "polling stopped" in str(caught.value.code)

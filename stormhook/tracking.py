@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from stormhook.config import Transition
 from stormhook.sources.nws_alerts import AlertItem
 
 EndReason = Literal["expired", "gone"]
+
+# How long an ended item is remembered at least. Its message's expiry alone is not
+# enough: an event with no end time usually ends after that has passed.
+REMEMBER_ENDED = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class Ended:
+    """An item that has ended, and until when a sighting of it is suspect."""
+
+    item: AlertItem
+    until: datetime
 
 
 @dataclass(frozen=True)
@@ -29,8 +41,12 @@ class Diff:
     changes: list[Change]
     tracked: dict[str, AlertItem]
     missing: set[str] = field(default_factory=set)
-    ended: dict[str, AlertItem] = field(default_factory=dict)
+    ended: dict[str, Ended] = field(default_factory=dict)
     returning: set[str] = field(default_factory=set)
+
+
+def _remember(item: AlertItem, now: datetime) -> Ended:
+    return Ended(item, max(item.expires_at, now + REMEMBER_ENDED))
 
 
 def _newer(a: AlertItem, b: AlertItem) -> bool:
@@ -44,7 +60,7 @@ def diff(
     now: datetime,
     missing: Set[str] = frozenset(),
     complete: bool = True,
-    ended: Mapping[str, AlertItem] | None = None,
+    ended: Mapping[str, Ended] | None = None,
     returning: Set[str] = frozenset(),
 ) -> Diff:
     """Compare two snapshots taken from good responses, never from a failed fetch.
@@ -61,7 +77,8 @@ def diff(
       started again a poll later;
     - an older message than the one tracked is ignored, not reported as an update
       that rolls the alert back;
-    - ``ended`` remembers what has ended until its message expires. The same or an
+    - ``ended`` remembers what has ended for a day, or until its message expires if
+      that is later (:data:`REMEMBER_ENDED`). The same or an
       older message listed again once is held back; listed in two good responses in
       a row, it has really come back and starts again. ``returning`` names the items
       held back on the previous response.
@@ -76,12 +93,12 @@ def diff(
     tracked: dict[str, AlertItem] = {}
     still_missing = set()
     held = set()
-    recent = {k: v for k, v in (ended or {}).items() if v.expires_at > now}
+    recent = {k: v for k, v in (ended or {}).items() if v.until > now}
     for key, item in current.items():
         before = previous.get(key)
         if before is None:
             gone = recent.get(key)
-            if gone is not None and not _newer(item, gone) and key not in returning:
+            if gone is not None and not _newer(item, gone.item) and key not in returning:
                 held.add(key)
                 continue
             recent.pop(key, None)
@@ -97,10 +114,10 @@ def diff(
             continue
         if item.is_over(now):
             changes.append(Change("ended", item, "expired"))
-            recent[key] = item
+            recent[key] = _remember(item, now)
         elif key in missing and complete:
             changes.append(Change("ended", item, "gone"))
-            recent[key] = item
+            recent[key] = _remember(item, now)
         else:
             tracked[key] = item
             still_missing.add(key)

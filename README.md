@@ -23,7 +23,7 @@ or in a container, with the configuration in a volume:
 
 ```
 docker build -t stormhook .
-docker run --publish 5002:5002 --volume stormhook-data:/data stormhook
+docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
 The configuration is two files in the data directory: `config.toml`, which holds
@@ -32,6 +32,7 @@ credentials. Neither has to exist for a first run. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
 them again.
 
-`GET /health` answers `{"status": "ok", "version": "..."}`, or 503 with
-`"status": "polling stopped"` if NWS alert polling has stopped, so the image's health
-check fails and Docker can restart it.
+`GET /health` answers `{"status": "ok", "version": "..."}`. If NWS alert polling
+ever stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with
+an error, which is what the restart policy above acts on; Docker does not restart a
+container for failing its health check alone.

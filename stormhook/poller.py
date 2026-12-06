@@ -20,7 +20,7 @@ from stormhook.config import NwsAlertsTrigger, Settings
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
 from stormhook.storage import write_atomic
-from stormhook.tracking import Change, diff
+from stormhook.tracking import Change, Ended, diff
 
 STATE_FILE = "nws-alerts.json"
 STATE_VERSION = 1
@@ -40,6 +40,13 @@ for _name in ("httpx2", "httpcore2"):
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _parse_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("a time without a zone")
+    return parsed
 
 
 class AlertsPoller:
@@ -130,7 +137,9 @@ class AlertsPoller:
             self._report(change)
         if result.changes or self._unsaved:
             try:
-                self._save()
+                # The text is taken here, the write and its fsyncs happen off the
+                # event loop, so a slow SD card cannot stall /health.
+                await asyncio.to_thread(self._write, self._state_text())
                 self._unsaved = False
             except OSError as e:
                 # Reporting goes on, and the save is retried on every poll until it
@@ -209,14 +218,17 @@ class AlertsPoller:
             log.info("NWS alerts are current again")
         self._stale = stale
 
-    def _load(self) -> tuple[dict[str, AlertItem], dict[str, AlertItem]]:
+    def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended]]:
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
             return (
                 {k: AlertItem.model_validate(v) for k, v in data["items"].items()},
-                {k: AlertItem.model_validate(v) for k, v in data.get("ended", {}).items()},
+                {
+                    k: Ended(AlertItem.model_validate(v["item"]), _parse_time(v["until"]))
+                    for k, v in data.get("ended", {}).items()
+                },
             )
         except FileNotFoundError:
             return {}, {}
@@ -230,11 +242,17 @@ class AlertsPoller:
             )
             return {}, {}
 
-    def _save(self) -> None:
-        # Private: the items name the counties around the location.
+    def _state_text(self) -> str:
         state = {
             "version": STATE_VERSION,
             "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
-            "ended": {k: v.model_dump(mode="json") for k, v in self.ended.items()},
+            "ended": {
+                k: {"item": v.item.model_dump(mode="json"), "until": v.until.isoformat()}
+                for k, v in self.ended.items()
+            },
         }
-        write_atomic(self._state_path, json.dumps(state, indent=2) + "\n", private=True)
+        return json.dumps(state, indent=2) + "\n"
+
+    def _write(self, text: str) -> None:
+        # Private: the items name the counties around the location.
+        write_atomic(self._state_path, text, private=True)
