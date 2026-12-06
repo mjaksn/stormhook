@@ -115,3 +115,18 @@ def test_stopped_polling_ends_the_process_with_an_error(
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path)])
     assert "polling stopped" in str(caught.value.code)
+
+
+def test_ctrl_c_ends_without_a_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import stormhook.__main__ as entry
+
+    class Server:
+        def __init__(self, server_config: object) -> None:
+            self.should_exit = False
+
+        def run(self) -> None:
+            # What uvicorn does after a graceful shutdown on SIGINT.
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("uvicorn.Server", Server)
+    entry.main(["--data-dir", str(tmp_path)])

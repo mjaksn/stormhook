@@ -321,7 +321,12 @@ def _references(p: Mapping[str, Any]) -> set[str]:
 
 
 def _time(value: str) -> datetime:
-    return datetime.fromisoformat(value).astimezone(UTC)
+    parsed = datetime.fromisoformat(value)
+    # A time without a zone would be read as the host's own; refuse it, so the alert
+    # is left out and logged rather than mistimed.
+    if parsed.tzinfo is None:
+        raise ValueError("a time without a zone")
+    return parsed.astimezone(UTC)
 
 
 def _first(parameters: Mapping[str, Any], name: str) -> str | None:

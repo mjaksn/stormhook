@@ -1,7 +1,6 @@
 """Writing stormhook's own files: whole, atomically, and private when they need to be."""
 
 import contextlib
-import errno
 import os
 import secrets
 from pathlib import Path
@@ -35,13 +34,16 @@ def _sync_directory(directory: Path) -> None:
     # way, and its rename is journalled by NTFS.
     if os.name != "posix":
         return
-    fd = os.open(directory, os.O_RDONLY)
+    # The file is already in place, so nothing here is a failed write. Some
+    # filesystems (SMB, some FUSE and bind mounts) refuse to sync a directory, and
+    # one that is not readable cannot be opened for it; either way the rename stands.
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
     try:
         os.fsync(fd)
-    except OSError as e:
-        # Some filesystems (SMB, some FUSE and bind mounts) refuse to sync a
-        # directory. The file is already in place, so that is not a failed write.
-        if e.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
-            raise
+    except OSError:
+        pass
     finally:
         os.close(fd)

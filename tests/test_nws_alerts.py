@@ -969,3 +969,69 @@ def test_a_directory_that_refuses_to_sync_is_not_a_failed_write(
     monkeypatch.setattr(os, "fsync", refuse_second)
     storage.write_atomic(tmp_path / "state.json", "{}", private=True)
     assert (tmp_path / "state.json").read_text() == "{}"
+
+
+# Fixes from the fifth review
+
+
+@pytest.mark.anyio
+async def test_a_tracked_event_listed_inside_another_alert_is_not_gone(
+    data_dir: Path, feed: Feed
+) -> None:
+    advisory = feature(
+        [WW], event="Winter Weather Advisory", ends="2026-12-06T12:00:00-06:00", message="ww"
+    )
+    inside = feature([WS, WW], event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
+    feed.queue(collection(advisory))
+    feed.queue(collection(inside))
+    feed.queue(collection(inside))
+    poller = poller_for(data_dir, feed)
+    changes = [await poller.poll_once() for _ in range(3)]
+    await poller.aclose()
+    assert summary(changes[0]) == [("started", "KOUN.WW.Y.0012.2026", None)]
+    assert all(c.transition != "ended" for c in changes[1] + changes[2])
+    assert "KOUN.WW.Y.0012.2026" in poller.items
+
+
+@pytest.mark.anyio
+async def test_event_names_match_ignoring_case(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    path = data_dir / "config.toml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            'events = ["Tornado Warning"]', 'events = ["tornado WARNING"]', 1
+        ),
+        encoding="utf-8",
+    )
+    feed.queue(collection(feature([TOR])))
+    poller = poller_for(data_dir, feed)
+    await poller.poll_once()
+    await poller.aclose()
+    assert any(
+        "Trigger tornado-warning would report started" in r.getMessage() for r in caplog.records
+    )
+
+
+def test_a_time_without_a_zone_leaves_the_alert_out() -> None:
+    skipped: list[str] = []
+    naive = feature([TOR], ends="2026-12-05T17:45:00")
+    assert parse(collection(naive), now=NOW, known={}, skipped=skipped) == {}
+    assert skipped == ["ValueError"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directories are synced on POSIX only")
+def test_a_directory_that_cannot_be_opened_is_not_a_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.open
+
+    def refuse_directories(path: Any, flags: int, *args: Any) -> int:
+        if Path(path) == tmp_path:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", refuse_directories)
+    storage.write_atomic(tmp_path / "state.json", "{}", private=True)
+    assert (tmp_path / "state.json").read_text() == "{}"

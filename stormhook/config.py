@@ -157,7 +157,10 @@ class _Trigger(_Model):
 
 
 class NwsAlertsTrigger(_Trigger):
-    """Fires on NWS alerts covering the location whose event is one of ``events``."""
+    """Fires on NWS alerts covering the location whose event is one of ``events``.
+
+    The names are NWS event names, such as "Tornado Warning", matched ignoring case.
+    """
 
     source: Literal["nws.alerts"]
     events: list[Name] = Field(min_length=1)

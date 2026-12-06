@@ -130,9 +130,10 @@ also carries a `local_date` in the location's time zone.
   "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
   product without VTEC), and with `"gone"` once two good responses in a row have left
   it out. One response is not enough: a copy that is briefly behind would otherwise
-  end a live warning and start it again 30 seconds later. A response holding an
-  alert stormhook cannot read ends nothing as `"gone"`, since the unreadable one may
-  be the missing alert's latest update.
+  end a live warning and start it again a poll later. A response holding an alert
+  stormhook cannot read ends nothing as `"gone"`, since the unreadable one may be
+  the missing alert's latest update; nor does one listing a tracked event only
+  inside another alert's message.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored
   rather than rolling the alert back. An alert that has ended and is listed again
@@ -406,7 +407,7 @@ target = "ha-tornado"
 expect_callback = true
 report = ["started", "updated", "ended"]
 source = "nws.alerts"
-events = ["Tornado Warning"]
+events = ["Tornado Warning"]  # NWS event names, matched ignoring case
 
 [[triggers]]
 id = "severe-tomorrow"

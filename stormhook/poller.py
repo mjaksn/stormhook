@@ -119,12 +119,16 @@ class AlertsPoller:
                 ", ".join(extra),
             )
         self._skipped, self._extra = skipped, extra
+        # A tracked event now listed only inside another alert is still in force; like
+        # an unreadable alert, it means this response cannot end anything as gone.
+        tracked_bases = {key.rsplit(".", 1)[0] for key in self.items}
+        complete = not skipped and not tracked_bases.intersection(extra)
         result = diff(
             self.items,
             current,
             now=now,
             missing=self.missing,
-            complete=not skipped,
+            complete=complete,
             ended=self.ended,
             returning=self.returning,
         )
@@ -176,7 +180,7 @@ class AlertsPoller:
                 isinstance(trigger, NwsAlertsTrigger)
                 and trigger.enabled
                 and change.transition in trigger.report
-                and item.event in trigger.events
+                and item.event.casefold() in {e.casefold() for e in trigger.events}
             ):
                 log.info(
                     "Trigger %s would report %s to target %s: %s %s%s",

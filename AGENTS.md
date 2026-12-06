@@ -15,8 +15,8 @@ Assistant webhook automations as the usual receiver.
 stops, that answers 503 and the process exits with an error. At start it loads
 `config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to
 run if either is invalid, and logs what is missing. Once a location and a contact
-address are set it polls NWS alerts for the point every 30 seconds
-(`stormhook/poller.py`), tracks each alert across its updates, and logs the
+address are set it polls NWS alerts for the point, waiting 30 seconds after each
+request (`stormhook/poller.py`), tracks each alert across its updates, and logs the
 transitions each `nws.alerts` trigger would report. No target is called yet, and no
 other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what
@@ -293,7 +293,7 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 119 passed on Linux; 115 passed and 4 skipped on Windows (two POSIX file mode checks and two directory sync checks) |
+| Test | `pytest` | 124 passed on Linux; 119 passed and 5 skipped on Windows (two POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

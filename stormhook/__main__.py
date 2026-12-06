@@ -1,6 +1,7 @@
 """Command line entry point: `stormhook` or `python -m stormhook`."""
 
 import argparse
+import contextlib
 import logging
 import sys
 from pathlib import Path
@@ -85,7 +86,9 @@ def main(argv: list[str] | None = None) -> None:
 
     app = create_app(make_poller(settings, args.data_dir), on_stop=stop)
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
-    server.run()
+    # uvicorn.run catches this after its graceful shutdown; Server.run does not.
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
     if stopped:
         # An error exit, so a restart policy (Docker's included) starts it again.
         sys.exit("stormhook: NWS alerts polling stopped; exiting so it can be restarted")
