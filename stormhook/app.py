@@ -18,6 +18,7 @@ def _report_end(task: "asyncio.Task[None]") -> None:
     # quiet failure that matters most, so it is logged at once. The type only: the
     # text of an unexpected exception could quote anything.
     if task.cancelled():
+        log.error("NWS alerts polling stopped (cancelled)")
         return
     error = task.exception()
     if error is not None:
@@ -37,14 +38,20 @@ def create_app(
     container's restart policy acts on; a failing health check alone restarts
     nothing.
     """
+    shutting_down = False
 
     def ended(task: "asyncio.Task[None]") -> None:
+        # Only the lifespan's own cancel at shutdown is a clean end; anything else,
+        # a stray cancellation included, is polling having stopped.
+        if shutting_down:
+            return
         _report_end(task)
-        if on_stop is not None and not task.cancelled():
+        if on_stop is not None:
             on_stop()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal shutting_down
         if poller is None:
             yield
             return
@@ -54,6 +61,7 @@ def create_app(
         try:
             yield
         finally:
+            shutting_down = True
             task.cancel()
             try:
                 # Waits for the task without raising what it ended with, which is

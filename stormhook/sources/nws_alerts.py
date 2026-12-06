@@ -17,6 +17,7 @@ holds the evidence for each of these rules.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -160,11 +161,17 @@ def parse(
     known: Mapping[str, AlertItem],
     skipped: list[str] | None = None,
     extra: list[str] | None = None,
+    over: dict[str, AlertItem] | None = None,
 ) -> dict[str, AlertItem]:
     """Turn a FeatureCollection into the alerts in force at ``now``, keyed by identity.
 
-    ``known`` is what was tracked before; an update that no longer states its event's
-    year takes it from there, so an alert running across New Year keeps one identity.
+    ``known`` is what was tracked before. An update that no longer states its event's
+    year takes a tracked event's year when the messages it names show it belongs
+    there; see ``_year``.
+
+    ``over`` collects, by identity, the newest message for each event the feed still
+    lists but whose own end time has already passed, so a tracked event can end as
+    expired with its latest version rather than being missed.
 
     A feature that cannot be read is left out rather than failing the rest, so one
     malformed alert cannot hide a tornado warning beside it. ``skipped`` collects the
@@ -184,14 +191,14 @@ def parse(
             continue
         if item is None:
             continue
+        if item.is_over(now):
+            if over is not None and _newest(item, over.get(item.id)):
+                over[item.id] = item
+            continue
         others.extend(mine)
         # One event can arrive as several segments. Keep the newest message, and pick
         # the same one every time so a repeat poll is not mistaken for an update.
-        current = found.get(item.id)
-        if current is None or (item.issued_at, item.message_id) > (
-            current.issued_at,
-            current.message_id,
-        ):
+        if _newest(item, found.get(item.id)):
             found[item.id] = item
     if skipped is not None:
         skipped.extend(unread)
@@ -225,7 +232,8 @@ def _item(
         v = _choose(live, p["event"])
         extra.extend(_base(m) for m in live if m is not v)
         base = _base(v)
-        id_ = f"{base}.{_year(v['begins'], base, issued_at, known, _references(p))}"
+        year = _year(v["begins"], base, issued_at, known, p.get("references") or [])
+        id_ = f"{base}.{year}"
         office: str | None = v["office"]
         significance: Significance | None = _SIGNIFICANCE.get(v["significance"])
         action: str | None = v["action"]
@@ -259,7 +267,14 @@ def _item(
         message_id=p["id"],
         url=feature.get("id"),
     )
-    return None if item.is_over(now) else item
+    return item
+
+
+def _newest(item: AlertItem, current: AlertItem | None) -> bool:
+    return current is None or (item.issued_at, item.message_id) > (
+        current.issued_at,
+        current.message_id,
+    )
 
 
 def _base(m: re.Match[str]) -> str:
@@ -293,31 +308,40 @@ def _year(
     base: str,
     issued_at: datetime,
     known: Mapping[str, AlertItem],
-    references: set[str],
+    references: list[Any],
 ) -> str:
+    """Work out the year of an update's event when its VTEC begin time no longer says.
+
+    In order: the tracked event whose message it names in ``references``; else the
+    one tracked event with that number from a year in which a message it names was
+    sent, which covers a chain whose latest message stormhook missed; else the year
+    the update was sent. A tracked event from another year is never assumed without
+    such a reference: if stormhook missed this year's NEW, that would hide a new
+    event as an update. An update across New Year naming nothing from the old year
+    is seen as a new event, which is louder, not quieter.
+    """
     if begins != _NO_TIME:
         return "20" + begins[:2]
-    sent = str(issued_at.year)
-    matches = {id_: item for id_, item in known.items() if id_.rsplit(".", 1)[0] == base}
-    # The message names the one it replaces, when it says: that settles it, even
-    # across New Year and even with last year's event of the same number running.
-    for id_, item in matches.items():
-        if item.message_id in references:
-            return id_.rsplit(".", 1)[1]
-    # Otherwise the year it was sent in. A tracked event from another year is not
-    # assumed to be this one: if stormhook missed this year's NEW, that would hide a
-    # new event as an update. The cost is that an update across New Year naming
-    # nothing it replaces is seen as a new event, which is louder, not quieter.
-    return sent
-
-
-def _references(p: Mapping[str, Any]) -> set[str]:
-    # Each is {"identifier": <message id>, "sender": ..., "sent": ...}.
-    return {
-        ref["identifier"]
-        for ref in p.get("references") or []
-        if isinstance(ref, Mapping) and isinstance(ref.get("identifier"), str)
+    # Each reference is {"identifier": <message id>, "sender": ..., "sent": ...}.
+    named: set[str] = set()
+    sent_in: set[str] = set()
+    for ref in references:
+        if not isinstance(ref, Mapping):
+            continue
+        if isinstance(ref.get("identifier"), str):
+            named.add(ref["identifier"])
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            sent_in.add(str(_time(ref["sent"]).year))
+    matches = {
+        id_.rsplit(".", 1)[1]: item for id_, item in known.items() if id_.rsplit(".", 1)[0] == base
     }
+    for year, item in matches.items():
+        if item.message_id in named:
+            return year
+    years = sent_in.intersection(matches)
+    if len(years) == 1:
+        return years.pop()
+    return str(issued_at.year)
 
 
 def _time(value: str) -> datetime:

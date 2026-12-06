@@ -1035,3 +1035,107 @@ def test_a_directory_that_cannot_be_opened_is_not_a_failed_write(
     monkeypatch.setattr(os, "open", refuse_directories)
     storage.write_atomic(tmp_path / "state.json", "{}", private=True)
     assert (tmp_path / "state.json").read_text() == "{}"
+
+
+# Fixes from the sixth review
+
+
+@pytest.mark.anyio
+async def test_state_from_another_location_is_not_used(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    await first.poll_once()
+    await first.aclose()
+    saved = (data_dir / STATE_FILE).read_text(encoding="utf-8")
+    assert str(LATITUDE) not in saved
+    assert "35.2226" not in saved
+    # The same point keeps what it tracked.
+    assert list(poller_for(data_dir, feed).items) == ["KOUN.TO.W.0042.2026"]
+    # Another point starts from nothing, so the first point's alerts never end there.
+    secrets = data_dir / config.SECRETS_FILE
+    secrets.write_text(
+        SECRETS_TOML.replace(f"latitude = {LATITUDE}", "latitude = 36.1", 1), encoding="utf-8"
+    )
+    moved = poller_for(data_dir, feed)
+    assert moved.items == {}
+    assert moved.ended == {}
+    assert "written for another location" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_an_update_first_seen_after_its_end_expires_the_alert_with_it(
+    data_dir: Path, feed: Feed
+) -> None:
+    shortened = feature(
+        [TOR.replace("NEW", "CON")],
+        message="002",
+        sent="2026-12-05T17:20:00-06:00",
+        ends="2026-12-05T17:30:00-06:00",
+    )
+    feed.queue(collection(feature([TOR])))
+    feed.queue(collection(shortened))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    clock = [NOW]
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    await poller.poll_once()
+    clock[0] = NOW + timedelta(minutes=35)
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert summary(changes) == [("ended", "KOUN.TO.W.0042.2026", "expired")]
+    assert changes[0].item.message_id.endswith("test002.001.1")
+
+
+def test_a_stray_cancellation_of_polling_is_a_stop(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    poller = poller_for(data_dir, feed)
+
+    async def cancelled() -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(poller, "run", cancelled)
+    calls: list[None] = []
+    with TestClient(create_app(poller, on_stop=lambda: calls.append(None))) as http:
+        assert http.get("/health").status_code == 503
+    assert calls == [None]
+    assert "NWS alerts polling stopped (cancelled)" in caplog.text
+
+
+def _late_update(reference_sent: str) -> dict[str, Any]:
+    update = feature(
+        ["/O.CON.KOUN.TO.W.0042.000000T0000Z-270101T0030Z/"],
+        message="004",
+        sent="2027-01-01T00:05:00+00:00",
+        expires="2027-01-01T00:30:00+00:00",
+        ends="2027-01-01T00:30:00+00:00",
+    )
+    # It names only message 003, which stormhook never saw.
+    update["properties"]["references"] = [
+        {
+            "identifier": "urn:oid:never-seen-003",
+            "sender": "w-nws.webmaster@noaa.gov",
+            "sent": reference_sent,
+        }
+    ]
+    return update
+
+
+@pytest.mark.parametrize(
+    ("reference_sent", "key"),
+    [
+        ("2026-12-31T23:58:00+00:00", "KOUN.TO.W.0042.2026"),
+        ("2027-01-01T00:01:00+00:00", "KOUN.TO.W.0042.2027"),
+    ],
+)
+def test_a_missed_message_from_the_old_year_still_links_the_chain(
+    reference_sent: str, key: str
+) -> None:
+    known = parse(collection(feature([TOR])), now=NOW, known={})
+    items = parse(
+        collection(_late_update(reference_sent)), now=datetime(2027, 1, 1, tzinfo=UTC), known=known
+    )
+    assert list(items) == [key]

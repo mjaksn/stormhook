@@ -7,8 +7,10 @@ trigger, its target and the alert, and never the location or any target's URL.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +42,14 @@ for _name in ("httpx2", "httpcore2"):
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _has_point(data: object) -> bool:
+    try:
+        bytes.fromhex(data["point"]["salt"])  # type: ignore[index]
+        return True
+    except (TypeError, KeyError, ValueError):
+        return False
 
 
 def _parse_time(value: str) -> datetime:
@@ -82,6 +92,7 @@ class AlertsPoller:
         self.missing: set[str] = set()
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
+        self._point: dict[str, str] = {}
         self.items, self.ended = self._load()
 
     async def poll_once(self) -> list[Change]:
@@ -101,7 +112,10 @@ class AlertsPoller:
         now = self._clock()
         skipped: list[str] = []
         extra: list[str] = []
-        current = nws_alerts.parse(body, now=now, known=self.items, skipped=skipped, extra=extra)
+        over: dict[str, AlertItem] = {}
+        current = nws_alerts.parse(
+            body, now=now, known=self.items, skipped=skipped, extra=extra, over=over
+        )
         # Each once per new pattern, not every 30 seconds while it lasts, and not
         # again because the feed listed the same things in another order.
         skipped.sort()
@@ -131,6 +145,7 @@ class AlertsPoller:
             complete=complete,
             ended=self.ended,
             returning=self.returning,
+            over=over,
         )
         for key in sorted(result.returning - self.returning):
             log.info("Holding back %s: it ended, and is listed again unchanged", key)
@@ -222,11 +237,36 @@ class AlertsPoller:
             log.info("NWS alerts are current again")
         self._stale = stale
 
+    def _fingerprint(self, salt: bytes) -> str:
+        # Which point the state was written for, without the coordinates: salted and
+        # slow, since the few billion four-decimal points in a country could
+        # otherwise be tried one by one against a plain hash.
+        point = f"{self._latitude:.4f},{self._longitude:.4f}".encode()
+        return hashlib.scrypt(point, salt=salt, n=2**14, r=8, p=1).hex()
+
     def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended]]:
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = None
+        except (OSError, ValueError) as e:
+            data = e
+        salt = bytes.fromhex(data["point"]["salt"]) if _has_point(data) else os.urandom(16)
+        self._point = {"salt": salt.hex(), "fingerprint": self._fingerprint(salt)}
+        if data is None:
+            return {}, {}
+        try:
+            if isinstance(data, Exception):
+                raise data
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
+            if data.get("point") != self._point:
+                # Alerts tracked at another point would otherwise end as gone here.
+                log.warning(
+                    "%s was written for another location; tracking NWS alerts from nothing",
+                    STATE_FILE,
+                )
+                return {}, {}
             return (
                 {k: AlertItem.model_validate(v) for k, v in data["items"].items()},
                 {
@@ -234,8 +274,6 @@ class AlertsPoller:
                     for k, v in data.get("ended", {}).items()
                 },
             )
-        except FileNotFoundError:
-            return {}, {}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ValidationError) as e:
             # Starting empty means alerts in force now will be reported as started
             # again, which is better than not reporting them at all.
@@ -249,6 +287,7 @@ class AlertsPoller:
     def _state_text(self) -> str:
         state = {
             "version": STATE_VERSION,
+            "point": self._point,
             "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
             "ended": {
                 k: {"item": v.item.model_dump(mode="json"), "until": v.until.isoformat()}

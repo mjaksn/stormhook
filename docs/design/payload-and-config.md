@@ -113,11 +113,13 @@ also carries a `local_date` in the location's time zone.
 
 - `id` is the VTEC office, phenomena, significance and event number, plus the year,
   which is what stays the same across a warning's updates. An update that gives no
-  begin time takes the year of the event it names in `references`, and otherwise the
-  year it was sent; a tracked event from another year is not assumed, so a missed new
-  event is never hidden as an update of last year's. A
-  product without VTEC (a Special Weather Statement), or with VTEC in a form
-  stormhook does not read, uses its message id and ends at `expires_at`.
+  begin time takes the year of the tracked event whose message it names in
+  `references`; failing that, of the one tracked event with that number from a year
+  in which a message it names was sent, which covers a missed message in the chain;
+  failing both, the year it was sent. A tracked event from another year is never
+  assumed without such a reference, so a missed new event is not hidden as an update
+  of last year's. A product without VTEC (a Special Weather Statement), or with VTEC
+  in a form stormhook does not read, uses its message id and ends at `expires_at`.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
   significance letter, and `null` for a product without VTEC or with any other
   letter.
@@ -128,12 +130,13 @@ also carries a `local_date` in the location's time zone.
 - On `ended`, the item is the last version stormhook saw. The NWS gives no reliable
   cancellation message in the active feed, so an item ends with `"end_reason":
   "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
-  product without VTEC), and with `"gone"` once two good responses in a row have left
-  it out. One response is not enough: a copy that is briefly behind would otherwise
-  end a live warning and start it again a poll later. A response holding an alert
-  stormhook cannot read ends nothing as `"gone"`, since the unreadable one may be
-  the missing alert's latest update; nor does one listing a tracked event only
-  inside another alert's message.
+  product without VTEC), including when the first update stormhook sees has already
+  moved the end into the past, in which case that update is the item; and with
+  `"gone"` once two good responses in a row have left it out. One response is not
+  enough: a copy that is briefly behind would otherwise end a live warning and start
+  it again a poll later. A response holding an alert stormhook cannot read ends
+  nothing as `"gone"`, since the unreadable one may be the missing alert's latest
+  update; nor does one listing a tracked event only inside another alert's message.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored
   rather than rolling the alert back. An alert that has ended and is listed again
@@ -310,9 +313,10 @@ Three kinds of thing, all written by the UI to two local files a person can stil
 read. Both live in the data directory, given by `--data-dir`: `/data` in the image,
 which is a volume, and the current directory otherwise. The directory also holds
 `nws-alerts.json`, the alerts stormhook is tracking and those that ended recently,
-which stormhook alone writes. A
-directory that does not exist stops stormhook at start; missing files are an empty
-first run.
+which stormhook alone writes. It records which point it was written for as a salted
+scrypt hash, never the coordinates, and is set aside when the location changes, so
+alerts tracked at the old point are not reported ended at the new one. A directory
+that does not exist stops stormhook at start; missing files are an empty first run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.
