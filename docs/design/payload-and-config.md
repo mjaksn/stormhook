@@ -140,7 +140,9 @@ also carries a `local_date` in the location's time zone.
   latest update, until ten responses in a row (about five minutes) have left the
   alert out; one malformed alert that stays in the feed cannot keep every other
   alert in force for ever. A tracked event the response lists only inside another
-  alert's message counts as present.
+  alert's message counts as present, even past the end time on the copy tracked,
+  since that message may have extended it, and even when that alert's own event is
+  over.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored
   rather than rolling the alert back. An alert that has ended and is listed again

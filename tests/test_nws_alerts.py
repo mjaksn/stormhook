@@ -905,15 +905,22 @@ def test_the_directory_is_synced_after_the_rename(
 # Fixes from the fourth review
 
 
-def test_events_are_not_counted_as_left_out_of_an_alert_that_was_not_kept() -> None:
+def test_events_are_not_counted_as_left_out_of_an_unreadable_alert() -> None:
     extra: list[str] = []
     unreadable = feature([WS, WW], event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
     unreadable["properties"]["headline"] = ["not", "a", "string"]
+    parse(collection(unreadable), now=NOW, known={}, extra=extra)
+    assert extra == []
+
+
+def test_events_listed_inside_an_alert_that_is_over_still_count() -> None:
+    # Ninth review: its own event having ended says nothing about the others it lists.
+    extra: list[str] = []
     over = feature(
         [WS, WW], event="Winter Storm Warning", ends="2026-12-05T12:00:00-06:00", message="002"
     )
-    parse(collection(unreadable, over), now=NOW, known={}, extra=extra)
-    assert extra == []
+    parse(collection(over), now=NOW, known={}, extra=extra)
+    assert extra == ["KOUN.WW.Y.0012"]
 
 
 def test_an_event_that_has_an_alert_of_its_own_is_not_left_out() -> None:
@@ -1236,3 +1243,133 @@ def test_a_cancellation_without_vtec_does_not_start() -> None:
     sps = feature(None, event="Special Weather Statement", message="sps")
     sps["properties"]["messageType"] = "Cancel"
     assert parse(collection(sps), now=NOW, known={}) == {}
+
+
+# Fixes from the ninth review
+
+
+def test_an_undecodable_point_file_keeps_the_state_and_starts(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    (data_dir / POINT_FILE).write_bytes(b"\xff\xfe")
+    poller = poller_for(data_dir, feed)
+    assert poller.items == {}
+    assert f"Could not read {POINT_FILE} (UnicodeDecodeError)" in caplog.text
+
+
+def test_an_event_listed_inside_another_alert_does_not_expire_on_its_old_end() -> None:
+    tracked = items_from(feature([TOR]))
+    after_its_end = NOW + timedelta(hours=1)
+    result = diff(tracked, {}, now=after_its_end, listed={"KOUN.TO.W.0042.2026"})
+    assert result.changes == []
+    assert "KOUN.TO.W.0042.2026" in result.tracked
+
+
+def test_a_missing_point_file_is_not_called_a_move(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}}', encoding="utf-8")
+    poller_for(data_dir, feed)
+    assert f"{STATE_FILE} has no recorded location" in caplog.text
+    assert "another location" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_point_is_recorded_only_after_the_state_is_saved(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The location changed, and the point file cannot be written at first.
+    (data_dir / POINT_FILE).write_text("36.1000,-97.4395", encoding="utf-8")
+    real = storage.write_atomic
+    refuse = {"on": True}
+
+    def flaky(path: Path, text: str, *, private: bool) -> None:
+        if refuse["on"] and path.name == POINT_FILE:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.poller.write_atomic", flaky)
+    feed.queue(collection(feature([TOR])))
+    feed.queue(collection(feature([TOR])))
+    poller = poller_for(data_dir, feed)
+    await poller.poll_once()
+    # The state for the new point is saved; the point file still names the old one,
+    # so a restart now would start empty rather than load it for the wrong point.
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8") == "36.1000,-97.4395"
+    refuse["on"] = False
+    await poller.poll_once()
+    await poller.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() == "35.2226,-97.4395"
+    assert list(poller_for(data_dir, feed).items) == ["KOUN.TO.W.0042.2026"]
+
+
+@pytest.mark.anyio
+async def test_an_update_naming_a_recently_ended_alert_keeps_its_identity(
+    data_dir: Path, feed: Feed
+) -> None:
+    # It ended as gone on New Year's Eve; an update naming it arrives just after.
+    flood = feature(
+        ["/O.NEW.KOUN.FL.W.0012.261231T2000Z-000000T0000Z/"],
+        event="Flood Warning",
+        message="fl1",
+        sent="2026-12-31T20:00:00+00:00",
+        expires="2027-01-01T08:00:00+00:00",
+        ends=None,
+    )
+    update = feature(
+        ["/O.CON.KOUN.FL.W.0012.000000T0000Z-000000T0000Z/"],
+        event="Flood Warning",
+        message="fl2",
+        sent="2027-01-01T00:01:00+00:00",
+        expires="2027-01-01T08:00:00+00:00",
+        ends=None,
+    )
+    update["properties"]["references"] = [{"identifier": flood["properties"]["id"]}]
+    for body in (collection(flood), collection(), collection(), collection(update)):
+        feed.queue(body)
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    clock = [datetime(2026, 12, 31, 23, 58, tzinfo=UTC)]
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    for _ in range(3):
+        await poller.poll_once()
+    assert list(poller.ended) == ["KOUN.FL.W.0012.2026"]
+    clock[0] = datetime(2027, 1, 1, 0, 2, tzinfo=UTC)
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert summary(changes) == [("started", "KOUN.FL.W.0012.2026", None)]
+
+
+def test_health_is_503_while_the_alerts_are_stale(data_dir: Path, feed: Feed) -> None:
+    for _ in range(50):
+        feed.fail()
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    clock = [NOW]
+    poller = AlertsPoller(
+        config.load(data_dir), data_dir, client=client, clock=lambda: clock[0], interval=0.01
+    )
+    clock[0] = NOW + timedelta(hours=2)
+    with TestClient(create_app(poller)) as http:
+        for _ in range(100):
+            health = http.get("/health")
+            if health.status_code == 503:
+                break
+    assert health.status_code == 503
+    assert health.json()["status"] == "stale"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "hail", "gust"),
+    [
+        ({"maxHailSize": "1.75", "maxWindGust": "70 MPH"}, 1.75, 70.0),
+        ({"maxHailSize": ["1.75"], "maxWindGust": ["70 MPH"]}, 1.75, 70.0),
+        ({"maxHailSize": [], "maxWindGust": ""}, None, None),
+    ],
+)
+def test_a_parameter_as_a_bare_value_is_read_whole(
+    parameters: dict[str, Any], hail: float | None, gust: float | None
+) -> None:
+    alert = feature([TOR])
+    alert["properties"]["parameters"].update(parameters)
+    item = parse(collection(alert), now=NOW, known={})["KOUN.TO.W.0042.2026"]
+    assert item.tags.max_hail_size_in == hail
+    assert item.tags.max_wind_gust_mph == gust

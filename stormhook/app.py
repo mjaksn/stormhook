@@ -78,13 +78,18 @@ def create_app(
     async def health(response: Response) -> dict[str, str]:
         """Say whether the service is up and polling, and which version it is.
 
-        It answers 503 once polling has stopped. Without a poller there is nothing
-        to stop, and it answers 200.
+        It answers 503 once polling has stopped, and while the alerts are stale (no
+        successful fetch for longer than ``staleness.nws_alerts_minutes``), since
+        stale alerts look exactly like calm weather. Without a poller there is
+        nothing to stop or go stale, and it answers 200.
         """
         task = app.state.polling
         if task is not None and task.done():
             response.status_code = 503
             return {"status": "polling stopped", "version": __version__}
+        if poller is not None and poller.stale:
+            response.status_code = 503
+            return {"status": "stale", "version": __version__}
         return {"status": "ok", "version": __version__}
 
     return app

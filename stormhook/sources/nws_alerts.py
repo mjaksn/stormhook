@@ -191,11 +191,12 @@ def parse(
             continue
         if item is None:
             continue
+        # The other events it lists count whether or not its own event is over.
+        others.extend(mine)
         if item.is_over(now):
             if over is not None and _newest(item, over.get(item.id)):
                 over[item.id] = item
             continue
-        others.extend(mine)
         # One event can arrive as several segments. Keep the newest message, and pick
         # the same one every time so a repeat poll is not mistaken for an update.
         if _newest(item, found.get(item.id)):
@@ -358,8 +359,12 @@ def _time(value: str) -> datetime:
 
 
 def _first(parameters: Mapping[str, Any], name: str) -> str | None:
-    values = parameters.get(name) or []
-    return str(values[0]) if values else None
+    # Parameters come as lists; a bare value is taken whole, never by its first
+    # character.
+    values = parameters.get(name)
+    if isinstance(values, list | tuple):
+        return str(values[0]) if values else None
+    return None if values is None or values == "" else str(values)
 
 
 def _number(value: str | None) -> float | None:

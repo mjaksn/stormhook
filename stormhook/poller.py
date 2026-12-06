@@ -87,6 +87,11 @@ class AlertsPoller:
         self.missing: dict[str, int] = {}
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
+        self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
+        self._point_recorded = True
+        self._point_warned = False
+        self.items: dict[str, AlertItem] = {}
+        self.ended: dict[str, Ended] = {}
         self.items, self.ended = self._load()
 
     async def poll_once(self) -> list[Change]:
@@ -108,7 +113,14 @@ class AlertsPoller:
         extra: list[str] = []
         over: dict[str, AlertItem] = {}
         current = nws_alerts.parse(
-            body, now=now, known=self.items, skipped=skipped, extra=extra, over=over
+            body,
+            now=now,
+            # Recently ended alerts too, so an update naming one keeps its identity
+            # across New Year and meets the hold-back for alerts that have ended.
+            known={**{k: e.item for k, e in self.ended.items()}, **self.items},
+            skipped=skipped,
+            extra=extra,
+            over=over,
         )
         # Each once per new pattern, not every 30 seconds while it lasts, and not
         # again because the feed listed the same things in another order.
@@ -168,7 +180,19 @@ class AlertsPoller:
                 if not self._save_warned:
                     log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
                 self._save_warned = True
+        if not self._point_recorded and not self._unsaved:
+            # Recorded only once the state for this point is on disk, so the point
+            # file never names this point beside state kept for another one.
+            try:
+                await asyncio.to_thread(self._record_point)
+            except OSError as e:
+                self._point_failed(e)
         return result.changes
+
+    @property
+    def stale(self) -> bool:
+        """Whether no fetch has succeeded for longer than the configured limit."""
+        return self._stale
 
     async def run(self) -> None:
         """Poll until cancelled. No single failure stops the loop."""
@@ -240,36 +264,54 @@ class AlertsPoller:
         self._stale = stale
 
     def _same_point(self) -> bool:
-        point = f"{self._latitude:.4f},{self._longitude:.4f}"
+        recorded = None
         try:
-            if self._point_path.read_text(encoding="utf-8").strip() == point:
-                return True
+            recorded = self._point_path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             pass
-        except OSError as e:
-            # Unreadable is not moved: keep the state rather than report every alert
-            # in force as started again.
+        except (OSError, ValueError) as e:
+            # Unreadable or undecodable is not a move: keep the state rather than
+            # report every alert in force as started again, or fail to start.
             log.warning(
                 "Could not read %s (%s); keeping the NWS alert state",
                 POINT_FILE,
                 type(e).__name__,
             )
             return True
+        if recorded == self._point:
+            return True
         # Another point, or none recorded: alerts tracked for it would otherwise end
         # as gone here. Empty the state first and record the point after, so a crash
-        # between the two only clears it again at the next start.
+        # between the two only clears it again at the next start. If either write
+        # fails, polls retry it: the point is recorded only after a state save.
+        self._point_recorded = False
         try:
             if self._state_path.exists():
                 log.warning(
-                    "%s was kept for another location; tracking NWS alerts from nothing",
+                    "%s %s; tracking NWS alerts from nothing",
                     STATE_FILE,
+                    "has no recorded location"
+                    if recorded is None
+                    else "was kept for another location",
                 )
-                self.items, self.ended = {}, {}
                 self._write(self._state_text())
-            write_atomic(self._point_path, point + "\n", private=True)
+            self._record_point()
         except OSError as e:
-            log.warning("Could not record the location for %s (%s)", STATE_FILE, type(e).__name__)
+            self._unsaved = self._state_path.exists()
+            self._point_failed(e)
         return False
+
+    def _record_point(self) -> None:
+        write_atomic(self._point_path, self._point + "\n", private=True)
+        self._point_recorded = True
+        self._point_warned = False
+
+    def _point_failed(self, error: OSError) -> None:
+        if not self._point_warned:
+            log.warning(
+                "Could not record the location for %s (%s)", STATE_FILE, type(error).__name__
+            )
+        self._point_warned = True
 
     def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended]]:
         if not self._same_point():

@@ -11,14 +11,14 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`; if alert polling ever
-stops, that answers 503 and the process exits with an error. At start it loads
-`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to
-run if either is invalid, and logs what is missing. Once a location and a contact
-address are set it polls NWS alerts for the point, waiting 30 seconds after each
-request (`stormhook/poller.py`), tracks each alert across its updates, and logs the
-transitions each `nws.alerts` trigger would report. No target is called yet, and no
-other source is read.
+**Status: early.** The service runs and answers `GET /health`, with a 503 while the
+alerts are stale; if alert polling ever stops, that answers 503 and the process exits
+with an error. At start it loads `config.toml` and `secrets.toml` from `--data-dir`
+(`stormhook/config.py`), refuses to run if either is invalid, and logs what is
+missing. Once a location and a contact address are set it polls NWS alerts for the
+point, waiting 30 seconds after each request (`stormhook/poller.py`), tracks each
+alert across its updates, and logs the transitions each `nws.alerts` trigger would
+report. No target is called yet, and no other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what
 is to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -297,7 +297,7 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 136 passed on Linux; 130 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 146 passed on Linux; 140 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

@@ -33,7 +33,9 @@ credentials. Neither has to exist for a first run. The same directory holds
 them again, and `nws-alerts.point`, the location it was kept for. Changing the
 location empties the alert state, and stormhook starts tracking afresh.
 
-`GET /health` answers `{"status": "ok", "version": "..."}`. If NWS alert polling
+`GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
+alerts has succeeded for longer than `staleness.nws_alerts_minutes`, it answers 503
+with `"status": "stale"`, so Docker marks the container unhealthy. If alert polling
 ever stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with
 an error, which is what the restart policy above acts on; Docker does not restart a
 container for failing its health check alone.

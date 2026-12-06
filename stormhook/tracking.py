@@ -102,7 +102,8 @@ def diff(
 
     ``listed`` names tracked items the response still lists, but only inside
     another alert's message. They are in force, so they count as present: they do
-    not end as "gone", and their count of misses starts again.
+    not end, not even by the end time on the tracked copy, which that message may
+    have extended, and their count of misses starts again.
 
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with a newer one there has expired, and ends with it.
@@ -132,14 +133,16 @@ def diff(
         if key in current:
             continue
         latest = (over or {}).get(key)
-        if latest is not None and _newer(latest, item):
+        if key in listed:
+            # Another alert's message lists it as in force, which outranks the end
+            # time on the copy tracked here: that message may have extended it.
+            tracked[key] = item
+        elif latest is not None and _newer(latest, item):
             changes.append(Change("ended", latest, "expired"))
             recent[key] = _remember(latest, now)
         elif item.is_over(now):
             changes.append(Change("ended", item, "expired"))
             recent[key] = _remember(item, now)
-        elif key in listed:
-            tracked[key] = item
         else:
             count = misses.get(key, 0) + 1
             if count >= 2 and (complete or count >= GIVE_UP_MISSES):
