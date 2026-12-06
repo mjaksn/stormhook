@@ -91,14 +91,23 @@ def diff(
       come back and starts again. ``returning`` names the items held back on the
       previous response.
 
+    A message sent before the last version of its item does not outrank that
+    version's end time once it has passed, however long the feed lists it: it does
+    not start an ended item again, and a tracked one ends, as "expired", on the first
+    ``complete`` response that lists only such a message. "Sent before" is by sent
+    time alone; segments of one product share theirs, and one segment ending says
+    nothing about another.
+
     ``missing`` counts, for each item the previous response lacked, how many good
     responses in a row have lacked it. The item reported on ``ended`` is the last
     version seen.
 
     ``complete`` is false when the response held alerts that could not be read. One
-    of them may be the missing item's latest update, so nothing ends as "gone" on
-    such a response until :data:`GIVE_UP_MISSES` responses in a row have lacked it;
-    it stays tracked, and the miss is counted.
+    of them may be the missing item's latest update, which may have extended it, so
+    on such a response nothing ends as "gone", and no event ends as "expired" on the
+    end time of the copy tracked, until :data:`GIVE_UP_MISSES` responses in a row
+    have lacked it; it stays tracked, and the miss is counted. A product keyed by
+    its own message has no later message, and expires regardless.
 
     ``listed`` names tracked items the response still lists, but only inside
     another alert's message. They are in force, so they count as present: they do
@@ -119,15 +128,27 @@ def diff(
         before = previous.get(key)
         if before is None:
             gone = recent.get(key)
-            if gone is not None and not _newer(item, gone.item) and key not in returning:
-                held.add(key)
-                continue
+            if gone is not None:
+                last = gone.item
+                if last.issued_at > item.issued_at and last.is_over(now):
+                    # Its later message put the end in the past. Held back for as
+                    # long as it is remembered, not only for one response.
+                    held.add(key)
+                    continue
+                if not _newer(item, last) and key not in returning:
+                    held.add(key)
+                    continue
             recent.pop(key, None)
             changes.append(Change("started", item))
             tracked[key] = item
         elif _newer(item, before):
             changes.append(Change("updated", item))
             tracked[key] = item
+        elif complete and before.issued_at > item.issued_at and before.is_over(now):
+            # Only an older message is still listed, and the tracked one's end has
+            # passed. Not on a response with an unread alert, which may extend it.
+            changes.append(Change("ended", before, "expired"))
+            recent[key] = _remember(before, now)
         else:
             tracked[key] = before
     for key, item in previous.items():
@@ -143,12 +164,15 @@ def diff(
             # Another alert's message lists it as in force, which outranks the end
             # time on the copy tracked here: that message may have extended it.
             tracked[key] = item
-        elif item.is_over(now):
-            changes.append(Change("ended", item, "expired"))
-            recent[key] = _remember(item, now)
         else:
             count = misses.get(key, 0) + 1
-            if count >= 2 and (complete or count >= GIVE_UP_MISSES):
+            # An unread alert may be this event's latest message.
+            sure = complete or count >= GIVE_UP_MISSES
+            over_now = item.is_over(now)
+            if over_now and (sure or item.vtec_action is None):
+                changes.append(Change("ended", item, "expired"))
+                recent[key] = _remember(item, now)
+            elif not over_now and count >= 2 and sure:
                 changes.append(Change("ended", item, "gone"))
                 recent[key] = _remember(item, now)
             else:

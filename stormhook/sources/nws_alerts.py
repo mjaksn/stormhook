@@ -33,14 +33,15 @@ from stormhook import __version__
 URL = "https://api.weather.gov/alerts/active"
 
 _VTEC = re.compile(
-    r"^/O\.(?P<action>[A-Z]{3})\.(?P<office>[A-Z]{4})\.(?P<phenomena>[A-Z]{2})\."
+    r"^/[OEX]\.(?P<action>[A-Z]{3})\.(?P<office>[A-Z]{4})\.(?P<phenomena>[A-Z]{2})\."
     r"(?P<significance>[A-Z])\.(?P<number>\d{4})\."
     r"(?P<begins>\d{6}T\d{4}Z)-(?P<ends>\d{6}T\d{4}Z)/$"
 )
 # The product class is the first letter (NWS Instruction 10-1703, section 2.1.1). A
 # test product's content "does not reflect real-time environmental conditions or
-# events"; an experimental one (E, or X in an operational product) does, so only T
-# is left out.
+# events", so T is left out. An experimental one (E, or X in an operational product)
+# does, and one list of event numbers serves every class (section 2.1.6), so E and X
+# are read exactly as O is.
 _TEST_CLASS = "/T."
 _NO_TIME = "000000T0000Z"
 # Messages that end an event. The active feed drops most of them but was seen
@@ -254,8 +255,8 @@ def _item(
     if vtec and not live:
         return None
     if not vtec and any(str(v).startswith(_TEST_CLASS) for v in strings):
-        # A drill, even one sent with status Actual. Test strings are never mixed
-        # with operational ones; if they were, the operational event is kept.
+        # A drill, even one sent with status Actual. Test strings are not mixed
+        # with others; if one were, the event of the string that can be read is kept.
         return None
     if live:
         v = _choose(live, p["event"])
@@ -451,8 +452,8 @@ def _references(references: Any, expired: Any) -> dict[str, str | None]:
 
     ``references`` is a list of {"identifier": <message id>, "sent": ...}. Messages
     past their own expiry move out of it into the ``expiredReferences`` parameter,
-    strings of "sender,identifier,sent" triples with spaces between; on 2026-12-06
-    one continuation in seventeen named its earlier messages only there. Anything
+    strings of "sender,identifier,sent" triples with spaces between; on 2026-12-06,
+    13 of 223 CON and EXT messages named their earlier messages only there. Anything
     in another shape is passed over.
     """
     named: dict[str, str | None] = {}

@@ -189,7 +189,7 @@ def test_an_unknown_event_name_is_kept() -> None:
 
 
 def test_vtec_in_an_unexpected_form_is_kept_by_message_id() -> None:
-    odd = feature(["/X.NEW.KOUN.TO.W.0042.261205T2247Z-261205T2345Z/"])
+    odd = feature(["/O.NEW.KOUN.TO.W.42.261205T2247Z-261205T2345Z/"])
     items = parse(collection(odd), now=NOW, known={})
     assert list(items) == [odd["properties"]["id"]]
     assert items[odd["properties"]["id"]].vtec_action is None
@@ -1498,9 +1498,16 @@ def test_a_test_string_beside_an_operational_one_does_not_hide_it() -> None:
     assert list(parse(collection(mixed), now=NOW, known={})) == [KEY]
 
 
-def test_an_experimental_product_is_kept_by_message_id() -> None:
-    trial = feature([TOR.replace("/O.", "/E.")])
-    assert list(parse(collection(trial), now=NOW, known={})) == [trial["properties"]["id"]]
+@pytest.mark.parametrize("letter", ["E", "X"])
+def test_an_experimental_event_is_tracked_like_an_operational_one(letter: str) -> None:
+    # One list of event numbers serves every product class, so the identity is the
+    # same; an experimental product's content still reflects real conditions.
+    new = feature([TOR.replace("/O.", f"/{letter}.")])
+    update = feature([TOR.replace("/O.NEW", f"/{letter}.CON")], message="002", sent=LATER)
+    expiry = feature([TOR.replace("/O.NEW", f"/{letter}.EXP")], message="003", sent=LATER)
+    assert list(parse(collection(new), now=NOW, known={})) == [KEY]
+    assert parse(collection(update), now=NOW, known={})[KEY].vtec_action == "CON"
+    assert parse(collection(expiry), now=NOW, known={}) == {}
 
 
 @pytest.mark.anyio
@@ -1667,3 +1674,98 @@ async def test_a_move_behind_an_unreadable_point_file_ends_the_old_alerts_as_gon
     assert summary(await moved.poll_once()) == [("ended", KEY, "gone")]
     await moved.aclose()
     assert (data_dir / POINT_FILE).read_text(encoding="utf-8").startswith("36.1540,")
+
+
+# Fixes from the twelfth review
+
+HOUR_LATER = NOW + timedelta(hours=1)
+
+
+def test_an_event_past_its_end_does_not_expire_while_some_alert_cannot_be_read() -> None:
+    # The unread alert may be the message that extended it.
+    held = diff(items_from(feature([TOR])), {}, now=HOUR_LATER, complete=False)
+    assert held.changes == []
+    assert KEY in held.tracked
+    after = diff(held.tracked, {}, now=HOUR_LATER, missing=held.missing)
+    assert summary(after.changes) == [("ended", KEY, "expired")]
+
+
+def test_expiry_is_held_back_by_unreadable_alerts_only_for_so_long() -> None:
+    result = diff(items_from(feature([TOR])), {}, now=HOUR_LATER, complete=False)
+    for _ in range(GIVE_UP_MISSES - 2):
+        result = diff(result.tracked, {}, now=HOUR_LATER, missing=result.missing, complete=False)
+        assert result.changes == []
+    last = diff(result.tracked, {}, now=HOUR_LATER, missing=result.missing, complete=False)
+    assert summary(last.changes) == [("ended", KEY, "expired")]
+
+
+def test_a_product_without_vtec_expires_whatever_cannot_be_read() -> None:
+    # Keyed by its message, it has no later message that could have extended it.
+    sps = feature(event="Special Weather Statement", ends=None)
+    result = diff(items_from(sps), {}, now=HOUR_LATER, complete=False)
+    assert summary(result.changes) == [("ended", sps["properties"]["id"], "expired")]
+
+
+def _cut_short() -> dict[str, AlertItem]:
+    # Message 002 as tracked while it was still in force, two minutes before its end.
+    return parse(collection(_shortened()), now=datetime(2026, 12, 5, 22, 56, tzinfo=UTC), known={})
+
+
+def test_an_event_past_its_end_is_not_kept_by_an_older_message_still_listed() -> None:
+    older = items_from(feature([TOR]))
+    result = diff(_cut_short(), older, now=NOW)
+    assert summary(result.changes) == [("ended", KEY, "expired")]
+    assert result.changes[0].item.message_id.endswith("test002.001.1")
+    # Nor does the older message, listed for as long as it likes, start it again.
+    for _ in range(3):
+        result = diff(
+            result.tracked, older, now=NOW, ended=result.ended, returning=result.returning
+        )
+        assert result.changes == []
+        assert result.tracked == {}
+
+
+def test_an_older_message_does_not_end_an_event_while_some_alert_cannot_be_read() -> None:
+    result = diff(_cut_short(), items_from(feature([TOR])), now=NOW, complete=False)
+    assert result.changes == []
+    assert result.tracked[KEY].message_id.endswith("test002.001.1")
+
+
+def test_an_event_over_by_its_later_message_is_not_restarted_by_an_older_one() -> None:
+    older = items_from(feature([TOR]))
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
+    result = diff(older, {}, now=NOW, over=over)
+    assert summary(result.changes) == [("ended", KEY, "expired")]
+    # The feed drops the later message and goes on listing the older one.
+    for _ in range(3):
+        result = diff(
+            result.tracked, older, now=NOW, ended=result.ended, returning=result.returning
+        )
+        assert result.changes == []
+
+
+def test_an_alert_gone_within_its_end_time_restarts_from_an_older_message() -> None:
+    # Its last version is still within its own end time, so nothing says it is
+    # over: an older message listed twice in a row has really come back.
+    newer = items_from(feature([TOR.replace("NEW", "CON")], message="002", sent=LATER))
+    once = diff(newer, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(gone.changes) == [("ended", KEY, "gone")]
+    older = items_from(feature([TOR]))
+    held = diff({}, older, now=NOW, ended=gone.ended)
+    assert held.changes == []
+    back = diff({}, older, now=NOW, ended=held.ended, returning=held.returning)
+    assert summary(back.changes) == [("started", KEY, None)]
+
+
+def test_a_segment_past_its_end_does_not_end_one_sent_with_it_that_is_tracked() -> None:
+    # Two segments of one product, one sent time. The tracked one passes its end
+    # while its sibling is still in force: that is not a later message's word.
+    ended = feature([TOR], message="002", ends="2026-12-05T16:58:00-06:00")
+    tracked = parse(collection(ended), now=datetime(2026, 12, 5, 22, 56, tzinfo=UTC), known={})
+    over: dict[str, AlertItem] = {}
+    current = parse(collection(feature([TOR]), ended), now=NOW, known={}, over=over)
+    result = diff(tracked, current, now=NOW, over=over)
+    assert result.changes == []
+    assert KEY in result.tracked
