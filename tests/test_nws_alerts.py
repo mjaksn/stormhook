@@ -809,7 +809,7 @@ def test_of_two_live_events_in_one_alert_the_one_it_names_is_kept(order: list[st
     alert = feature(order, event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
     items = parse(collection(alert), now=NOW, known={}, extra=extra)
     assert list(items) == ["KOUN.WS.W.0008.2026"]
-    assert extra == ["KOUN.WW.Y.0012"]
+    assert extra == ["KOUN.WW.Y.0012.2026"]
 
 
 @pytest.mark.anyio
@@ -828,7 +828,9 @@ async def test_events_left_out_of_an_alert_are_logged_once(
     await poller.poll_once()
     await poller.aclose()
     lines = [r.getMessage() for r in caplog.records if "further VTEC" in r.getMessage()]
-    assert lines == ["Left out 1 further VTEC event(s) listed inside other alerts (KOUN.WW.Y.0012)"]
+    assert lines == [
+        "Left out 1 further VTEC event(s) listed inside other alerts (KOUN.WW.Y.0012.2026)"
+    ]
 
 
 @pytest.mark.anyio
@@ -920,7 +922,7 @@ def test_events_listed_inside_an_alert_that_is_over_still_count() -> None:
         [WS, WW], event="Winter Storm Warning", ends="2026-12-05T12:00:00-06:00", message="002"
     )
     parse(collection(over), now=NOW, known={}, extra=extra)
-    assert extra == ["KOUN.WW.Y.0012"]
+    assert extra == ["KOUN.WW.Y.0012.2026"]
 
 
 def test_an_event_that_has_an_alert_of_its_own_is_not_left_out() -> None:
@@ -1373,3 +1375,78 @@ def test_a_parameter_as_a_bare_value_is_read_whole(
     item = parse(collection(alert), now=NOW, known={})["KOUN.TO.W.0042.2026"]
     assert item.tags.max_hail_size_in == hail
     assert item.tags.max_wind_gust_mph == gust
+
+
+# Fixes from the tenth review
+
+WC = "/O.NEW.KOUN.WC.W.0001.261205T2200Z-261206T1800Z/"
+EC = "/O.NEW.KOUN.EC.W.0002.261205T2200Z-261206T1800Z/"
+
+
+@pytest.mark.parametrize(
+    ("event", "vtec", "key"),
+    [
+        ("Winter Storm Warning", [WC, WS], "KOUN.WS.W.0008.2026"),
+        ("Wind Chill Warning", [WS, WC], "KOUN.WC.W.0001.2026"),
+        ("Extreme Cold Warning", [WS, EC], "KOUN.EC.W.0002.2026"),
+    ],
+)
+def test_the_event_name_picks_the_phenomena_too(event: str, vtec: list[str], key: str) -> None:
+    alert = feature(vtec, event=event, ends="2026-12-06T12:00:00-06:00")
+    assert list(parse(collection(alert), now=NOW, known={})) == [key]
+
+
+def test_an_events_own_newer_message_outranks_another_alert_listing_it() -> None:
+    tracked = items_from(feature([TOR]))
+    newer = feature([TOR.replace("NEW", "CON")], message="002", sent=LATER)
+    over = {"KOUN.TO.W.0042.2026": items_from(newer)["KOUN.TO.W.0042.2026"]}
+    result = diff(tracked, {}, now=NOW, over=over, listed={"KOUN.TO.W.0042.2026"})
+    assert summary(result.changes) == [("ended", "KOUN.TO.W.0042.2026", "expired")]
+
+
+def test_an_event_listed_inside_another_alert_carries_its_year() -> None:
+    extra: list[str] = []
+    host = feature(
+        [WS, "/O.CON.KOUN.FL.W.0001.270102T0000Z-000000T0000Z/"],
+        event="Winter Storm Warning",
+        sent="2027-01-02T01:00:00+00:00",
+        expires="2027-01-02T12:00:00+00:00",
+        ends="2027-01-02T18:00:00+00:00",
+    )
+    parse(collection(host), now=datetime(2027, 1, 2, 2, tzinfo=UTC), known={}, extra=extra)
+    assert extra == ["KOUN.FL.W.0001.2027"]
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_point_file_is_rewritten(data_dir: Path, feed: Feed) -> None:
+    (data_dir / POINT_FILE).write_bytes(b"\xff\xfe")
+    feed.queue(collection())
+    poller = poller_for(data_dir, feed)
+    await poller.poll_once()
+    await poller.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() == "35.2226,-97.4395"
+
+
+def test_staleness_is_worked_out_when_asked(data_dir: Path, feed: Feed) -> None:
+    clock = [NOW]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    assert not poller.stale
+    # No poll has finished, as when one hangs; the clock alone makes it stale.
+    clock[0] = NOW + timedelta(hours=1)
+    assert poller.stale
+
+
+def test_a_vtec_value_sent_as_a_string_is_one_vtec_string() -> None:
+    alert = feature(None, VTEC=TOR)  # type: ignore[arg-type]
+    assert list(parse(collection(alert), now=NOW, known={})) == ["KOUN.TO.W.0042.2026"]
+
+
+def test_a_product_without_vtec_ends_at_its_expiry_whatever_its_ends() -> None:
+    sps = feature(
+        None,
+        event="Special Weather Statement",
+        expires="2026-12-05T16:50:00-06:00",
+        ends="2026-12-05T18:00:00-06:00",
+    )
+    assert parse(collection(sps), now=NOW, known={}) == {}

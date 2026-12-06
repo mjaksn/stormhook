@@ -141,7 +141,7 @@ class AlertsPoller:
         self._skipped, self._extra = skipped, extra
         # A tracked event now listed only inside another alert is still in force, so
         # it cannot end as gone; the others still can.
-        listed = {key for key in self.items if key.rsplit(".", 1)[0] in set(extra)}
+        listed = set(self.items).intersection(extra)
         result = diff(
             self.items,
             current,
@@ -191,8 +191,13 @@ class AlertsPoller:
 
     @property
     def stale(self) -> bool:
-        """Whether no fetch has succeeded for longer than the configured limit."""
-        return self._stale
+        """Whether no fetch has succeeded for longer than the configured limit.
+
+        Worked out when asked, not when a poll ends, so a poll that never returns
+        (a fetch or a write that hangs) still turns stale.
+        """
+        limit = timedelta(minutes=self._settings.config.staleness.nws_alerts_minutes)
+        return self._clock() - (self.last_success or self._started_at) > limit
 
     async def run(self) -> None:
         """Poll until cancelled. No single failure stops the loop."""
@@ -252,8 +257,7 @@ class AlertsPoller:
         self._last_reason = None
 
     def _check_staleness(self) -> None:
-        limit = timedelta(minutes=self._settings.config.staleness.nws_alerts_minutes)
-        stale = self._clock() - (self.last_success or self._started_at) > limit
+        stale = self.stale
         if stale and not self._stale:
             log.warning(
                 "NWS alerts are stale: no successful fetch for over %d minutes",
@@ -277,6 +281,9 @@ class AlertsPoller:
                 POINT_FILE,
                 type(e).__name__,
             )
+            # Rewritten from the configured point after the next save, so a later
+            # change of location is noticed.
+            self._point_recorded = False
             return True
         if recorded == self._point:
             return True

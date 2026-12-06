@@ -152,9 +152,10 @@ also carries a `local_date` in the location's time zone.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
 - A message naming more than one live VTEC event (none had in a national snapshot on
-  2026-12-05) is the item for the event its name describes, chosen the same way
-  whatever order the events are listed in. The others are left out and logged, since
-  the message's event name, headline and text describe only that one.
+  2026-12-05) is the item for the event its name describes, by significance and then
+  phenomena ("Winter Storm Warning" is WS.W), chosen the same way whatever order the
+  events are listed in. The others are left out and logged by full identity, year
+  included, since the message's event name, headline and text describe only that one.
 
 ### `item` for `spc.outlook`
 

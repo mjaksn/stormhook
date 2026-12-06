@@ -96,13 +96,14 @@ class AlertItem(BaseModel):
     def is_over(self, now: datetime) -> bool:
         """Whether the alert's own end time has passed.
 
-        That is the event's end, or for a product without VTEC its message's expiry.
-        An event with no end ("until further notice") is reissued before its message
-        expires, so the clock never ends it; it lasts while the feed lists it.
+        That is the event's end, or for a product without VTEC its message's expiry,
+        whatever ``ends`` it gives. An event with no end ("until further notice") is
+        reissued before its message expires, so the clock never ends it; it lasts
+        while the feed lists it.
         """
-        if self.ends_at is not None:
-            return self.ends_at <= now
-        return self.vtec_action is None and self.expires_at <= now
+        if self.vtec_action is None:
+            return self.expires_at <= now
+        return self.ends_at is not None and self.ends_at <= now
 
 
 async def fetch(
@@ -205,8 +206,7 @@ def parse(
         skipped.extend(unread)
     if extra is not None:
         # An event that also came as an alert of its own was not left out.
-        kept = {key.rsplit(".", 1)[0] for key in found}
-        extra.extend(dict.fromkeys(e for e in others if e not in kept))
+        extra.extend(dict.fromkeys(e for e in others if e not in found))
     return found
 
 
@@ -225,16 +225,24 @@ def _item(
     expires_at = _time(p["expires"])
     ends_at = _time(p["ends"]) if p.get("ends") else None
 
-    vtec = [m for v in parameters.get("VTEC") or [] if (m := _VTEC.match(str(v)))]
+    raw = parameters.get("VTEC") or []
+    # A list, as the API sends it; a bare string is one VTEC string, not characters.
+    strings = [raw] if isinstance(raw, str) else raw
+    vtec = [m for v in strings if (m := _VTEC.match(str(v)))]
     live = [m for m in vtec if m["action"] not in _ENDING]
     if vtec and not live:
         return None
     if live:
         v = _choose(live, p["event"])
-        extra.extend(_base(m) for m in live if m is not v)
-        base = _base(v)
-        year = _year(v["begins"], base, issued_at, known, p.get("references") or [])
-        id_ = f"{base}.{year}"
+        references = p.get("references") or []
+
+        def key(m: re.Match[str]) -> str:
+            base = _base(m)
+            return f"{base}.{_year(m['begins'], base, issued_at, known, references)}"
+
+        # Full identities, year included: event numbers restart every January.
+        extra.extend(key(m) for m in live if m is not v)
+        id_ = key(v)
         office: str | None = v["office"]
         significance: Significance | None = _SIGNIFICANCE.get(v["significance"])
         action: str | None = v["action"]
@@ -289,23 +297,83 @@ def _base(m: re.Match[str]) -> str:
 def _choose(live: list[re.Match[str]], event: str) -> re.Match[str]:
     """Pick the one VTEC event a feature stands for, the same one every time.
 
-    The feature's event name says which: its last word names the significance
-    ("Winter Storm Warning" is a W). Ties, and names that say nothing, fall back to
-    the VTEC string's own order-free key, so a reordered list cannot flip identity.
+    The feature's event name says which. Its last word names the significance
+    ("Winter Storm Warning" is a W) and the rest the phenomena (:data:`_PHENOMENA`,
+    "Winter Storm" is WS). Ties, and names that say nothing, fall back to the VTEC
+    string's own order-free key, so a reordered list cannot flip identity.
     """
-    letter = {"warning": "W", "watch": "A", "advisory": "Y", "statement": "S"}.get(
-        event.rsplit(" ", 1)[-1].lower()
-    )
+    stem, _, last = event.casefold().rpartition(" ")
+    letter = {"warning": "W", "watch": "A", "advisory": "Y", "statement": "S"}.get(last)
+    codes = _PHENOMENA.get(event.casefold(), _PHENOMENA.get(stem, ()))
     return min(
         live,
         key=lambda m: (
             m["significance"] != letter,
+            m["phenomena"] not in codes,
             m["phenomena"],
             m["significance"],
             m["number"],
             m["office"],
         ),
     )
+
+
+# VTEC phenomena codes by event name, or by the name less its last word. Only for
+# choosing among several events in one message; a name missing here falls back to
+# the significance and a fixed order. Old and renamed products are both listed.
+_PHENOMENA: dict[str, tuple[str, ...]] = {
+    "tornado": ("TO",),
+    "severe thunderstorm": ("SV",),
+    "flash flood": ("FF",),
+    "flood": ("FA", "FL"),
+    "areal flood": ("FA",),
+    "hydrologic": ("HY",),
+    "winter storm": ("WS",),
+    "winter weather": ("WW",),
+    "blizzard": ("BZ",),
+    "ice storm": ("IS",),
+    "lake effect snow": ("LE",),
+    "wind chill": ("WC",),
+    "extreme cold": ("EC",),
+    "cold weather": ("CW",),
+    "freeze": ("FZ",),
+    "hard freeze": ("HZ",),
+    "frost": ("FR",),
+    "freezing fog": ("ZF",),
+    "freezing rain": ("ZR",),
+    "high wind": ("HW",),
+    "wind": ("WI",),
+    "extreme wind": ("EW",),
+    "lake wind": ("LW",),
+    "excessive heat": ("EH",),
+    "extreme heat": ("XH",),
+    "heat": ("HT",),
+    "dense fog": ("FG",),
+    "dense smoke": ("SM",),
+    "blowing dust": ("DU",),
+    "dust storm": ("DS",),
+    "air stagnation": ("AS",),
+    "ashfall": ("AF",),
+    "red flag warning": ("FW",),
+    "fire weather": ("FW",),
+    "hurricane": ("HU",),
+    "tropical storm": ("TR",),
+    "typhoon": ("TY",),
+    "storm surge": ("SS",),
+    "coastal flood": ("CF",),
+    "lakeshore flood": ("LS",),
+    "high surf": ("SU",),
+    "rip current": ("RP",),
+    "special marine warning": ("MA",),
+    "small craft": ("SC",),
+    "gale": ("GL",),
+    "storm": ("SR",),
+    "hurricane force wind": ("HF",),
+    "hazardous seas": ("SE",),
+    "heavy freezing spray": ("UP",),
+    "low water": ("LO",),
+    "tsunami": ("TS",),
+}
 
 
 def _year(
