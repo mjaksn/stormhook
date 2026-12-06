@@ -5,7 +5,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 
 from stormhook import __version__
 from stormhook.poller import AlertsPoller
@@ -36,23 +36,34 @@ def create_app(poller: AlertsPoller | None = None) -> FastAPI:
             return
         task = asyncio.create_task(poller.run(), name="nws-alerts")
         task.add_done_callback(_report_end)
+        app.state.polling = task
         try:
             yield
         finally:
             task.cancel()
             try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                # Cancelled at shutdown, or already logged by _report_end.
-                pass
+                # Waits for the task without raising what it ended with, which is
+                # its cancellation or was logged by _report_end. A cancellation
+                # aimed at this shutdown itself still propagates.
+                await asyncio.gather(task, return_exceptions=True)
             finally:
                 await poller.aclose()
 
     app = FastAPI(title="stormhook", version=__version__, lifespan=lifespan)
+    app.state.polling = None
 
     @app.get("/health", summary="Is the service up")
-    async def health() -> dict[str, str]:
-        """Say the process is up and answering, and which version it is."""
+    async def health(response: Response) -> dict[str, str]:
+        """Say whether the service is up and polling, and which version it is.
+
+        It answers 503 once polling has stopped, so the image's health check fails
+        and Docker can restart the container. Without a poller there is nothing to
+        stop, and it answers 200.
+        """
+        task = app.state.polling
+        if task is not None and task.done():
+            response.status_code = 503
+            return {"status": "polling stopped", "version": __version__}
         return {"status": "ok", "version": __version__}
 
     return app

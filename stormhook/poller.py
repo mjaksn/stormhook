@@ -27,6 +27,9 @@ STATE_VERSION = 1
 # The API's own advice: alerts no more often than every 30 seconds.
 POLL_SECONDS = 30.0
 TIMEOUT_SECONDS = 20.0
+# The whole request, beyond any one read; longer than a read's own timeout so a
+# plain stall is reported as that, and shorter than the interval.
+DEADLINE_SECONDS = 25.0
 
 log = logging.getLogger("stormhook.nws_alerts")
 
@@ -68,9 +71,11 @@ class AlertsPoller:
         self._stale = False
         self._unsaved = False
         self._skipped: list[str] = []
+        self._extra: list[str] = []
         self.missing: set[str] = set()
+        self.returning: set[str] = set()
         self.last_success: datetime | None = None
-        self.items = self._load()
+        self.items, self.ended = self._load()
 
     async def poll_once(self) -> list[Change]:
         """Fetch once, record what changed and log what would fire.
@@ -84,26 +89,48 @@ class AlertsPoller:
             latitude=self._latitude,
             longitude=self._longitude,
             contact=self._contact,
+            deadline=DEADLINE_SECONDS,
         )
         now = self._clock()
         skipped: list[str] = []
-        current = nws_alerts.parse(body, now=now, known=self.items, skipped=skipped)
+        extra: list[str] = []
+        current = nws_alerts.parse(body, now=now, known=self.items, skipped=skipped, extra=extra)
+        # Each once per new pattern, not every 30 seconds while it lasts, and not
+        # again because the feed listed the same things in another order.
+        skipped.sort()
+        extra.sort()
         if skipped and skipped != self._skipped:
-            # Once per new pattern, not every 30 seconds while it lasts.
             log.warning(
                 "Left out %d alert(s) that could not be read (%s)",
                 len(skipped),
                 ", ".join(sorted(set(skipped))),
             )
-        self._skipped = skipped
-        result = diff(self.items, current, now=now, missing=self.missing, complete=not skipped)
-        self.items, self.missing = result.tracked, result.missing
+        if extra and extra != self._extra:
+            log.warning(
+                "Left out %d further VTEC event(s) listed inside other alerts (%s)",
+                len(extra),
+                ", ".join(extra),
+            )
+        self._skipped, self._extra = skipped, extra
+        result = diff(
+            self.items,
+            current,
+            now=now,
+            missing=self.missing,
+            complete=not skipped,
+            ended=self.ended,
+            returning=self.returning,
+        )
+        for key in sorted(result.returning - self.returning):
+            log.info("Holding back %s: it ended, and is listed again unchanged", key)
+        self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
+        self.returning = result.returning
         self.last_success = now
         for change in result.changes:
             self._report(change)
         if result.changes or self._unsaved:
             try:
-                self._save(self.items)
+                self._save()
                 self._unsaved = False
             except OSError as e:
                 # Reporting goes on, and the save is retried on every poll until it
@@ -162,7 +189,11 @@ class AlertsPoller:
 
     def _succeeded(self) -> None:
         if self._failures:
-            log.info("Fetched NWS alerts again after %d failed attempts", self._failures)
+            log.info(
+                "Fetched NWS alerts again after %d failed attempt%s",
+                self._failures,
+                "" if self._failures == 1 else "s",
+            )
         self._failures = 0
         self._last_reason = None
 
@@ -178,14 +209,17 @@ class AlertsPoller:
             log.info("NWS alerts are current again")
         self._stale = stale
 
-    def _load(self) -> dict[str, AlertItem]:
+    def _load(self) -> tuple[dict[str, AlertItem], dict[str, AlertItem]]:
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
-            return {k: AlertItem.model_validate(v) for k, v in data["items"].items()}
+            return (
+                {k: AlertItem.model_validate(v) for k, v in data["items"].items()},
+                {k: AlertItem.model_validate(v) for k, v in data.get("ended", {}).items()},
+            )
         except FileNotFoundError:
-            return {}
+            return {}, {}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ValidationError) as e:
             # Starting empty means alerts in force now will be reported as started
             # again, which is better than not reporting them at all.
@@ -194,12 +228,13 @@ class AlertsPoller:
                 STATE_FILE,
                 type(e).__name__,
             )
-            return {}
+            return {}, {}
 
-    def _save(self, items: dict[str, AlertItem]) -> None:
+    def _save(self) -> None:
         # Private: the items name the counties around the location.
         state = {
             "version": STATE_VERSION,
-            "items": {k: v.model_dump(mode="json") for k, v in items.items()},
+            "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
+            "ended": {k: v.model_dump(mode="json") for k, v in self.ended.items()},
         }
         write_atomic(self._state_path, json.dumps(state, indent=2) + "\n", private=True)

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from stormhook import config, storage
 from stormhook.app import create_app
 from stormhook.poller import STATE_FILE, AlertsPoller
+from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
 from stormhook.tracking import Change, diff
 
@@ -702,6 +704,180 @@ def test_polling_that_dies_is_logged_and_the_client_closed(
 
     monkeypatch.setattr(poller, "_check_staleness", broken)
     with TestClient(create_app(poller)) as http:
-        assert http.get("/health").status_code == 200
+        health = http.get("/health")
+    assert health.status_code == 503
+    assert health.json()["status"] == "polling stopped"
     assert "NWS alerts polling stopped (RuntimeError)" in caplog.text
     assert client.is_closed
+
+
+# Fixes from the third review
+
+LATER = "2026-12-05T16:55:00-06:00"
+
+
+def test_an_older_message_does_not_roll_an_alert_back() -> None:
+    newer = items_from(feature([TOR], message="002", sent=LATER))
+    older = items_from(feature([TOR], message="001"))
+    result = diff(newer, older, now=NOW)
+    assert result.changes == []
+    assert result.tracked["KOUN.TO.W.0042.2026"].message_id.endswith("test002.001.1")
+
+
+def test_an_ended_alert_listed_again_once_is_held_back() -> None:
+    tracked = items_from(feature([TOR]))
+    once = diff(tracked, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(gone.changes) == [("ended", "KOUN.TO.W.0042.2026", "gone")]
+    back = diff(gone.tracked, tracked, now=NOW, ended=gone.ended)
+    assert back.changes == []
+    assert back.returning == {"KOUN.TO.W.0042.2026"}
+    # Gone again on the next response: it was a stale copy, and nothing is reported.
+    after = diff(back.tracked, {}, now=NOW, ended=back.ended, returning=back.returning)
+    assert after.changes == []
+    assert after.returning == set()
+
+
+def test_an_ended_alert_listed_in_two_responses_in_a_row_starts_again() -> None:
+    tracked = items_from(feature([TOR]))
+    once = diff(tracked, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    back = diff(gone.tracked, tracked, now=NOW, ended=gone.ended)
+    again = diff(back.tracked, tracked, now=NOW, ended=back.ended, returning=back.returning)
+    assert summary(again.changes) == [("started", "KOUN.TO.W.0042.2026", None)]
+    assert again.ended == {}
+
+
+def test_an_ended_alert_with_a_newer_message_starts_at_once() -> None:
+    tracked = items_from(feature([TOR]))
+    once = diff(tracked, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    newer = items_from(feature([TOR], message="002", sent=LATER))
+    back = diff(gone.tracked, newer, now=NOW, ended=gone.ended)
+    assert summary(back.changes) == [("started", "KOUN.TO.W.0042.2026", None)]
+
+
+def test_the_memory_of_an_ended_alert_lapses_when_its_message_expires() -> None:
+    tracked = items_from(feature([TOR]))
+    once = diff(tracked, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    later = datetime(2026, 12, 6, tzinfo=UTC)
+    assert diff(gone.tracked, {}, now=later, ended=gone.ended).ended == {}
+
+
+@pytest.mark.anyio
+async def test_what_has_ended_survives_a_restart(data_dir: Path, feed: Feed) -> None:
+    for body in (collection(feature([TOR])), collection(), collection()):
+        feed.queue(body)
+    poller = poller_for(data_dir, feed)
+    for _ in range(3):
+        await poller.poll_once()
+    await poller.aclose()
+    assert list(poller.ended) == ["KOUN.TO.W.0042.2026"]
+    feed.queue(collection(feature([TOR])))
+    restarted = poller_for(data_dir, feed)
+    assert await restarted.poll_once() == []
+    await restarted.aclose()
+
+
+WS = "/O.EXB.KOUN.WS.W.0008.261205T2200Z-261206T1800Z/"
+WW = "/O.CON.KOUN.WW.Y.0012.000000T0000Z-261206T1800Z/"
+
+
+@pytest.mark.parametrize("order", [[WS, WW], [WW, WS]])
+def test_of_two_live_events_in_one_alert_the_one_it_names_is_kept(order: list[str]) -> None:
+    extra: list[str] = []
+    alert = feature(order, event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
+    items = parse(collection(alert), now=NOW, known={}, extra=extra)
+    assert list(items) == ["KOUN.WS.W.0008.2026"]
+    assert extra == ["KOUN.WW.Y.0012"]
+
+
+@pytest.mark.anyio
+async def test_events_left_out_of_an_alert_are_logged_once(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    for _ in range(2):
+        feed.queue(
+            collection(
+                feature([WS, WW], event="Winter Storm Warning", ends="2026-12-06T12:00:00-06:00")
+            )
+        )
+    poller = poller_for(data_dir, feed)
+    await poller.poll_once()
+    await poller.poll_once()
+    await poller.aclose()
+    lines = [r.getMessage() for r in caplog.records if "further VTEC" in r.getMessage()]
+    assert lines == ["Left out 1 further VTEC event(s) listed inside other alerts (KOUN.WW.Y.0012)"]
+
+
+@pytest.mark.anyio
+async def test_the_same_unreadable_alerts_in_another_order_are_not_logged_again(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    keyless = {"type": "Feature", "id": "x"}
+    nulled = {
+        **feature([TOR], message="nullexp"),
+        "properties": {**feature([TOR])["properties"], "expires": None},
+    }
+    feed.queue(collection(keyless, nulled))
+    feed.queue(collection(nulled, keyless))
+    poller = poller_for(data_dir, feed)
+    await poller.poll_once()
+    await poller.poll_once()
+    await poller.aclose()
+    assert sum("could not be read" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.anyio
+async def test_a_trickling_response_is_cut_off_by_the_deadline() -> None:
+    async def slow(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(5)
+        return httpx2.Response(200, json=collection())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(slow)) as client:
+        with pytest.raises(FetchError) as caught:
+            await nws_alerts.fetch(
+                client, latitude=35.2226, longitude=-97.4395, contact=CONTACT, deadline=0.05
+            )
+    assert str(caught.value) == "no complete response within 0.05 seconds"
+
+
+@pytest.mark.anyio
+async def test_one_failed_attempt_is_singular(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+
+    def stop(request: httpx2.Request) -> httpx2.Response:
+        raise asyncio.CancelledError
+
+    feed.fail()
+    feed.queue(collection())
+    feed.responses.append(stop)
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    assert "Fetched NWS alerts again after 1 failed attempt" in [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directories are synced on POSIX only")
+def test_the_directory_is_synced_after_the_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced: list[int] = []
+    real = os.fsync
+
+    def record(fd: int) -> None:
+        synced.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", record)
+    storage.write_atomic(tmp_path / "state.json", "{}\n", private=True)
+    assert len(synced) == 2

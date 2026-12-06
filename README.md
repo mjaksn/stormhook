@@ -32,4 +32,6 @@ credentials. Neither has to exist for a first run. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
 them again.
 
-`GET /health` answers `{"status": "ok", "version": "..."}`.
+`GET /health` answers `{"status": "ok", "version": "..."}`, or 503 with
+`"status": "polling stopped"` if NWS alert polling has stopped, so the image's health
+check fails and Docker can restart it.

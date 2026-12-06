@@ -11,13 +11,13 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`. At start it loads
-`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses
-to run if either is invalid, and logs what is missing. Once a location and a contact
-address are set it polls NWS alerts for the point every 30 seconds
-(`stormhook/poller.py`), tracks each alert across its updates, and logs the
-transitions each `nws.alerts` trigger would report. No target is called yet, and no
-other source is read.
+**Status: early.** The service runs and answers `GET /health`, with a 503 once alert
+polling has stopped. At start it loads `config.toml` and `secrets.toml` from
+`--data-dir` (`stormhook/config.py`), refuses to run if either is invalid, and logs
+what is missing. Once a location and a contact address are set it polls NWS alerts
+for the point every 30 seconds (`stormhook/poller.py`), tracks each alert across its
+updates, and logs the transitions each `nws.alerts` trigger would report. No target is
+called yet, and no other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what
 is to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -292,7 +292,7 @@ Linux in the 3.15.1 image.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 97 passed on Linux; 95 passed and 2 skipped on Windows (two POSIX file mode checks) |
+| Test | `pytest` | 110 passed on Linux; 107 passed and 3 skipped on Windows (two POSIX file mode checks and the directory sync) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

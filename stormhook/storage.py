@@ -25,3 +25,17 @@ def write_atomic(path: Path, text: str, *, private: bool) -> None:
         with contextlib.suppress(FileNotFoundError):
             temp.unlink()
         raise
+    _sync_directory(path.parent)
+
+
+def _sync_directory(directory: Path) -> None:
+    # The rename lives in the directory, so until the directory itself is synced a
+    # power cut can bring the old file back. Windows cannot open a directory this
+    # way, and its rename is journalled by NTFS.
+    if os.name != "posix":
+        return
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)

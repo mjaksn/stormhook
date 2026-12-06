@@ -24,11 +24,17 @@ class Change:
 
 @dataclass(frozen=True)
 class Diff:
-    """What changed, and what to track until the next good response."""
+    """What changed, and what to remember until the next good response."""
 
     changes: list[Change]
     tracked: dict[str, AlertItem]
     missing: set[str] = field(default_factory=set)
+    ended: dict[str, AlertItem] = field(default_factory=dict)
+    returning: set[str] = field(default_factory=set)
+
+
+def _newer(a: AlertItem, b: AlertItem) -> bool:
+    return (a.issued_at, a.message_id) > (b.issued_at, b.message_id)
 
 
 def diff(
@@ -38,38 +44,64 @@ def diff(
     now: datetime,
     missing: Set[str] = frozenset(),
     complete: bool = True,
+    ended: Mapping[str, AlertItem] | None = None,
+    returning: Set[str] = frozenset(),
 ) -> Diff:
     """Compare two snapshots taken from good responses, never from a failed fetch.
 
-    An item present only now has started; one present in both under a new message
+    An item present only now has started; one present in both under a newer message
     has been updated. One that has dropped out has ended once its own end time has
     passed ("expired"), or once it has been missing from two good responses in a
-    row ("gone"). The second response guards against one that is briefly behind,
-    such as an older cached copy, which would otherwise end a live warning and
-    start it again a poll later. ``missing`` names the items the previous response
-    lacked; the item reported on ``ended`` is the last version seen.
+    row ("gone").
+
+    Several rules guard against a response that is briefly behind, such as an older
+    cached copy:
+
+    - the second missing response, before "gone", so a live warning is not ended and
+      started again a poll later;
+    - an older message than the one tracked is ignored, not reported as an update
+      that rolls the alert back;
+    - ``ended`` remembers what has ended until its message expires. The same or an
+      older message listed again once is held back; listed in two good responses in
+      a row, it has really come back and starts again. ``returning`` names the items
+      held back on the previous response.
 
     ``complete`` is false when the response held alerts that could not be read. One
     of them may be the missing item's latest update, so nothing ends as "gone" on
-    such a response; it stays tracked, and still counts as missed once.
+    such a response; it stays tracked, and still counts as missed once. ``missing``
+    names the items the previous response lacked; the item reported on ``ended`` is
+    the last version seen.
     """
     changes = []
-    tracked = dict(current)
+    tracked: dict[str, AlertItem] = {}
     still_missing = set()
+    held = set()
+    recent = {k: v for k, v in (ended or {}).items() if v.expires_at > now}
     for key, item in current.items():
         before = previous.get(key)
         if before is None:
+            gone = recent.get(key)
+            if gone is not None and not _newer(item, gone) and key not in returning:
+                held.add(key)
+                continue
+            recent.pop(key, None)
             changes.append(Change("started", item))
-        elif before.message_id != item.message_id:
+            tracked[key] = item
+        elif _newer(item, before):
             changes.append(Change("updated", item))
+            tracked[key] = item
+        else:
+            tracked[key] = before
     for key, item in previous.items():
         if key in current:
             continue
         if item.is_over(now):
             changes.append(Change("ended", item, "expired"))
+            recent[key] = item
         elif key in missing and complete:
             changes.append(Change("ended", item, "gone"))
+            recent[key] = item
         else:
             tracked[key] = item
             still_missing.add(key)
-    return Diff(changes, tracked, still_missing)
+    return Diff(changes, tracked, still_missing, recent, held)

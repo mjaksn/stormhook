@@ -133,8 +133,17 @@ also carries a `local_date` in the location's time zone.
   end a live warning and start it again 30 seconds later. A response holding an
   alert stormhook cannot read ends nothing as `"gone"`, since the unreadable one may
   be the missing alert's latest update.
+- The same guard against a copy that is behind covers the other two transitions. An
+  `updated` needs a message newer than the one tracked; an older one is ignored
+  rather than rolling the alert back. An alert that has ended and is listed again
+  with the same or an older message starts again only once two good responses in a
+  row list it. stormhook remembers what has ended until its message expires.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
+- A message naming more than one live VTEC event (none had in a national snapshot on
+  2026-12-05) is the item for the event its name describes, chosen the same way
+  whatever order the events are listed in. The others are left out and logged, since
+  the message's event name, headline and text describe only that one.
 
 ### `item` for `spc.outlook`
 
@@ -298,7 +307,8 @@ delays or retries inside it.
 Three kinds of thing, all written by the UI to two local files a person can still
 read. Both live in the data directory, given by `--data-dir`: `/data` in the image,
 which is a volume, and the current directory otherwise. The directory also holds
-`nws-alerts.json`, the alerts stormhook has seen, which stormhook alone writes. A
+`nws-alerts.json`, the alerts stormhook is tracking and those that ended recently,
+which stormhook alone writes. A
 directory that does not exist stops stormhook at start; missing files are an empty
 first run.
 

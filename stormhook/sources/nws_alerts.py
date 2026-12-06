@@ -16,6 +16,7 @@ holds the evidence for each of these rules.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -104,22 +105,33 @@ class AlertItem(BaseModel):
 
 
 async def fetch(
-    client: httpx2.AsyncClient, *, latitude: float, longitude: float, contact: str
+    client: httpx2.AsyncClient,
+    *,
+    latitude: float,
+    longitude: float,
+    contact: str,
+    deadline: float = 25.0,
 ) -> Any:
     """Fetch the active alerts for a point and return the decoded GeoJSON.
 
-    Raises :class:`FetchError` for anything but a FeatureCollection in a 200.
+    Raises :class:`FetchError` for anything but a FeatureCollection in a 200, and
+    for a request that takes longer than ``deadline`` seconds in all. The client's
+    own timeouts apply to each read, so a server sending a byte at a time would
+    otherwise hold a poll, and the staleness check after it, for ever.
     """
     try:
-        response = await client.get(
-            URL,
-            # Four decimal places, about 11 metres; the API asks for no more.
-            params={"point": f"{latitude:.4f},{longitude:.4f}", "status": "actual"},
-            headers={
-                "User-Agent": f"stormhook/{__version__} ({contact})",
-                "Accept": "application/geo+json",
-            },
-        )
+        async with asyncio.timeout(deadline):
+            response = await client.get(
+                URL,
+                # Four decimal places, about 11 metres; the API asks for no more.
+                params={"point": f"{latitude:.4f},{longitude:.4f}", "status": "actual"},
+                headers={
+                    "User-Agent": f"stormhook/{__version__} ({contact})",
+                    "Accept": "application/geo+json",
+                },
+            )
+    except TimeoutError:
+        raise FetchError(f"no complete response within {deadline:g} seconds") from None
     except httpx2.HTTPError as e:
         # The exception's own text can quote the URL.
         raise FetchError(f"request failed: {type(e).__name__}") from None
@@ -147,6 +159,7 @@ def parse(
     now: datetime,
     known: Mapping[str, AlertItem],
     skipped: list[str] | None = None,
+    extra: list[str] | None = None,
 ) -> dict[str, AlertItem]:
     """Turn a FeatureCollection into the alerts in force at ``now``, keyed by identity.
 
@@ -154,16 +167,19 @@ def parse(
     year takes it from there, so an alert running across New Year keeps one identity.
 
     A feature that cannot be read is left out rather than failing the rest, so one
-    malformed alert cannot hide a tornado warning beside it. The type of each such
-    failure is appended to ``skipped``; its text could quote the feed.
+    malformed alert cannot hide a tornado warning beside it. ``skipped`` collects the
+    exception type for each (its text could quote the feed). A feature naming more
+    than one live VTEC event stands for one of them, chosen the same way every time;
+    ``extra`` collects the identities of the others, which are left out.
     """
+    unread: list[str] = []
+    others: list[str] = []
     found: dict[str, AlertItem] = {}
     for feature in body["features"]:
         try:
-            item = _item(feature, now=now, known=known)
+            item = _item(feature, now=now, known=known, extra=others)
         except Exception as e:
-            if skipped is not None:
-                skipped.append(type(e).__name__)
+            unread.append(type(e).__name__)
             continue
         if item is None:
             continue
@@ -175,11 +191,19 @@ def parse(
             current.message_id,
         ):
             found[item.id] = item
+    if skipped is not None:
+        skipped.extend(unread)
+    if extra is not None:
+        extra.extend(others)
     return found
 
 
 def _item(
-    feature: Mapping[str, Any], *, now: datetime, known: Mapping[str, AlertItem]
+    feature: Mapping[str, Any],
+    *,
+    now: datetime,
+    known: Mapping[str, AlertItem],
+    extra: list[str],
 ) -> AlertItem | None:
     p = feature["properties"]
     if p.get("status") != "Actual":
@@ -194,8 +218,9 @@ def _item(
     if vtec and not live:
         return None
     if live:
-        v = live[0]
-        base = f"{v['office']}.{v['phenomena']}.{v['significance']}.{v['number']}"
+        v = _choose(live, p["event"])
+        extra.extend(_base(m) for m in live if m is not v)
+        base = _base(v)
         id_ = f"{base}.{_year(v['begins'], base, issued_at, known, _references(p))}"
         office: str | None = v["office"]
         significance: Significance | None = _SIGNIFICANCE.get(v["significance"])
@@ -231,6 +256,32 @@ def _item(
         url=feature.get("id"),
     )
     return None if item.is_over(now) else item
+
+
+def _base(m: re.Match[str]) -> str:
+    return f"{m['office']}.{m['phenomena']}.{m['significance']}.{m['number']}"
+
+
+def _choose(live: list[re.Match[str]], event: str) -> re.Match[str]:
+    """Pick the one VTEC event a feature stands for, the same one every time.
+
+    The feature's event name says which: its last word names the significance
+    ("Winter Storm Warning" is a W). Ties, and names that say nothing, fall back to
+    the VTEC string's own order-free key, so a reordered list cannot flip identity.
+    """
+    letter = {"warning": "W", "watch": "A", "advisory": "Y", "statement": "S"}.get(
+        event.rsplit(" ", 1)[-1].lower()
+    )
+    return min(
+        live,
+        key=lambda m: (
+            m["significance"] != letter,
+            m["phenomena"],
+            m["significance"],
+            m["number"],
+            m["office"],
+        ),
+    )
 
 
 def _year(
