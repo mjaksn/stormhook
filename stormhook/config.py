@@ -281,6 +281,10 @@ class Contact(_Model):
     @field_validator("email")
     @classmethod
     def _address(cls, value: str) -> str:
+        # It travels in an HTTP header, which carries ASCII only; anything else would
+        # stop every request before it was sent.
+        if not value.isascii():
+            raise ValueError("must be plain ASCII, since it is sent in an HTTP header")
         return _check_email(value)
 
 

@@ -113,8 +113,9 @@ also carries a `local_date` in the location's time zone.
 
 - `id` is the VTEC office, phenomena, significance and event number, plus the year,
   which is what stays the same across a warning's updates. An update that gives no
-  begin time takes the year of the event it names in `references`, or failing that
-  of the one tracked event with that number, or failing that the year it was sent. A
+  begin time takes the year of the event it names in `references`, and otherwise the
+  year it was sent; a tracked event from another year is not assumed, so a missed new
+  event is never hidden as an update of last year's. A
   product without VTEC (a Special Weather Statement), or with VTEC in a form
   stormhook does not read, uses its message id and ends at `expires_at`.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
@@ -129,7 +130,9 @@ also carries a `local_date` in the location's time zone.
   "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
   product without VTEC), and with `"gone"` once two good responses in a row have left
   it out. One response is not enough: a copy that is briefly behind would otherwise
-  end a live warning and start it again 30 seconds later.
+  end a live warning and start it again 30 seconds later. A response holding an
+  alert stormhook cannot read ends nothing as `"gone"`, since the unreadable one may
+  be the missing alert's latest update.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
 

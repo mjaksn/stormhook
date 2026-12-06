@@ -37,6 +37,7 @@ def diff(
     *,
     now: datetime,
     missing: Set[str] = frozenset(),
+    complete: bool = True,
 ) -> Diff:
     """Compare two snapshots taken from good responses, never from a failed fetch.
 
@@ -47,6 +48,10 @@ def diff(
     such as an older cached copy, which would otherwise end a live warning and
     start it again a poll later. ``missing`` names the items the previous response
     lacked; the item reported on ``ended`` is the last version seen.
+
+    ``complete`` is false when the response held alerts that could not be read. One
+    of them may be the missing item's latest update, so nothing ends as "gone" on
+    such a response; it stays tracked, and still counts as missed once.
     """
     changes = []
     tracked = dict(current)
@@ -62,7 +67,7 @@ def diff(
             continue
         if item.is_over(now):
             changes.append(Change("ended", item, "expired"))
-        elif key in missing:
+        elif key in missing and complete:
             changes.append(Change("ended", item, "gone"))
         else:
             tracked[key] = item

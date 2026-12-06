@@ -100,8 +100,25 @@ def test_an_update_without_a_begin_time_keeps_the_known_year() -> None:
         expires="2027-01-01T00:30:00+00:00",
         ends="2027-01-01T00:30:00+00:00",
     )
+    previous = known["KOUN.TO.W.0042.2026"].message_id
+    update["properties"]["references"] = [{"identifier": previous}]
     items = parse(collection(update), now=datetime(2027, 1, 1, tzinfo=UTC), known=known)
     assert list(items) == ["KOUN.TO.W.0042.2026"]
+
+
+def test_a_tracked_event_from_another_year_is_not_assumed_without_a_reference() -> None:
+    # Last year's event with this number is still tracked, and this year's NEW was
+    # missed. An update naming nothing it replaces is this year's event, not last's.
+    known = parse(collection(feature([TOR])), now=NOW, known={})
+    update = feature(
+        ["/O.CON.KOUN.TO.W.0042.000000T0000Z-270101T0030Z/"],
+        message="002",
+        sent="2027-01-01T00:05:00+00:00",
+        expires="2027-01-01T00:30:00+00:00",
+        ends="2027-01-01T00:30:00+00:00",
+    )
+    items = parse(collection(update), now=datetime(2027, 1, 1, tzinfo=UTC), known=known)
+    assert list(items) == ["KOUN.TO.W.0042.2027"]
 
 
 def test_without_a_begin_time_or_history_the_sent_year_is_used() -> None:
@@ -404,14 +421,23 @@ async def test_a_failed_fetch_changes_nothing(
     caplog.set_level(logging.DEBUG)
     feed.queue(collection(feature([TOR])))
     respond(feed)
-    poller = poller_for(data_dir, feed)
+    ticks = iter(range(100))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(
+        config.load(data_dir),
+        data_dir,
+        client=client,
+        clock=lambda: NOW + timedelta(minutes=next(ticks)),
+    )
     await poller.poll_once()
+    first = poller.last_success
     with pytest.raises(FetchError) as caught:
         await poller.poll_once()
     await poller.aclose()
     assert str(caught.value) == reason
     assert list(poller.items) == ["KOUN.TO.W.0042.2026"]
-    assert poller.last_success == NOW
+    assert first is not None
+    assert poller.last_success == first
     for private in ("35.2226", "97.4395", CONTACT, "api.weather.gov"):
         assert private not in caplog.text
         assert private not in reason
@@ -501,22 +527,33 @@ def test_the_app_starts_and_stops_the_poller(data_dir: Path, feed: Feed) -> None
 
 
 @pytest.mark.parametrize(
-    "bad",
+    ("bad", "expected"),
     [
-        {"type": "Feature", "id": "x"},
-        feature(None, message="nullvtec", VTEC=None),  # type: ignore[arg-type]
-        {
-            **feature([TOR], message="nullexp"),
-            "properties": {**feature([TOR])["properties"], "expires": None},
-        },
+        ({"type": "Feature", "id": "x"}, ["KeyError"]),
+        (
+            {
+                **feature([TOR], message="nullexp"),
+                "properties": {**feature([TOR])["properties"], "expires": None},
+            },
+            ["TypeError"],
+        ),
     ],
 )
-def test_one_unreadable_alert_does_not_hide_the_others(bad: dict[str, Any]) -> None:
+def test_one_unreadable_alert_does_not_hide_the_others(
+    bad: dict[str, Any], expected: list[str]
+) -> None:
     skipped: list[str] = []
     items = parse(collection(bad, feature([TOR])), now=NOW, known={}, skipped=skipped)
-    assert "KOUN.TO.W.0042.2026" in items
-    assert len(skipped) <= 1
-    assert all(name.isidentifier() for name in skipped)
+    assert list(items) == ["KOUN.TO.W.0042.2026"]
+    assert skipped == expected
+
+
+def test_a_null_vtec_list_is_read_as_no_vtec() -> None:
+    sps = feature(None, message="nullvtec", event="Special Weather Statement", VTEC=None)  # type: ignore[arg-type]
+    skipped: list[str] = []
+    items = parse(collection(sps), now=NOW, known={}, skipped=skipped)
+    assert list(items) == [sps["properties"]["id"]]
+    assert skipped == []
 
 
 @pytest.mark.parametrize(("hail", "inches"), [([".75"], 0.75), (["<.75"], 0.75), (["2"], 2.0)])
@@ -600,3 +637,71 @@ async def test_a_failed_save_is_retried_until_it_works(
     assert await poller.poll_once() == []
     await poller.aclose()
     assert (data_dir / STATE_FILE).exists()
+
+
+# Fixes from the second review
+
+
+def test_nothing_is_gone_while_some_alert_cannot_be_read() -> None:
+    first = items_from(feature([TOR]))
+    once = diff(first, {}, now=NOW, complete=False)
+    twice = diff(once.tracked, {}, now=NOW, missing=once.missing, complete=False)
+    assert twice.changes == []
+    assert list(twice.tracked) == ["KOUN.TO.W.0042.2026"]
+    clean = diff(twice.tracked, {}, now=NOW, missing=twice.missing)
+    assert summary(clean.changes) == [("ended", "KOUN.TO.W.0042.2026", "gone")]
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_update_does_not_end_its_alert(data_dir: Path, feed: Feed) -> None:
+    unreadable = {"type": "Feature", "id": "x"}
+    feed.queue(collection(feature([TOR])))
+    feed.queue(collection(unreadable))
+    feed.queue(collection(unreadable))
+    poller = poller_for(data_dir, feed)
+    changes = [await poller.poll_once() for _ in range(3)]
+    await poller.aclose()
+    assert [c.transition for c in changes[0]] == ["started"]
+    assert changes[1:] == [[], []]
+    assert "KOUN.TO.W.0042.2026" in poller.items
+
+
+@pytest.mark.anyio
+async def test_a_bug_is_not_blamed_on_the_response(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise KeyError("x")
+
+    def stop(request: httpx2.Request) -> httpx2.Response:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("stormhook.poller.diff", broken)
+    feed.queue(collection())
+    feed.responses.append(stop)
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    assert [r.getMessage() for r in caplog.records] == ["Polling NWS alerts failed (KeyError)"]
+
+
+def test_polling_that_dies_is_logged_and_the_client_closed(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    feed.queue(collection())
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
+
+    def broken() -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(poller, "_check_staleness", broken)
+    with TestClient(create_app(poller)) as http:
+        assert http.get("/health").status_code == 200
+    assert "NWS alerts polling stopped (RuntimeError)" in caplog.text
+    assert client.is_closed

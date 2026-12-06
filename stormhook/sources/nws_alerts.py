@@ -8,9 +8,10 @@ request only, and the poller waits at least 30 seconds between requests.
 
 An alert's identity is its VTEC event (office, phenomena, significance, event number and
 year), which stays the same across the messages that update it, not the message id,
-which is new every time. An alert that is no longer in the point's active list has
-ended: the active feed drops cancelled and expired messages rather than carrying them.
-``docs/research/nws-api.md`` holds the evidence for each of these rules.
+which is new every time. The active feed drops cancelled and expired messages rather
+than carrying them, so an alert ends by leaving the point's active list; when that
+counts as ending is :func:`stormhook.tracking.diff`'s rule. ``docs/research/nws-api.md``
+holds the evidence for each of these rules.
 """
 
 from __future__ import annotations
@@ -122,6 +123,9 @@ async def fetch(
     except httpx2.HTTPError as e:
         # The exception's own text can quote the URL.
         raise FetchError(f"request failed: {type(e).__name__}") from None
+    except UnicodeEncodeError:
+        # The configuration refuses such an address; this is the backstop.
+        raise FetchError("the contact address cannot be sent in a header") from None
     if response.status_code != 200:
         raise FetchError(f"HTTP {response.status_code}")
     try:
@@ -238,16 +242,18 @@ def _year(
 ) -> str:
     if begins != _NO_TIME:
         return "20" + begins[:2]
+    sent = str(issued_at.year)
     matches = {id_: item for id_, item in known.items() if id_.rsplit(".", 1)[0] == base}
-    # Two matches mean last year's event is still running when this year's with the
-    # same number begins. The message names the one it replaces, when it says.
+    # The message names the one it replaces, when it says: that settles it, even
+    # across New Year and even with last year's event of the same number running.
     for id_, item in matches.items():
         if item.message_id in references:
             return id_.rsplit(".", 1)[1]
-    if len(matches) == 1:
-        return next(iter(matches)).rsplit(".", 1)[1]
-    # Neither, or both without a reference: the year it was sent in.
-    return str(issued_at.year)
+    # Otherwise the year it was sent in. A tracked event from another year is not
+    # assumed to be this one: if stormhook missed this year's NEW, that would hide a
+    # new event as an update. The cost is that an update across New Year naming
+    # nothing it replaces is seen as a new event, which is louder, not quieter.
+    return sent
 
 
 def _references(p: Mapping[str, Any]) -> set[str]:

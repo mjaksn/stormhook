@@ -75,8 +75,9 @@ class AlertsPoller:
     async def poll_once(self) -> list[Change]:
         """Fetch once, record what changed and log what would fire.
 
-        A failed fetch raises :class:`FetchError` and changes nothing: an alert has
-        ended only when a good response no longer lists it.
+        A failed fetch raises :class:`FetchError` and changes nothing. Only good
+        responses count towards an alert ending; :func:`stormhook.tracking.diff` has
+        the rule.
         """
         body = await nws_alerts.fetch(
             self._client,
@@ -95,7 +96,7 @@ class AlertsPoller:
                 ", ".join(sorted(set(skipped))),
             )
         self._skipped = skipped
-        result = diff(self.items, current, now=now, missing=self.missing)
+        result = diff(self.items, current, now=now, missing=self.missing, complete=not skipped)
         self.items, self.missing = result.tracked, result.missing
         self.last_success = now
         for change in result.changes:
@@ -118,11 +119,11 @@ class AlertsPoller:
             try:
                 await self.poll_once()
             except FetchError as e:
-                self._failed(str(e))
+                self._failed(f"Could not fetch NWS alerts: {e}")
             except Exception as e:
-                # An odd response must not end polling. The type only: the text of
-                # an unexpected exception could quote anything.
-                self._failed(f"the response could not be read ({type(e).__name__})")
+                # Polling must outlive a bug as well as an odd response. The type
+                # only: the text of an unexpected exception could quote anything.
+                self._failed(f"Polling NWS alerts failed ({type(e).__name__})")
             else:
                 self._succeeded()
             self._check_staleness()
@@ -151,13 +152,13 @@ class AlertsPoller:
                     f" ({change.end_reason})" if change.end_reason else "",
                 )
 
-    def _failed(self, reason: str) -> None:
+    def _failed(self, message: str) -> None:
         self._failures += 1
         # Once per cause: a run of the same failure is one line, but a new cause
         # during it is not hidden behind the first.
-        if reason != self._last_reason:
-            log.warning("Could not fetch NWS alerts: %s", reason)
-        self._last_reason = reason
+        if message != self._last_reason:
+            log.warning("%s", message)
+        self._last_reason = message
 
     def _succeeded(self) -> None:
         if self._failures:
