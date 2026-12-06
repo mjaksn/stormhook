@@ -119,7 +119,8 @@ also carries a `local_date` in the location's time zone.
   failing both, the year it was sent. A tracked event from another year is never
   assumed without such a reference, so a missed new event is not hidden as an update
   of last year's. A product without VTEC (a Special Weather Statement), or with VTEC
-  in a form stormhook does not read, uses its message id and ends at `expires_at`.
+  in a form stormhook does not read, uses its message id and ends at `expires_at`;
+  one whose CAP message type is `Cancel` is not an item at all.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
   significance letter, and `null` for a product without VTEC or with any other
   letter.
@@ -134,9 +135,12 @@ also carries a `local_date` in the location's time zone.
   moved the end into the past, in which case that update is the item; and with
   `"gone"` once two good responses in a row have left it out. One response is not
   enough: a copy that is briefly behind would otherwise end a live warning and start
-  it again a poll later. A response holding an alert stormhook cannot read ends
-  nothing as `"gone"`, since the unreadable one may be the missing alert's latest
-  update; nor does one listing a tracked event only inside another alert's message.
+  it again a poll later. A response holding an alert stormhook cannot read does not
+  end anything as `"gone"`, since the unreadable one may be the missing alert's
+  latest update, until ten responses in a row (about five minutes) have left the
+  alert out; one malformed alert that stays in the feed cannot keep every other
+  alert in force for ever. A tracked event the response lists only inside another
+  alert's message counts as present.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored
   rather than rolling the alert back. An alert that has ended and is listed again

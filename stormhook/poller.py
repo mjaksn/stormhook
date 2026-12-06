@@ -81,9 +81,10 @@ class AlertsPoller:
         self._last_reason: str | None = None
         self._stale = False
         self._unsaved = False
+        self._save_warned = False
         self._skipped: list[str] = []
         self._extra: list[str] = []
-        self.missing: set[str] = set()
+        self.missing: dict[str, int] = {}
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
         self.items, self.ended = self._load()
@@ -148,20 +149,25 @@ class AlertsPoller:
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
         self.returning = result.returning
         self.last_success = now
+        # Marked before reporting, so a failure from here on still leaves the change
+        # to be saved by a later poll rather than lost from the file.
+        if result.changes:
+            self._unsaved = True
         for change in result.changes:
             self._report(change)
-        if result.changes or self._unsaved:
+        if self._unsaved:
             try:
                 # The text is taken here, the write and its fsyncs happen off the
                 # event loop, so a slow SD card cannot stall /health.
                 await asyncio.to_thread(self._write, self._state_text())
                 self._unsaved = False
+                self._save_warned = False
             except OSError as e:
                 # Reporting goes on, and the save is retried on every poll until it
                 # succeeds; until then a restart would report these changes again.
-                if not self._unsaved:
+                if not self._save_warned:
                     log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
-                self._unsaved = True
+                self._save_warned = True
         return result.changes
 
     async def run(self) -> None:
@@ -238,8 +244,17 @@ class AlertsPoller:
         try:
             if self._point_path.read_text(encoding="utf-8").strip() == point:
                 return True
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as e:
+            # Unreadable is not moved: keep the state rather than report every alert
+            # in force as started again.
+            log.warning(
+                "Could not read %s (%s); keeping the NWS alert state",
+                POINT_FILE,
+                type(e).__name__,
+            )
+            return True
         # Another point, or none recorded: alerts tracked for it would otherwise end
         # as gone here. Empty the state first and record the point after, so a crash
         # between the two only clears it again at the next start.

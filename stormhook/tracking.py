@@ -12,6 +12,12 @@ from stormhook.sources.nws_alerts import AlertItem
 
 EndReason = Literal["expired", "gone"]
 
+# After this many good responses in a row without an item, it ends as gone even if
+# some of them held an alert that could not be read. One malformed alert that stays
+# in the feed must not keep every other alert in force for ever; at 30 seconds a
+# poll this is about five minutes.
+GIVE_UP_MISSES = 10
+
 # How long an ended item is remembered at least. Its message's expiry alone is not
 # enough: an event with no end time usually ends after that has passed.
 REMEMBER_ENDED = timedelta(days=1)
@@ -40,7 +46,7 @@ class Diff:
 
     changes: list[Change]
     tracked: dict[str, AlertItem]
-    missing: set[str] = field(default_factory=set)
+    missing: dict[str, int] = field(default_factory=dict)
     ended: dict[str, Ended] = field(default_factory=dict)
     returning: set[str] = field(default_factory=set)
 
@@ -58,7 +64,7 @@ def diff(
     current: Mapping[str, AlertItem],
     *,
     now: datetime,
-    missing: Set[str] = frozenset(),
+    missing: Mapping[str, int] | None = None,
     complete: bool = True,
     ended: Mapping[str, Ended] | None = None,
     returning: Set[str] = frozenset(),
@@ -80,27 +86,31 @@ def diff(
     - an older message than the one tracked is ignored, not reported as an update
       that rolls the alert back;
     - ``ended`` remembers what has ended for a day, or until its message expires if
-      that is later (:data:`REMEMBER_ENDED`). The same or an
-      older message listed again once is held back; listed in two good responses in
-      a row, it has really come back and starts again. ``returning`` names the items
-      held back on the previous response.
+      that is later (:data:`REMEMBER_ENDED`). The same or an older message listed
+      again once is held back; listed in two good responses in a row, it has really
+      come back and starts again. ``returning`` names the items held back on the
+      previous response.
+
+    ``missing`` counts, for each item the previous response lacked, how many good
+    responses in a row have lacked it. The item reported on ``ended`` is the last
+    version seen.
 
     ``complete`` is false when the response held alerts that could not be read. One
     of them may be the missing item's latest update, so nothing ends as "gone" on
-    such a response; it stays tracked, and still counts as missed once.
+    such a response until :data:`GIVE_UP_MISSES` responses in a row have lacked it;
+    it stays tracked, and the miss is counted.
 
     ``listed`` names tracked items the response still lists, but only inside
-    another alert's message: they are in force, so they do not end as "gone".
+    another alert's message. They are in force, so they count as present: they do
+    not end as "gone", and their count of misses starts again.
 
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with a newer one there has expired, and ends with it.
-    ``missing``
-    names the items the previous response lacked; the item reported on ``ended`` is
-    the last version seen.
     """
     changes = []
     tracked: dict[str, AlertItem] = {}
-    still_missing = set()
+    misses = missing or {}
+    still_missing: dict[str, int] = {}
     held = set()
     recent = {k: v for k, v in (ended or {}).items() if v.until > now}
     for key, item in current.items():
@@ -128,10 +138,14 @@ def diff(
         elif item.is_over(now):
             changes.append(Change("ended", item, "expired"))
             recent[key] = _remember(item, now)
-        elif key in missing and complete and key not in listed:
-            changes.append(Change("ended", item, "gone"))
-            recent[key] = _remember(item, now)
-        else:
+        elif key in listed:
             tracked[key] = item
-            still_missing.add(key)
+        else:
+            count = misses.get(key, 0) + 1
+            if count >= 2 and (complete or count >= GIVE_UP_MISSES):
+                changes.append(Change("ended", item, "gone"))
+                recent[key] = _remember(item, now)
+            else:
+                tracked[key] = item
+                still_missing[key] = count
     return Diff(changes, tracked, still_missing, recent, held)

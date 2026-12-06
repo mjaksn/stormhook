@@ -18,7 +18,7 @@ from stormhook.app import create_app
 from stormhook.poller import POINT_FILE, STATE_FILE, AlertsPoller
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
-from stormhook.tracking import Change, diff
+from stormhook.tracking import GIVE_UP_MISSES, Change, diff
 
 # Invented throughout. The shape follows a live api.weather.gov response from
 # 2026-12-05; every place, polygon and text here is made up.
@@ -238,7 +238,7 @@ def test_an_item_is_gone_only_after_two_good_responses_lack_it() -> None:
     first = items_from(feature([TOR]))
     once = diff(first, {}, now=NOW)
     assert once.changes == []
-    assert once.missing == {"KOUN.TO.W.0042.2026"}
+    assert once.missing == {"KOUN.TO.W.0042.2026": 1}
     assert list(once.tracked) == ["KOUN.TO.W.0042.2026"]
     twice = diff(once.tracked, {}, now=NOW, missing=once.missing)
     assert summary(twice.changes) == [("ended", "KOUN.TO.W.0042.2026", "gone")]
@@ -250,7 +250,7 @@ def test_an_item_back_after_one_miss_is_not_restarted() -> None:
     once = diff(first, {}, now=NOW)
     back = diff(once.tracked, first, now=NOW, missing=once.missing)
     assert back.changes == []
-    assert back.missing == set()
+    assert back.missing == {}
 
 
 def test_an_item_past_its_end_time_expires_at_once() -> None:
@@ -1162,3 +1162,77 @@ def test_a_missed_message_from_the_old_year_still_links_the_chain(
         collection(_late_update(reference_sent)), now=datetime(2027, 1, 1, tzinfo=UTC), known=known
     )
     assert list(items) == [key]
+
+
+# Fixes from the eighth review
+
+
+def test_an_event_listed_inside_another_alert_counts_as_present() -> None:
+    tracked = items_from(
+        feature([WW], event="Winter Weather Advisory", ends="2026-12-06T12:00:00-06:00")
+    )
+    inside = diff(tracked, {}, now=NOW, listed={"KOUN.WW.Y.0012.2026"})
+    assert inside.missing == {}
+    # One response behind that lacks it is only the first miss.
+    behind = diff(inside.tracked, {}, now=NOW, missing=inside.missing)
+    assert behind.changes == []
+    assert behind.missing == {"KOUN.WW.Y.0012.2026": 1}
+
+
+def test_gone_is_held_back_by_unreadable_alerts_only_for_so_long() -> None:
+    result = diff(items_from(feature([TOR])), {}, now=NOW, complete=False)
+    for _ in range(GIVE_UP_MISSES - 2):
+        result = diff(result.tracked, {}, now=NOW, missing=result.missing, complete=False)
+        assert result.changes == []
+    last = diff(result.tracked, {}, now=NOW, missing=result.missing, complete=False)
+    assert summary(last.changes) == [("ended", "KOUN.TO.W.0042.2026", "gone")]
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_point_file_keeps_the_state(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    await first.poll_once()
+    await first.aclose()
+    real = Path.read_text
+
+    def refuse(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == POINT_FILE:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    again = poller_for(data_dir, feed)
+    assert list(again.items) == ["KOUN.TO.W.0042.2026"]
+    assert f"Could not read {POINT_FILE} (PermissionError); keeping" in caplog.text
+    assert "another location" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_change_is_saved_even_if_reporting_it_fails(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feed.queue(collection(feature([TOR])))
+    feed.queue(collection(feature([TOR])))
+    poller = poller_for(data_dir, feed)
+
+    def broken(change: Change) -> None:
+        raise KeyError("x")
+
+    monkeypatch.setattr(poller, "_report", broken)
+    with pytest.raises(KeyError):
+        await poller.poll_once()
+    monkeypatch.undo()
+    assert await poller.poll_once() == []
+    await poller.aclose()
+    saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert list(saved["items"]) == ["KOUN.TO.W.0042.2026"]
+
+
+def test_a_cancellation_without_vtec_does_not_start() -> None:
+    sps = feature(None, event="Special Weather Statement", message="sps")
+    sps["properties"]["messageType"] = "Cancel"
+    assert parse(collection(sps), now=NOW, known={}) == {}
