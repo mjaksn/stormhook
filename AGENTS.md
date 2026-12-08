@@ -294,12 +294,12 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
-The tests, lint, format and type check were last run on 2026-12-06, and the tests and
+The tests, lint, format and type check were last run on 2026-12-08, and the tests and
 mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 183 passed on Linux; 177 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 197 passed on Linux; 191 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

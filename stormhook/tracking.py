@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from stormhook.config import Transition
-from stormhook.sources.nws_alerts import AlertItem
+from stormhook.sources.nws_alerts import AlertItem, newer
 
 EndReason = Literal["expired", "gone"]
 
@@ -55,10 +55,6 @@ def _remember(item: AlertItem, now: datetime) -> Ended:
     return Ended(item, max(item.expires_at, now + REMEMBER_ENDED))
 
 
-def _newer(a: AlertItem, b: AlertItem) -> bool:
-    return (a.issued_at, a.message_id) > (b.issued_at, b.message_id)
-
-
 def diff(
     previous: Mapping[str, AlertItem],
     current: Mapping[str, AlertItem],
@@ -74,7 +70,9 @@ def diff(
     """Compare two snapshots taken from good responses, never from a failed fetch.
 
     An item present only now has started; one present in both under a newer message
-    has been updated. One that has dropped out has ended once its own end time has
+    (:func:`stormhook.sources.nws_alerts.newer`, which also prefers, of two segments
+    sent together, the one that ends later) has been updated. One that has dropped
+    out has ended once its own end time has
     passed ("expired"), or once it has been missing from two good responses in a
     row ("gone").
 
@@ -92,22 +90,24 @@ def diff(
       previous response.
 
     A message sent before the last version of its item does not outrank that
-    version's end time once it has passed, however long the feed lists it: it does
-    not start an ended item again, and a tracked one ends, as "expired", on the first
-    ``complete`` response that lists only such a message. "Sent before" is by sent
-    time alone; segments of one product share theirs, and one segment ending says
-    nothing about another.
+    version's end time once it has passed, however long the feed lists it. It does
+    not start an ended item again: the memory of the ended item is renewed for as
+    long as such a message is listed. And a tracked item ends, as "expired", when a
+    response lists only such a message. "Sent before" is by sent time alone;
+    segments of one product share theirs, and one segment ending says nothing about
+    another.
 
-    ``missing`` counts, for each item the previous response lacked, how many good
-    responses in a row have lacked it. The item reported on ``ended`` is the last
-    version seen.
+    ``missing`` counts, for each tracked item, how many good responses in a row have
+    lacked it, or have listed only a message sent before the tracked one whose end
+    has passed. The item reported on ``ended`` is the last version seen.
 
     ``complete`` is false when the response held alerts that could not be read. One
-    of them may be the missing item's latest update, which may have extended it, so
-    on such a response nothing ends as "gone", and no event ends as "expired" on the
-    end time of the copy tracked, until :data:`GIVE_UP_MISSES` responses in a row
-    have lacked it; it stays tracked, and the miss is counted. A product keyed by
-    its own message has no later message, and expires regardless.
+    of them may be an item's latest update, which may have extended it, so on such a
+    response nothing ends as "gone", and no event ends as "expired", whether on the
+    end time of the copy tracked or on a later message of its own that is over,
+    until :data:`GIVE_UP_MISSES` responses in a row have been counted against it;
+    it stays tracked, and the miss is counted. A product keyed by its own message
+    has no later message, and expires regardless.
 
     ``listed`` names tracked items the response still lists, but only inside
     another alert's message. They are in force, so they count as present: they do
@@ -116,7 +116,8 @@ def diff(
     their own in ``over`` ends them.
 
     ``over`` holds messages the response listed whose own end time had already
-    passed. A tracked item with a newer one there has expired, and ends with it.
+    passed. A tracked item with one there that was sent later has expired, and ends
+    with it.
     """
     changes = []
     tracked: dict[str, AlertItem] = {}
@@ -124,6 +125,12 @@ def diff(
     still_missing: dict[str, int] = {}
     held = set()
     recent = {k: v for k, v in (ended or {}).items() if v.until > now}
+
+    def sure(count: int) -> bool:
+        # An unread alert may be the item's latest message, which may have extended
+        # it; but one that stays in the feed must not hold an ending back for ever.
+        return complete or count >= GIVE_UP_MISSES
+
     for key, item in current.items():
         before = previous.get(key)
         if before is None:
@@ -132,47 +139,57 @@ def diff(
                 last = gone.item
                 if last.issued_at > item.issued_at and last.is_over(now):
                     # Its later message put the end in the past. Held back for as
-                    # long as it is remembered, not only for one response.
+                    # long as this one is listed, so the memory is renewed; by
+                    # halves, so the state is not rewritten on every response.
+                    if gone.until - now <= REMEMBER_ENDED / 2:
+                        recent[key] = Ended(last, now + REMEMBER_ENDED)
                     held.add(key)
                     continue
-                if not _newer(item, last) and key not in returning:
+                if not newer(item, last) and key not in returning:
                     held.add(key)
                     continue
             recent.pop(key, None)
             changes.append(Change("started", item))
             tracked[key] = item
-        elif _newer(item, before):
+        elif newer(item, before):
             changes.append(Change("updated", item))
             tracked[key] = item
-        elif complete and before.issued_at > item.issued_at and before.is_over(now):
+        elif before.issued_at > item.issued_at and before.is_over(now):
             # Only an older message is still listed, and the tracked one's end has
-            # passed. Not on a response with an unread alert, which may extend it.
-            changes.append(Change("ended", before, "expired"))
-            recent[key] = _remember(before, now)
+            # passed.
+            count = misses.get(key, 0) + 1
+            if sure(count):
+                changes.append(Change("ended", before, "expired"))
+                recent[key] = _remember(before, now)
+            else:
+                tracked[key] = before
+                still_missing[key] = count
         else:
             tracked[key] = before
     for key, item in previous.items():
         if key in current:
             continue
+        count = misses.get(key, 0) + 1
         latest = (over or {}).get(key)
-        if latest is not None and _newer(latest, item):
-            # Its own newer message says it is over, which outranks another alert
+        if latest is not None and latest.issued_at > item.issued_at:
+            # Its own later message says it is over, which outranks another alert
             # still listing it.
-            changes.append(Change("ended", latest, "expired"))
-            recent[key] = _remember(latest, now)
+            if sure(count):
+                changes.append(Change("ended", latest, "expired"))
+                recent[key] = _remember(latest, now)
+            else:
+                tracked[key] = item
+                still_missing[key] = count
         elif key in listed:
             # Another alert's message lists it as in force, which outranks the end
             # time on the copy tracked here: that message may have extended it.
             tracked[key] = item
         else:
-            count = misses.get(key, 0) + 1
-            # An unread alert may be this event's latest message.
-            sure = complete or count >= GIVE_UP_MISSES
             over_now = item.is_over(now)
-            if over_now and (sure or item.vtec_action is None):
+            if over_now and (sure(count) or item.vtec_action is None):
                 changes.append(Change("ended", item, "expired"))
                 recent[key] = _remember(item, now)
-            elif not over_now and count >= 2 and sure:
+            elif not over_now and count >= 2 and sure(count):
                 changes.append(Change("ended", item, "gone"))
                 recent[key] = _remember(item, now)
             else:

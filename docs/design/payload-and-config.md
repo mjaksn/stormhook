@@ -112,21 +112,23 @@ also carries a `local_date` in the location's time zone.
 ```
 
 - `id` is the VTEC office, phenomena, significance and event number, plus the year,
-  which is what stays the same across a warning's updates. The year is the one the
-  event was first issued in, which is the year its number belongs to, even when it
-  begins in the next: for a `NEW` message, the year it was sent, or the year the
-  event begins if that is earlier. Any later message takes the year of the tracked
-  event whose message it names in `references` or in the `expiredReferences`
-  parameter; failing that, of the one tracked event with that number from a year in
-  which a message it names was sent, which covers a missed message in the chain;
-  failing both, the year a `NEW` message would get. A tracked event from another
-  year is never assumed without such a reference, so a missed new event is not
-  hidden as an update of last year's. Experimental VTEC (class `E` or `X`) is
-  read as operational VTEC is, since its content is real and it shares the same
-  event numbers. A product without VTEC (a Special Weather Statement), or with
-  VTEC in a form stormhook does not read, uses its message id and ends at
-  `expires_at`; one whose CAP message type is `Cancel`, or whose VTEC marks it a
-  test product (class `T`), is not an item at all.
+  which is what stays the same across a warning's updates. The year is the one the event
+  was first issued in, which is the year its number belongs to, even when it begins in
+  the next: for a `NEW` message, the year it was sent, or the year the event begins if
+  that is earlier. Any later message takes the year of the tracked event whose message
+  it names in `references` or in the `expiredReferences` parameter; failing that, of the
+  one tracked event with that number from a year in which a message it names was sent,
+  which covers a missed message in the chain; failing both, the year a `NEW` message
+  would get, or the earliest year in which a message it names was sent if that is
+  earlier, which covers a December event first seen in January with nothing tracked.
+  That last step is taken only for a message carrying one event, since what a message
+  names is not tied to one of several. A tracked event from another year is never
+  assumed without such a reference, so a missed new event is not hidden as an update of
+  last year's. Experimental VTEC (class `E` or `X`) is read as operational VTEC is,
+  since its content is real and it shares the same event numbers. A product without VTEC
+  (a Special Weather Statement), or with VTEC in a form stormhook does not read, uses
+  its message id and ends at `expires_at`; one whose CAP message type is `Cancel`, or
+  whose VTEC marks it a test product (class `T`), is not an item at all.
 - `significance` is `warning`, `watch`, `advisory` or `statement`, from the VTEC
   significance letter, and `null` for a product without VTEC or with any other
   letter.
@@ -139,29 +141,32 @@ also carries a `local_date` in the location's time zone.
   cancellation message in the active feed, so an item ends with `"end_reason":
   "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
   product without VTEC), including when the first update stormhook sees has already
-  moved the end into the past, in which case that update is the item, even while
-  the feed still lists an older message of the event as in force; and with
-  `"gone"` once two good responses in a row have left it out. One response is not
-  enough: a copy that is briefly behind would otherwise end a live warning and start
-  it again a poll later. An older message of an event does not outrank the end
-  time of a later one: once that has passed, the older message does not start the
-  event again, and a tracked event ends on the first response that lists only the
-  older message and holds nothing stormhook cannot read. A response holding an
-  alert stormhook cannot read does not end anything as `"gone"`, nor a VTEC event
-  as `"expired"` on the end time stormhook last saw, since the unreadable one may
-  be the missing alert's latest update and may have extended it, until ten
-  responses in a row (about five minutes) have left the alert out; one malformed
-  alert that stays in the feed cannot keep every other alert in force for ever. A
-  tracked event the response lists only inside another alert's message counts as
+  moved the end into the past, in which case that update is the item, even while the
+  feed still lists an older message of the event as in force; and with `"gone"` once two
+  good responses in a row have left it out. One response is not enough: a copy that is
+  briefly behind would otherwise end a live warning and start it again a poll later. An
+  older message of an event does not outrank the end time of a later one: once that has
+  passed, the older message does not start the event again however long it stays listed,
+  and a tracked event ends when a response lists only the older message. "Older" and
+  "later" are by sent time alone: segments of one product are sent together, and one of
+  them ending says nothing about another. A response holding an alert stormhook cannot
+  read does not end anything as `"gone"`, nor a VTEC event as `"expired"`, whether on
+  the end time stormhook last saw or on a later message of its own that is over, since
+  the unreadable one may be the alert's latest update and may have extended it, until
+  ten such responses in a row (about five minutes) have counted against the alert; one
+  malformed alert that stays in the feed cannot keep every other alert in force for
+  ever. A tracked event the response lists only inside another alert's message counts as
   present, even past the end time on the copy tracked, since that message may have
   extended it, and even when that alert's own event is over.
 - The same guard against a copy that is behind covers the other two transitions. An
-  `updated` needs a message newer than the one tracked; an older one is ignored
-  rather than rolling the alert back. An alert that has ended and is listed again
-  with the same or an older message starts again only once two good responses in a
-  row list it, and an older message not at all once the end time of the version that
-  ended has passed. stormhook remembers what has ended for a day, or until its
-  message expires if that is later.
+  `updated` needs a message newer than the one tracked; an older one is ignored rather
+  than rolling the alert back. Of two segments sent together that both cover the point,
+  the item is the one that ends later, and a tracked segment gives way to it with one
+  `updated`. An alert that has ended and is listed again with the same or an older
+  message starts again only once two good responses in a row list it, and an older
+  message not at all once the end time of the version that ended has passed. stormhook
+  remembers what has ended for a day, or until its message expires if that is later, and
+  for as long as such an older message goes on being listed.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
 - A message naming more than one live VTEC event (none had in a national snapshot on
@@ -376,6 +381,7 @@ length = "in"
 
 [staleness]
 # How long a source may go without a successful fetch before the failure email.
+# At least 3 for NWS alerts: two failed fetches in a row are not a stale source.
 nws_alerts_minutes = 10
 nws_forecast_minutes = 180
 spc_outlook_minutes = 120

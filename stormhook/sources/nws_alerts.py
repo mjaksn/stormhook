@@ -118,6 +118,27 @@ class AlertItem(BaseModel):
         return self.ends_at is not None and self.ends_at <= now
 
 
+_NO_END = datetime.max.replace(tzinfo=UTC)
+
+
+def newer(a: AlertItem, b: AlertItem) -> bool:
+    """Whether ``a`` is the version of an item to keep in place of ``b``.
+
+    The one sent later. Segments of one product are sent together; of those, the one
+    that ends later, since the event is in force at the point until then, and no end
+    is later than any. Then the message id, so the same one is picked every time
+    and a repeat poll is not mistaken for an update.
+
+    This chooses between versions. Whether a message outranks another's end time is
+    a different question, answered by sent time alone.
+    """
+
+    def order(item: AlertItem) -> tuple[datetime, datetime, str]:
+        return (item.issued_at, item.ends_at or _NO_END, item.message_id)
+
+    return order(a) > order(b)
+
+
 async def fetch(
     client: httpx2.AsyncClient,
     *,
@@ -209,14 +230,11 @@ def parse(
             continue
         # The other events it lists count whether or not its own event is over.
         others.extend(mine)
-        if item.is_over(now):
-            if _newest(item, past.get(item.id)):
-                past[item.id] = item
-            continue
-        # One event can arrive as several segments. Keep the newest message, and pick
-        # the same one every time so a repeat poll is not mistaken for an update.
-        if _newest(item, found.get(item.id)):
-            found[item.id] = item
+        # One event can arrive as several segments. Keep one, by :func:`newer`.
+        chosen = past if item.is_over(now) else found
+        current = chosen.get(item.id)
+        if current is None or newer(item, current):
+            chosen[item.id] = item
     # A later message that is over outranks an older one the feed has not dropped.
     # By sent time alone: segments of one product share theirs, and one segment
     # ending says nothing about another.
@@ -261,6 +279,9 @@ def _item(
     if live:
         v = _choose(live, p["event"])
         named = _references(p.get("references"), parameters.get("expiredReferences"))
+        # The messages named are this message's, whichever of its events they were
+        # about, so they date an event only when it is the message's one event.
+        sole = len(vtec) == 1
         if ends_at is None:
             # The API has given ``ends`` whenever the VTEC string states an end;
             # this is the backstop for a message where it does not.
@@ -268,7 +289,7 @@ def _item(
 
         def key(m: re.Match[str]) -> str:
             base = _base(m)
-            year = _year(m["action"], m["begins"], base, issued_at, known, named)
+            year = _year(m["action"], m["begins"], base, issued_at, known, named, sole)
             return f"{base}.{year}"
 
         # Full identities, year included: event numbers restart every January.
@@ -312,13 +333,6 @@ def _item(
         url=feature.get("id"),
     )
     return item
-
-
-def _newest(item: AlertItem, current: AlertItem | None) -> bool:
-    return current is None or (item.issued_at, item.message_id) > (
-        current.issued_at,
-        current.message_id,
-    )
 
 
 def _base(m: re.Match[str]) -> str:
@@ -414,6 +428,7 @@ def _year(
     issued_at: datetime,
     known: Mapping[str, AlertItem],
     named: Mapping[str, str | None],
+    sole: bool,
 ) -> str:
     """Work out the year an event was first issued, which its number belongs to.
 
@@ -424,11 +439,20 @@ def _year(
     A later message does not say. In order: the tracked event whose message it
     names (``named``, from :func:`_references`); else the one tracked event with
     that number from a year in which a message it names was sent, which covers a
-    chain whose latest message stormhook missed; else the same year a NEW would
-    get. A tracked event from another year is never assumed without such a
-    reference: if stormhook missed this year's NEW, that would hide a new event as
-    an update. An update across New Year naming nothing from the old year is seen
-    as a new event, which is louder, not quieter.
+    chain whose latest message stormhook missed; else, with nothing tracked to
+    go by, the earliest year in which a message it names was sent, if that is
+    earlier than the year a NEW would get. A NEW message names nothing (none of 320
+    did on 2026-12-06), so the earliest message in a chain is the first issue or
+    later, never before it. That last step is only for a message with one event
+    (``sole``): the messages it names are the message's, not one event's. The step
+    before it is taken all the same, because it can only pick an event already
+    tracked, and missing that one would let an event listed inside another alert
+    end as gone while in force.
+
+    A tracked event from another year is never assumed without such a reference:
+    if stormhook missed this year's NEW, that would hide a new event as an update.
+    An update across New Year naming nothing from the old year is seen as a new
+    event, which is louder, not quieter.
     """
     year = issued_at.year
     if begins != _NO_TIME:
@@ -444,6 +468,8 @@ def _year(
     years = {sent for sent in named.values() if sent is not None}.intersection(matches)
     if len(years) == 1:
         return years.pop()
+    if sole:
+        year = min([year, *(int(sent) for sent in named.values() if sent is not None)])
     return str(year)
 
 

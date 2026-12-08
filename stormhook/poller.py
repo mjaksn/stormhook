@@ -9,8 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx2
@@ -62,6 +63,7 @@ class AlertsPoller:
         *,
         client: httpx2.AsyncClient | None = None,
         clock: Callable[[], datetime] = _utcnow,
+        monotonic: Callable[[], float] = time.monotonic,
         interval: float = POLL_SECONDS,
     ) -> None:
         """Set up from loaded settings, which must hold a location and a contact."""
@@ -75,8 +77,12 @@ class AlertsPoller:
         self._point_path = data_dir / POINT_FILE
         self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
         self._clock = clock
+        self._monotonic = monotonic
         self._interval = interval
-        self._started_at = clock()
+        # When alerts were last known fresh: the start, then each good fetch. On the
+        # monotonic clock, since the wall clock steps when NTP first syncs, and a
+        # Raspberry Pi has no clock of its own to start from.
+        self._fresh_at = monotonic()
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
@@ -158,13 +164,15 @@ class AlertsPoller:
                 "Holding back %s: it ended, and is listed again with the same or an older message",
                 key,
             )
+        # Marked before reporting, so a failure from here on still leaves the change
+        # to be saved by a later poll rather than lost from the file. What has ended
+        # counts too: a renewed memory that was never saved would lapse at a restart.
+        if result.changes or result.ended != self.ended:
+            self._unsaved = True
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
         self.returning = result.returning
         self.last_success = now
-        # Marked before reporting, so a failure from here on still leaves the change
-        # to be saved by a later poll rather than lost from the file.
-        if result.changes:
-            self._unsaved = True
+        self._fresh_at = self._monotonic()
         for change in result.changes:
             self._report(change)
         if self._unsaved:
@@ -194,10 +202,11 @@ class AlertsPoller:
         """Whether no fetch has succeeded for longer than the configured limit.
 
         Worked out when asked, not when a poll ends, so a poll that never returns
-        (a fetch or a write that hangs) still turns stale.
+        (a fetch or a write that hangs) still turns stale. Measured on the monotonic
+        clock, so a step of the wall clock neither fakes staleness nor hides it.
         """
-        limit = timedelta(minutes=self._settings.config.staleness.nws_alerts_minutes)
-        return self._clock() - (self.last_success or self._started_at) > limit
+        limit = 60.0 * self._settings.config.staleness.nws_alerts_minutes
+        return self._monotonic() - self._fresh_at > limit
 
     async def run(self) -> None:
         """Poll until cancelled. No single failure stops the loop."""

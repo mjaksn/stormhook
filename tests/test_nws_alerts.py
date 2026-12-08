@@ -15,7 +15,13 @@ from fastapi.testclient import TestClient
 
 from stormhook import config, storage
 from stormhook.app import create_app
-from stormhook.poller import POINT_FILE, STATE_FILE, AlertsPoller
+from stormhook.poller import (
+    DEADLINE_SECONDS,
+    POINT_FILE,
+    POLL_SECONDS,
+    STATE_FILE,
+    AlertsPoller,
+)
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
 from stormhook.tracking import GIVE_UP_MISSES, Change, diff
@@ -491,9 +497,9 @@ async def test_run_survives_failures_and_reports_staleness(
     caplog.set_level(logging.INFO, logger="stormhook")
     ticks = iter(range(100))
 
-    def clock() -> datetime:
+    def monotonic() -> float:
         # Six minutes pass every time anything asks; staleness sets in after ten.
-        return NOW + timedelta(minutes=6 * next(ticks))
+        return 360.0 * next(ticks)
 
     def stop(request: httpx2.Request) -> httpx2.Response:
         raise asyncio.CancelledError
@@ -503,7 +509,9 @@ async def test_run_survives_failures_and_reports_staleness(
     feed.queue(collection())
     feed.responses.append(stop)
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
-    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=clock, interval=0)
+    poller = AlertsPoller(
+        config.load(data_dir), data_dir, client=client, monotonic=monotonic, interval=0
+    )
     with pytest.raises(asyncio.CancelledError):
         await poller.run()
     await poller.aclose()
@@ -1345,11 +1353,11 @@ def test_health_is_503_while_the_alerts_are_stale(data_dir: Path, feed: Feed) ->
     for _ in range(50):
         feed.fail()
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
-    clock = [NOW]
+    elapsed = [0.0]
     poller = AlertsPoller(
-        config.load(data_dir), data_dir, client=client, clock=lambda: clock[0], interval=0.01
+        config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0], interval=0.01
     )
-    clock[0] = NOW + timedelta(hours=2)
+    elapsed[0] = 7200.0
     with TestClient(create_app(poller)) as http:
         for _ in range(100):
             health = http.get("/health")
@@ -1428,12 +1436,14 @@ async def test_an_unreadable_point_file_is_rewritten(data_dir: Path, feed: Feed)
 
 
 def test_staleness_is_worked_out_when_asked(data_dir: Path, feed: Feed) -> None:
-    clock = [NOW]
+    elapsed = [0.0]
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
-    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    poller = AlertsPoller(
+        config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
+    )
     assert not poller.stale
-    # No poll has finished, as when one hangs; the clock alone makes it stale.
-    clock[0] = NOW + timedelta(hours=1)
+    # No poll has finished, as when one hangs; time passing alone makes it stale.
+    elapsed[0] = 3600.0
     assert poller.stale
 
 
@@ -1759,13 +1769,189 @@ def test_an_alert_gone_within_its_end_time_restarts_from_an_older_message() -> N
     assert summary(back.changes) == [("started", KEY, None)]
 
 
-def test_a_segment_past_its_end_does_not_end_one_sent_with_it_that_is_tracked() -> None:
+def test_a_tracked_segment_past_its_end_gives_way_to_one_sent_with_it() -> None:
     # Two segments of one product, one sent time. The tracked one passes its end
-    # while its sibling is still in force: that is not a later message's word.
+    # while its sibling is still in force: that is not a later message's word, and
+    # the event goes on under the sibling.
     ended = feature([TOR], message="002", ends="2026-12-05T16:58:00-06:00")
     tracked = parse(collection(ended), now=datetime(2026, 12, 5, 22, 56, tzinfo=UTC), known={})
     over: dict[str, AlertItem] = {}
     current = parse(collection(feature([TOR]), ended), now=NOW, known={}, over=over)
     result = diff(tracked, current, now=NOW, over=over)
+    assert summary(result.changes) == [("updated", KEY, None)]
+    assert result.tracked[KEY].message_id.endswith("test001.001.1")
+
+
+# Fixes from the thirteenth review
+
+
+@pytest.mark.parametrize("where", ["references", "expiredReferences"])
+@pytest.mark.parametrize("begins", ["270102T0600Z", "000000T0000Z"])
+def test_a_december_event_first_seen_in_january_keeps_its_year(where: str, begins: str) -> None:
+    # Nothing is tracked, as at a first start. The messages it names say when its
+    # chain began, and a chain begins with the NEW message.
+    update = _watch("CON", begins, message="w3", sent="2027-01-02T04:00:00+00:00")
+    if where == "references":
+        update["properties"]["references"] = [
+            {"identifier": "urn:oid:never-seen-w1", "sent": "2026-12-31T21:00:00+00:00"},
+            {"identifier": "urn:oid:never-seen-w2", "sent": "2027-01-01T09:00:00+00:00"},
+        ]
+    else:
+        update["properties"]["parameters"]["expiredReferences"] = [
+            "w-nws.webmaster@noaa.gov,urn:oid:never-seen-w1,2026-12-31T15:00:00-06:00"
+        ]
+    items = parse(collection(update), now=datetime(2027, 1, 2, 5, tzinfo=UTC), known={})
+    assert list(items) == [f"{WATCH}.2026"]
+
+
+def test_what_a_message_names_does_not_date_one_of_its_several_events() -> None:
+    # The messages named are the message's. With two events in it, an old one
+    # among them may belong to the other event.
+    extra: list[str] = []
+    host = feature(
+        [WS, "/O.CON.KOUN.FL.W.0001.270102T0000Z-000000T0000Z/"],
+        event="Winter Storm Warning",
+        sent="2027-01-02T01:00:00+00:00",
+        expires="2027-01-02T12:00:00+00:00",
+        ends="2027-01-02T18:00:00+00:00",
+    )
+    host["properties"]["references"] = [
+        {"identifier": "urn:oid:never-seen-w1", "sent": "2026-12-31T21:00:00+00:00"}
+    ]
+    parse(collection(host), now=datetime(2027, 1, 2, 2, tzinfo=UTC), known={}, extra=extra)
+    assert extra == ["KOUN.FL.W.0001.2027"]
+
+
+def _long(message: str = "001") -> dict[str, Any]:
+    # A message whose own end is days away.
+    return feature(
+        [TOR.replace("261205T2345Z", "261209T0000Z")],
+        message=message,
+        expires="2026-12-09T00:00:00+00:00",
+        ends="2026-12-09T00:00:00+00:00",
+    )
+
+
+def test_an_older_message_listed_for_days_never_restarts_an_event_cut_short() -> None:
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
+    result = diff(items_from(_long()), {}, now=NOW, over=over)
+    assert summary(result.changes) == [("ended", KEY, "expired")]
+    for hours in range(6, 73, 6):
+        now = NOW + timedelta(hours=hours)
+        listed = parse(collection(_long()), now=now, known={})
+        assert list(listed) == [KEY]
+        result = diff(
+            result.tracked, listed, now=now, ended=result.ended, returning=result.returning
+        )
+        assert result.changes == []
+
+
+@pytest.mark.anyio
+async def test_the_renewed_memory_of_an_ended_alert_is_saved(data_dir: Path, feed: Feed) -> None:
+    # Or a restart during a long hold would load a memory that has lapsed.
+    feed.queue(collection(_long()))
+    feed.queue(collection(_long(), _shortened()))
+    feed.queue(collection(_long()))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    clock = [NOW]
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    await poller.poll_once()
+    assert summary(await poller.poll_once()) == [("ended", KEY, "expired")]
+    clock[0] = NOW + timedelta(hours=13)
+    assert await poller.poll_once() == []
+    await poller.aclose()
+    saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    until = datetime.fromisoformat(saved["ended"][KEY]["until"])
+    assert until == NOW + timedelta(hours=37)
+
+
+def _sibling(ends: str) -> dict[str, Any]:
+    # Another segment of the product that carried message 001: the same sent time,
+    # a greater message id, an earlier end.
+    return feature([TOR], message="002", ends=ends)
+
+
+def test_a_tracked_segment_is_not_ended_by_one_sent_with_it_that_is_over() -> None:
+    over: dict[str, AlertItem] = {}
+    current = parse(collection(_sibling("2026-12-05T16:58:00-06:00")), now=NOW, known={}, over=over)
+    assert current == {}
+    result = diff(items_from(feature([TOR])), current, now=NOW, over=over)
     assert result.changes == []
     assert KEY in result.tracked
+
+
+def test_of_segments_sent_together_the_one_that_ends_last_is_the_item() -> None:
+    short = _sibling("2026-12-05T17:30:00-06:00")
+    for order in ((feature([TOR]), short), (short, feature([TOR]))):
+        items = parse(collection(*order), now=NOW, known={})
+        assert items[KEY].message_id.endswith("test001.001.1")
+
+
+def test_a_tracked_segment_gives_way_to_one_sent_with_it_that_ends_later() -> None:
+    short = _sibling("2026-12-05T17:30:00-06:00")
+    result = diff(items_from(short), items_from(feature([TOR]), short), now=NOW)
+    assert summary(result.changes) == [("updated", KEY, None)]
+    assert result.tracked[KEY].message_id.endswith("test001.001.1")
+    again = diff(result.tracked, items_from(feature([TOR]), short), now=NOW)
+    assert again.changes == []
+
+
+def test_an_older_message_beside_an_unreadable_alert_keeps_an_event_only_so_long() -> None:
+    older = items_from(feature([TOR]))
+    result = diff(_cut_short(), older, now=NOW, complete=False)
+    for _ in range(GIVE_UP_MISSES - 2):
+        result = diff(result.tracked, older, now=NOW, missing=result.missing, complete=False)
+        assert result.changes == []
+    last = diff(result.tracked, older, now=NOW, missing=result.missing, complete=False)
+    assert summary(last.changes) == [("ended", KEY, "expired")]
+
+
+def test_a_later_message_that_is_over_ends_nothing_while_some_alert_cannot_be_read() -> None:
+    # The unread alert may be a later message still, one that extended the event.
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
+    held = diff(items_from(feature([TOR])), {}, now=NOW, over=over, complete=False)
+    assert held.changes == []
+    assert held.tracked[KEY].message_id.endswith("test001.001.1")
+    after = diff(held.tracked, {}, now=NOW, over=over, missing=held.missing)
+    assert summary(after.changes) == [("ended", KEY, "expired")]
+    assert after.changes[0].item.message_id.endswith("test002.001.1")
+
+
+def test_staleness_does_not_follow_a_step_of_the_wall_clock(data_dir: Path, feed: Feed) -> None:
+    # A Raspberry Pi has no clock of its own; its time jumps when NTP first syncs.
+    clock = [NOW]
+    elapsed = [100.0]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(
+        config.load(data_dir),
+        data_dir,
+        client=client,
+        clock=lambda: clock[0],
+        monotonic=lambda: elapsed[0],
+    )
+    clock[0] = NOW + timedelta(hours=1)
+    assert not poller.stale
+    elapsed[0] += 11 * 60
+    clock[0] = NOW - timedelta(hours=1)
+    assert poller.stale
+
+
+def test_the_shortest_alert_staleness_limit_outlasts_two_failed_fetches(data_dir: Path) -> None:
+    # Between two good fetches with two failures in a row: three waits, each
+    # followed by a fetch that takes its whole deadline.
+    assert config.NWS_ALERTS_MINUTES_MIN * 60 > 3 * (POLL_SECONDS + DEADLINE_SECONDS)
+    path = data_dir / config.CONFIG_FILE
+
+    def limit(minutes: int) -> None:
+        path.write_text(
+            f"{CONFIG_TOML}\n[staleness]\nnws_alerts_minutes = {minutes}\n", encoding="utf-8"
+        )
+
+    limit(config.NWS_ALERTS_MINUTES_MIN - 1)
+    with pytest.raises(config.ConfigError):
+        config.load(data_dir)
+    limit(config.NWS_ALERTS_MINUTES_MIN)
+    least = config.load(data_dir).config.staleness.nws_alerts_minutes
+    assert least == config.NWS_ALERTS_MINUTES_MIN

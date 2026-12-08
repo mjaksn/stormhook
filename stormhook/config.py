@@ -124,10 +124,16 @@ class Units(_Model):
     length: Literal["in", "mm"] = "in"
 
 
+# The shortest limit for NWS alerts. Two failed fetches in a row put up to 165
+# seconds between good ones (three waits of 30 seconds, each followed by a fetch of
+# up to 25), which is a couple of dropped requests and not a stale source.
+NWS_ALERTS_MINUTES_MIN = 3
+
+
 class Staleness(_Model):
     """How long each source may go without a successful fetch before it is reported."""
 
-    nws_alerts_minutes: int = Field(default=10, ge=1)
+    nws_alerts_minutes: int = Field(default=10, ge=NWS_ALERTS_MINUTES_MIN)
     nws_forecast_minutes: int = Field(default=180, ge=1)
     spc_outlook_minutes: int = Field(default=120, ge=1)
     spc_md_minutes: int = Field(default=30, ge=1)
