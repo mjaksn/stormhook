@@ -133,8 +133,11 @@ also carries a `local_date` in the location's time zone.
   significance letter, and `null` for a product without VTEC or with any other
   letter.
 - `ends_at` can be `null` (some flood warnings run "until further notice"). Such an
-  event lasts while the feed lists it, not until its message's `expires_at`. It is
-  the alert's `ends`, or the end time in its VTEC string if the alert gives none.
+  event lasts while the feed lists it, not until its message's `expires_at`. It is the
+  alert's `ends`, or the end time in its VTEC string if the alert gives none. For a
+  message carrying more than one live event, where the alert's `ends` may belong to
+  another of them, it is the end time in the item's own VTEC string, or `null` if that
+  states none; the alert's `ends` is kept only when that string's end cannot be read.
 - `tags` normalises the NWS `parameters` that matter for decisions into typed values;
   any it does not carry are `null`.
 - On `ended`, the item is the last version stormhook saw. The NWS gives no reliable

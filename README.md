@@ -36,8 +36,15 @@ exception is a start at which `nws-alerts.point` cannot be read: the state is ke
 so after a move made at the same time the old location's alerts are reported ended.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
-alerts has succeeded for longer than `staleness.nws_alerts_minutes`, it answers 503
-with `"status": "stale"`, so Docker marks the container unhealthy. If alert polling
-ever stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with
-an error, which is what the restart policy above acts on; Docker does not restart a
-container for failing its health check alone.
+alerts has succeeded for longer than `staleness.nws_alerts_minutes` (at least 3), it
+answers 503 with `"status": "stale"`, so Docker marks the container unhealthy. If an
+enabled trigger watches NWS alerts but they cannot be polled, because the location or
+the contact address is not set, it answers 503 with `"status": "not polling"`. If
+alert polling ever stops, it answers 503 with `"status": "polling stopped"` and
+stormhook exits with an error, which is what the restart policy above acts on; Docker
+does not restart a container for failing its health check alone. stormhook also exits
+with an error if the server never starts.
+
+Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
+NTP first syncs, so while the system clock is more than five minutes from the time the
+NWS API gives, stormhook uses the API's time instead and logs a warning once.

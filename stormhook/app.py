@@ -28,7 +28,10 @@ def _report_end(task: "asyncio.Task[None]") -> None:
 
 
 def create_app(
-    poller: AlertsPoller | None = None, *, on_stop: Callable[[], None] | None = None
+    poller: AlertsPoller | None = None,
+    *,
+    on_stop: Callable[[], None] | None = None,
+    needs_polling: bool = False,
 ) -> FastAPI:
     """Build the application, running ``poller`` in the background while it serves.
 
@@ -36,9 +39,13 @@ def create_app(
     503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.main`
     passes one that stops the server and exits with an error, which is what a
     container's restart policy acts on; a failing health check alone restarts
-    nothing.
+    nothing. ``needs_polling`` says a trigger watches NWS alerts, so that running
+    without a poller is reported rather than looking healthy.
+
+    The application can be started once: stopping it closes the poller's client.
     """
     shutting_down = False
+    started = False
 
     def ended(task: "asyncio.Task[None]") -> None:
         # Only the lifespan's own cancel at shutdown is a clean end; anything else,
@@ -51,10 +58,13 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal shutting_down
+        nonlocal shutting_down, started
         if poller is None:
             yield
             return
+        if started:
+            raise RuntimeError("an application with a poller can be started only once")
+        started = True
         task = asyncio.create_task(poller.run(), name="nws-alerts")
         task.add_done_callback(ended)
         app.state.polling = task
@@ -80,9 +90,13 @@ def create_app(
 
         It answers 503 once polling has stopped, and while the alerts are stale (no
         successful fetch for longer than ``staleness.nws_alerts_minutes``), since
-        stale alerts look exactly like calm weather. Without a poller there is
-        nothing to stop or go stale, and it answers 200.
+        stale alerts look exactly like calm weather. Without a poller it answers 503
+        if a trigger watches NWS alerts, which are then not being read, and 200 if
+        none does, since there is nothing to stop or go stale.
         """
+        if poller is None and needs_polling:
+            response.status_code = 503
+            return {"status": "not polling", "version": __version__}
         task = app.state.polling
         if task is not None and task.done():
             response.status_code = 503

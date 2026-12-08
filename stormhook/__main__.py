@@ -84,7 +84,12 @@ def main(argv: list[str] | None = None) -> None:
         stopped = True
         server.should_exit = True
 
-    app = create_app(make_poller(settings, args.data_dir), on_stop=stop)
+    needs_polling = any(
+        isinstance(t, config.NwsAlertsTrigger) and t.enabled for t in settings.config.triggers
+    )
+    app = create_app(
+        make_poller(settings, args.data_dir), on_stop=stop, needs_polling=needs_polling
+    )
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
     # uvicorn.run catches this after its graceful shutdown; Server.run does not.
     with contextlib.suppress(KeyboardInterrupt):
@@ -92,6 +97,10 @@ def main(argv: list[str] | None = None) -> None:
     if stopped:
         # An error exit, so a restart policy (Docker's included) starts it again.
         sys.exit("stormhook: NWS alerts polling stopped; exiting so it can be restarted")
+    if not server.started:
+        # As uvicorn.run checks: a server that never served must not end as if it had.
+        # uvicorn exits on its own for the failures known; this is the backstop.
+        sys.exit("stormhook: the server did not start")
 
 
 def make_poller(settings: config.Settings, directory: Path) -> AlertsPoller | None:

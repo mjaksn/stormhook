@@ -495,11 +495,12 @@ async def test_run_survives_failures_and_reports_staleness(
     data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="stormhook")
-    ticks = iter(range(100))
+    elapsed = [0.0]
 
-    def monotonic() -> float:
-        # Six minutes pass every time anything asks; staleness sets in after ten.
-        return 360.0 * next(ticks)
+    def slow(request: httpx2.Request) -> httpx2.Response:
+        # Six minutes pass with every request; staleness sets in after ten.
+        elapsed[0] += 360.0
+        return feed(request)
 
     def stop(request: httpx2.Request) -> httpx2.Response:
         raise asyncio.CancelledError
@@ -508,9 +509,9 @@ async def test_run_survives_failures_and_reports_staleness(
     feed.queue({"oops": True}, status=503)
     feed.queue(collection())
     feed.responses.append(stop)
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(slow))
     poller = AlertsPoller(
-        config.load(data_dir), data_dir, client=client, monotonic=monotonic, interval=0
+        config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0], interval=0
     )
     with pytest.raises(asyncio.CancelledError):
         await poller.run()
@@ -2118,3 +2119,151 @@ def test_an_event_back_from_an_older_message_keeps_its_later_version() -> None:
         changes += result.changes
     assert summary(changes) == [("started", KEY, None)]
     assert changes[0].item.message_id.endswith("test003.001.1")
+
+
+# Fixes from the fifteenth review
+
+
+def _storm(ends: str) -> dict[str, Any]:
+    # A winter storm warning that also lists a live advisory ending sooner, with the
+    # message's own ends following the advisory.
+    return feature(
+        [
+            "/O.CON.KOUN.WS.W.0008.000000T0000Z-261206T1200Z/",
+            "/O.CON.KOUN.WW.Y.0012.000000T0000Z-261205T2330Z/",
+        ],
+        event="Winter Storm Warning",
+        ends=ends,
+        expires="2026-12-06T12:00:00+00:00",
+    )
+
+
+def test_of_several_live_events_the_item_ends_when_its_own_event_does() -> None:
+    storm = _storm("2026-12-05T23:30:00+00:00")
+    item = parse(collection(storm), now=NOW, known={})["KOUN.WS.W.0008.2026"]
+    assert item.ends_at == datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    # Past the advisory's end, the warning is still in force.
+    later = parse(collection(storm), now=NOW + timedelta(hours=1), known={})
+    assert list(later) == ["KOUN.WS.W.0008.2026"]
+
+
+def test_beside_an_ending_event_the_item_keeps_the_messages_own_end() -> None:
+    upgrade = feature(
+        [
+            "/O.UPG.KOUN.WW.Y.0012.000000T0000Z-261206T1200Z/",
+            "/O.EXA.KOUN.WS.W.0008.000000T0000Z-261206T1800Z/",
+        ],
+        event="Winter Storm Warning",
+        ends="2026-12-06T15:00:00+00:00",
+        expires="2026-12-06T12:00:00+00:00",
+    )
+    item = parse(collection(upgrade), now=NOW, known={})["KOUN.WS.W.0008.2026"]
+    assert item.ends_at == datetime(2026, 12, 6, 15, 0, tzinfo=UTC)
+
+
+def test_health_is_503_when_a_trigger_needs_polling_and_none_runs() -> None:
+    with TestClient(create_app(None, needs_polling=True)) as http:
+        health = http.get("/health")
+    assert health.status_code == 503
+    assert health.json()["status"] == "not polling"
+    with TestClient(create_app(None)) as http:
+        assert http.get("/health").status_code == 200
+
+
+def test_a_staleness_limit_below_the_least_is_refused_by_name_and_bound(data_dir: Path) -> None:
+    path = data_dir / config.CONFIG_FILE
+    path.write_text(f"{CONFIG_TOML}\n[staleness]\nnws_alerts_minutes = 2\n", encoding="utf-8")
+    with pytest.raises(config.ConfigError) as caught:
+        config.load(data_dir)
+    assert str(caught.value) == (
+        "config.toml: staleness.nws_alerts_minutes: Input should be greater than or equal to 3"
+    )
+
+
+def _dated(body: Any, date: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    return lambda request: httpx2.Response(200, json=body, headers={"Date": date})
+
+
+ENDED_AT_2200 = feature(
+    ["/O.CON.KOUN.TO.W.0042.000000T0000Z-261205T2200Z/"],
+    ends="2026-12-05T16:00:00-06:00",
+    expires="2026-12-05T16:00:00-06:00",
+)
+
+
+@pytest.mark.anyio
+async def test_a_wall_clock_far_off_the_apis_is_not_trusted(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The Pi's clock is five hours behind before NTP syncs; by the API's clock this
+    # warning ended an hour ago.
+    caplog.set_level(logging.INFO, logger="stormhook")
+    for _ in range(2):
+        feed.responses.append(_dated(collection(ENDED_AT_2200), "Sat, 05 Dec 2026 23:00:00 GMT"))
+    feed.responses.append(_dated(collection(), "Sat, 05 Dec 2026 18:00:30 GMT"))
+    poller = poller_for(data_dir, feed, now=NOW - timedelta(hours=5))
+    assert await poller.poll_once() == []
+    assert await poller.poll_once() == []
+    assert await poller.poll_once() == []
+    await poller.aclose()
+    messages = [r.getMessage() for r in caplog.records]
+    assert (
+        messages.count(
+            "The system clock is 300 minutes off the NWS API's; judging alerts by the API's time"
+        )
+        == 1
+    )
+    assert "The system clock agrees with the NWS API again" in messages
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("date", ["not a date", "Sat, 05 Dec 2026 23:00:00 -0000"])
+async def test_a_date_that_cannot_be_trusted_leaves_the_wall_clock(
+    data_dir: Path, feed: Feed, date: str
+) -> None:
+    feed.responses.append(_dated(collection(feature([TOR])), date))
+    poller = poller_for(data_dir, feed)
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_wait_counts_from_the_end_of_the_request(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Saving the state takes twenty seconds; the next request is still thirty seconds
+    # after the last one ended, not fifty.
+    elapsed = [0.0]
+    waits: list[float] = []
+
+    def slow_write(path: Path, text: str, *, private: bool) -> None:
+        elapsed[0] += 20.0
+        storage.write_atomic(path, text, private=private)
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("stormhook.poller.write_atomic", slow_write)
+    monkeypatch.setattr("stormhook.poller.asyncio.sleep", sleep)
+    feed.queue(collection(feature([TOR])))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(
+        config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    assert waits == [POLL_SECONDS - 20.0]
+
+
+def test_an_app_with_a_poller_cannot_start_twice(data_dir: Path, feed: Feed) -> None:
+    for _ in range(50):
+        feed.fail()
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0.01)
+    app = create_app(poller)
+    with TestClient(app):
+        pass
+    with pytest.raises(RuntimeError, match="once"), TestClient(app):
+        pass

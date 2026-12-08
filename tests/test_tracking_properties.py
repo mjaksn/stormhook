@@ -62,6 +62,8 @@ class Shape:
     # Other events its VTEC lists as live, with the end it gives each.
     lists: tuple[tuple[str, datetime | None], ...] = ()
     readable: bool = True
+    # The message's own ends, where it is not its event's end.
+    message_end: datetime | None = None
 
     @property
     def message_id(self) -> str:
@@ -80,6 +82,7 @@ class Shape:
     def feature(self) -> dict[str, Any]:
         sent = self.sent.isoformat() if self.readable else "not a time"
         parameters: dict[str, Any] = {"VTEC": list(self.vtec)} if self.vtec else {}
+        ends = self.message_end or self.end
         return {
             "id": f"https://api.weather.gov/alerts/{self.message_id}",
             "type": "Feature",
@@ -91,7 +94,7 @@ class Shape:
                 "effective": sent,
                 "onset": sent,
                 "expires": self.expires.isoformat(),
-                "ends": self.end.isoformat() if self.end else None,
+                "ends": ends.isoformat() if ends else None,
                 "status": "Actual",
                 "messageType": "Cancel" if self.ending else "Alert",
                 "severity": "Extreme",
@@ -163,6 +166,22 @@ LASTING = Shape(
     "KOUN.SV.W.0101.2026",
     lists=((TO, at(5, 23, 30)),),
 )
+# The tornado warning in a message that also lists a severe thunderstorm warning
+# ending sooner, and whose own ends follows that one.
+PAIR = Shape(
+    "pair",
+    "Tornado Warning",
+    at(5, 22, 52),
+    at(6, 0, 10),
+    at(6, 0, 10),
+    (
+        "/O.CON.KOUN.TO.W.0042.000000T0000Z-261206T0010Z/",
+        "/O.CON.KOUN.SV.W.0102.000000T0000Z-261205T2330Z/",
+    ),
+    TO,
+    lists=(("KOUN.SV.W.0102.2026", at(5, 23, 30)),),
+    message_end=at(5, 23, 30),
+)
 UNREADABLE = Shape(
     "unreadable",
     "Tornado Warning",
@@ -197,6 +216,7 @@ SHAPES = {
         FAR,
         SEVERE,
         LASTING,
+        PAIR,
         UNREADABLE,
         FLOOD,
         STATEMENT,
@@ -221,6 +241,7 @@ RESPONSES: dict[str, tuple[Shape, ...]] = {
     "cut+resumed": (CUT, RESUMED),
     "severe": (SEVERE,),
     "lasting": (LASTING,),
+    "pair": (PAIR,),
     "first+unreadable": (FIRST, UNREADABLE),
     "extended+unreadable": (EXTENDED, UNREADABLE),
     "unreadable": (UNREADABLE,),

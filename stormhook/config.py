@@ -126,7 +126,9 @@ class Units(_Model):
 
 # The shortest limit for NWS alerts. Two failed fetches in a row put up to 165
 # seconds between good ones (three waits of 30 seconds, each followed by a fetch of
-# up to 25), which is a couple of dropped requests and not a stale source.
+# up to 25), which is a couple of dropped requests and not a stale source. A wait
+# counts from the end of the request, so saving the state after a good one does not
+# add to it while the save takes less than the wait.
 NWS_ALERTS_MINUTES_MIN = 3
 
 

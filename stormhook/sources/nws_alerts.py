@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import email.utils
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -146,6 +147,7 @@ async def fetch(
     longitude: float,
     contact: str,
     deadline: float = 25.0,
+    served: list[datetime] | None = None,
 ) -> Any:
     """Fetch the active alerts for a point and return the decoded GeoJSON.
 
@@ -153,6 +155,9 @@ async def fetch(
     for a request that takes longer than ``deadline`` seconds in all. The client's
     own timeouts apply to each read, so a server sending a byte at a time would
     otherwise hold a poll, and the staleness check after it, for ever.
+
+    ``served`` collects the time the response gives in its ``Date`` header, when it
+    gives one with a zone, so the caller can check its own clock against it.
     """
     try:
         async with asyncio.timeout(deadline):
@@ -185,7 +190,20 @@ async def fetch(
         and isinstance(body.get("features"), list)
     ):
         raise FetchError("the response was not a FeatureCollection")
+    if served is not None and (when := _http_date(response.headers.get("Date"))):
+        served.append(when)
     return body
+
+
+def _http_date(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    # "-0000" says the zone is unknown, which is no use for checking a clock.
+    return parsed if parsed.tzinfo is not None else None
 
 
 def parse(
@@ -291,7 +309,14 @@ def _item(
         # The messages named are this message's, whichever of its events they were
         # about, so they date an event only when it is the message's one event.
         sole = len(vtec) == 1
-        if ends_at is None:
+        if len(live) > 1:
+            # The message's own ends may be another of its events'. The item is this
+            # event, so it ends when this event does, or never for no end; a string
+            # whose end cannot be read leaves the message's.
+            own = _vtec_time(v["ends"])
+            if own is not None or v["ends"] == _NO_TIME:
+                ends_at = own
+        elif ends_at is None:
             # The API has given ``ends`` whenever the VTEC string states an end;
             # this is the backstop for a message where it does not.
             ends_at = _vtec_time(v["ends"])

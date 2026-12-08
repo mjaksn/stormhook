@@ -11,7 +11,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx2
@@ -34,6 +34,9 @@ TIMEOUT_SECONDS = 20.0
 # The whole request, beyond any one read; longer than a read's own timeout so a
 # plain stall is reported as that, and shorter than the interval.
 DEADLINE_SECONDS = 25.0
+# How far the wall clock may be from the API's before the API's is used instead. The
+# alerts are cached for seconds, so a Date this old is never the cache's doing.
+CLOCK_TOLERANCE = timedelta(minutes=5)
 
 log = logging.getLogger("stormhook.nws_alerts")
 
@@ -83,6 +86,9 @@ class AlertsPoller:
         # monotonic clock, since the wall clock steps when NTP first syncs, and a
         # Raspberry Pi has no clock of its own to start from.
         self._fresh_at = monotonic()
+        # When the last request ended, which the wait before the next counts from.
+        self._answered = self._fresh_at
+        self._clock_off = False
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
@@ -106,15 +112,24 @@ class AlertsPoller:
         A failed fetch raises :class:`FetchError` and changes nothing. Only good
         responses count towards an alert ending; :func:`stormhook.tracking.diff` has
         the rule.
+
+        Alerts are judged by the wall clock, unless it is more than
+        :data:`CLOCK_TOLERANCE` from the time the API gives, as a Raspberry Pi's is
+        until NTP first syncs; then by the API's.
         """
-        body = await nws_alerts.fetch(
-            self._client,
-            latitude=self._latitude,
-            longitude=self._longitude,
-            contact=self._contact,
-            deadline=DEADLINE_SECONDS,
-        )
-        now = self._clock()
+        served: list[datetime] = []
+        try:
+            body = await nws_alerts.fetch(
+                self._client,
+                latitude=self._latitude,
+                longitude=self._longitude,
+                contact=self._contact,
+                deadline=DEADLINE_SECONDS,
+                served=served,
+            )
+        finally:
+            self._answered = self._monotonic()
+        now = self._now(served[0] if served else None)
         skipped: list[str] = []
         extra: list[str] = []
         over: dict[str, AlertItem] = {}
@@ -209,7 +224,11 @@ class AlertsPoller:
         return self._monotonic() - self._fresh_at > limit
 
     async def run(self) -> None:
-        """Poll until cancelled. No single failure stops the loop."""
+        """Poll until cancelled. No single failure stops the loop.
+
+        Each request is made the interval after the last one ended, so the time a good
+        poll spends saving its state does not widen the gap between requests.
+        """
         while True:
             try:
                 await self.poll_once()
@@ -222,11 +241,28 @@ class AlertsPoller:
             else:
                 self._succeeded()
             self._check_staleness()
-            await asyncio.sleep(self._interval)
+            waited = self._monotonic() - self._answered
+            await asyncio.sleep(max(0.0, self._interval - waited))
 
     async def aclose(self) -> None:
         """Release the HTTP client."""
         await self._client.aclose()
+
+    def _now(self, api: datetime | None) -> datetime:
+        now = self._clock()
+        if api is not None and abs(api - now) > CLOCK_TOLERANCE:
+            if not self._clock_off:
+                log.warning(
+                    "The system clock is %d minutes off the NWS API's; judging alerts by"
+                    " the API's time",
+                    round(abs(api - now).total_seconds() / 60),
+                )
+            self._clock_off = True
+            return api
+        if api is not None and self._clock_off:
+            log.info("The system clock agrees with the NWS API again")
+            self._clock_off = False
+        return now
 
     def _report(self, change: Change) -> None:
         item = change.item
