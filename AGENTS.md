@@ -329,6 +329,8 @@ home) and check, among the rules, that no secret reaches an error message, a `re
 `config.toml`. The start-up tests run `python -m stormhook` as a subprocess only where
 it exits before serving (a bad `--data-dir`, an invalid file), and call `load_settings`
 directly for the rest, checking that the log names what is missing and never a value.
+One runs `main` through the real uvicorn server with an application whose start-up
+fails, to check that the process ends with an error.
 The alerts tests never touch the network: NWS responses are built in the test from
 invented values in the shape of a live one, served by httpx2's `MockTransport`, with an
 injected clock. The tracking property tests (`tests/test_tracking_properties.py`) walk

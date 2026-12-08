@@ -9,10 +9,11 @@ Where the rules leave a choice open, a property takes the reading that cannot bl
 the code for it: a message possibly outranked is not required to start anything, and
 one surely outranked must not.
 
-Not covered: identities across New Year; the choice among several events named for
-the same significance; and the poller's file and network failures. Every message
-here expires at its own end, so a response listing one whose end has passed lists it
-after its expiry.
+Not covered: identities across New Year; the choice among several events named for the
+same significance; the poller's file and network failures; and judging by the API's
+clock when the system's is far off, since the driver is given the time directly. Every
+message here expires at its own end, so a response listing one whose end has passed
+lists it after its expiry.
 """
 
 import json
