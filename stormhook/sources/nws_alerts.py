@@ -200,7 +200,8 @@ def _http_date(value: str | None) -> datetime | None:
         return None
     try:
         parsed = email.utils.parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
+        # OverflowError for a field too large for the C library.
         return None
     # "-0000" says the zone is unknown, which is no use for checking a clock.
     return parsed if parsed.tzinfo is not None else None
@@ -214,6 +215,7 @@ def parse(
     skipped: list[str] | None = None,
     extra: list[str] | None = None,
     over: dict[str, AlertItem] | None = None,
+    listing: list[str] | None = None,
 ) -> dict[str, AlertItem]:
     """Turn a FeatureCollection into the alerts in force at ``now``, keyed by identity.
 
@@ -234,7 +236,9 @@ def parse(
     exception type for each (its text could quote the feed). A feature naming more
     than one live VTEC event stands for one of them, chosen the same way every time;
     ``extra`` collects the identities of the others, which are left out, if the end
-    the feature gives them is still to come.
+    the feature gives them is still to come. ``listing`` collects the same, but also
+    those that came as an alert of their own as well, which are not left out: another
+    alert's word that an event is in force stands beside its own messages.
     """
     unread: list[str] = []
     others: list[str] = []
@@ -274,6 +278,8 @@ def parse(
     if extra is not None:
         # An event that also came as an alert of its own was not left out.
         extra.extend(dict.fromkeys(e for e in others if e not in found))
+    if listing is not None:
+        listing.extend(dict.fromkeys(others))
     return found
 
 

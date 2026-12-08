@@ -183,6 +183,20 @@ PAIR = Shape(
     lists=(("KOUN.SV.W.0102.2026", at(5, 23, 30)),),
     message_end=at(5, 23, 30),
 )
+# One sent after the cut that lists the tornado warning as extended.
+LATE = Shape(
+    "late",
+    "Severe Thunderstorm Warning",
+    at(5, 22, 58),
+    at(6, 1, 0),
+    at(6, 1, 0),
+    (
+        "/O.NEW.KOUN.SV.W.0103.261205T2258Z-261206T0100Z/",
+        "/O.EXT.KOUN.TO.W.0042.000000T0000Z-261206T0100Z/",
+    ),
+    "KOUN.SV.W.0103.2026",
+    lists=((TO, at(6, 1, 0)),),
+)
 UNREADABLE = Shape(
     "unreadable",
     "Tornado Warning",
@@ -218,6 +232,7 @@ SHAPES = {
         SEVERE,
         LASTING,
         PAIR,
+        LATE,
         UNREADABLE,
         FLOOD,
         STATEMENT,
@@ -243,6 +258,7 @@ RESPONSES: dict[str, tuple[Shape, ...]] = {
     "severe": (SEVERE,),
     "lasting": (LASTING,),
     "pair": (PAIR,),
+    "first+late": (FIRST, LATE),
     "first+unreadable": (FIRST, UNREADABLE),
     "extended+unreadable": (EXTENDED, UNREADABLE),
     "unreadable": (UNREADABLE,),
@@ -330,6 +346,7 @@ def _step(state: State, shapes: tuple[Shape, ...], now: datetime, flip: bool) ->
             features.reverse()
         skipped: list[str] = []
         extra: list[str] = []
+        listing: list[str] = []
         over: dict[str, AlertItem] = {}
         current = parse(
             {"type": "FeatureCollection", "features": features},
@@ -338,16 +355,17 @@ def _step(state: State, shapes: tuple[Shape, ...], now: datetime, flip: bool) ->
             skipped=skipped,
             extra=extra,
             over=over,
+            listing=listing,
         )
-        _parsed[seen] = (current, skipped, extra, over)
-    current, skipped, extra, over = _parsed[seen]
+        _parsed[seen] = (current, skipped, listing, over)
+    current, skipped, listing, over = _parsed[seen]
     result = diff(
         state.items,
         current,
         now=now,
         missing=state.missing,
         complete=not skipped,
-        listed=set(state.items).intersection(extra),
+        listed=set(state.items).intersection(listing),
         ended=state.ended,
         returning=state.returning,
         over=over,
@@ -387,18 +405,28 @@ def view(state: State) -> tuple[object, ...]:
 
 
 Seen = list[tuple[datetime, Shape]]
+# When each event last ended, as the walk saw it.
+Ends = dict[str, datetime]
 
 
-def outranked(shape: Shape, seen: Seen, now: datetime, *, surely: bool = True) -> bool:
+def outranked(
+    shape: Shape,
+    seen: Seen,
+    now: datetime,
+    *,
+    surely: bool = True,
+    ends: Ends | None = None,
+) -> bool:
     """Whether a later message of the event that is over outranks this one.
 
     Surely for a day after it was first listed, and after that for as long as it or
     older messages of the event go on being listed less than half a day apart: the
     memory of it is renewed only once half of it is left, so the state is not
     rewritten on every response. Perhaps for as long as it is remembered at all: that
-    memory runs from when the event ended, which can be later than when the message
-    was listed. Never once a message sent after it has been seen: that is the event's
-    latest word.
+    memory runs from when the event ended (``ends``, as observed), or from a later
+    listing of the event that renewed it, for a day, or until the message expires if
+    that is later. Never once a message sent after it has been seen: that is the
+    event's latest word.
     """
     for when, later in seen:
         if not (
@@ -411,8 +439,22 @@ def outranked(shape: Shape, seen: Seen, now: datetime, *, surely: bool = True) -
         if any(s.key == shape.key and not s.ending and s.sent > later.sent for _, s in seen):
             continue
         first = min(t for t, s in seen if s is later)
-        if now - first < REMEMBER_ENDED or not surely:
+        if now - first < REMEMBER_ENDED:
             return True
+        if not surely:
+            # Listed in this response, it outranks the older one here and now.
+            if any(t == now for t, s in seen if s is later):
+                return True
+            # Otherwise only the memory of it can: that starts when the event ends, and
+            # only a listing of the event renews it. It lasts a day from the latest of
+            # those, or to its message's expiry if that is later.
+            mine = [t for t, s in seen if s.key == shape.key and s.sent <= later.sent]
+            ended_at = (ends or {}).get(later.identity, first)
+            renewed = max([t for t in mine if t < now] + [ended_at])
+            expiry = max(s.expires for _, s in seen if s.key == shape.key and s.sent == later.sent)
+            if now < max(renewed + REMEMBER_ENDED, expiry):
+                return True
+            continue
         since = {t for t, s in seen if t > when and s.key == shape.key and s.sent <= later.sent}
         chain = [when, *sorted(since)]
         if chain[-1] == now and all(b - a < REMEMBER_ENDED / 2 for a, b in pairwise(chain)):
@@ -482,15 +524,23 @@ def check(before: State, poll: Poll, now: datetime, seen: Seen) -> list[str]:
     return found
 
 
+def ended(ends: Ends, poll: Poll, now: datetime) -> Ends:
+    """Add the events this poll ended to ``ends``."""
+    return {**ends, **{c.item.id: now for c in poll.changes if c.transition == "ended"}}
+
+
 def _name(item: AlertItem) -> str:
     return item.message_id.removeprefix(PREFIX)
 
 
-def settle(after: Poll, shapes: tuple[Shape, ...], now: datetime, seen: Seen) -> list[str]:
+def settle(
+    before: State, after: Poll, shapes: tuple[Shape, ...], now: datetime, seen: Seen, ends: Ends
+) -> list[str]:
     """Problems that show when the same response is listed again and again.
 
     Twice more for a complete response; for one with an unreadable alert, until
-    stormhook has given up waiting for it.
+    stormhook has given up waiting for it. ``before`` is the state the poll started
+    from, and ``ends`` when each event last ended, this poll included.
     """
     found = []
     state = after.state
@@ -499,10 +549,11 @@ def settle(after: Poll, shapes: tuple[Shape, ...], now: datetime, seen: Seen) ->
         found += check(state, poll, now, seen)
         if i == 0 and not state.missing and not state.returning and poll.changes:
             found.append(f"repeat: listed again, {sign(poll.changes)}")
+        ends = ended(ends, poll, now)
         state = poll.state
     listed = [s for s in shapes if s.readable and not s.ending and not s.over(now)]
     # Each judged the way that cannot blame the code for a choice the rules leave open.
-    surely = [s for s in listed if not outranked(s, seen, now, surely=False)]
+    surely = [s for s in listed if not outranked(s, seen, now, surely=False, ends=ends)]
     perhaps = [s for s in listed if not outranked(s, seen, now)]
     listing = {s.identity for s in perhaps}
     listing |= {
@@ -515,9 +566,10 @@ def settle(after: Poll, shapes: tuple[Shape, ...], now: datetime, seen: Seen) ->
             found.append(f"stuck: {key} still tracked with nothing live listing it")
     if not after.complete:
         return found
-    for key, item in after.state.items.items():
+    for key, item in {**before.items, **after.state.items}.items():
         # Listed by another alert as in force, and not ended by a later message of its
-        # own that is over, it stays.
+        # own that is over, it stays: whether it was tracked before this poll or only
+        # after it.
         kept_by = [
             s
             for s in shapes
@@ -566,6 +618,7 @@ def walk() -> Iterator[Problem]:
         seen: Seen,
         path: tuple[str, ...],
         fresh: bool,
+        ends: Ends,
     ) -> Iterator[Problem]:
         times, responses = plan
         depth = sum(1 for p in path if p != "restart")
@@ -577,22 +630,25 @@ def walk() -> Iterator[Problem]:
             # The counts of misses and what was held back are not saved, by design.
             if view(again)[::2] != view(state)[::2]:
                 yield Problem("restart: state changed by saving and loading", path)
-            yield from go(plan, again, seen, (*path, "restart"), False)
+            yield from go(plan, again, seen, (*path, "restart"), False, ends)
         for name, shapes in responses.items():
             here = (*path, f"{now:%d %H:%M:%S} {name}")
             known = seen + [(now, s) for s in shapes if s.readable]
             poll = step(state, shapes, now)
             flipped = step(state, shapes, now, flip=True)
-            for rule in check(state, poll, now, known) + settle(poll, shapes, now, known):
+            now_ended = ended(ends, poll, now)
+            found = check(state, poll, now, known)
+            found += settle(state, poll, shapes, now, known, now_ended)
+            for rule in found:
                 yield Problem(rule, here)
             if sign(poll.changes) != sign(flipped.changes) or view(poll.state) != view(
                 flipped.state
             ):
                 yield Problem("order of features changed the result", here)
-            yield from go(plan, poll.state, known, here, fresh)
+            yield from go(plan, poll.state, known, here, fresh, now_ended)
 
     for plan in PLANS:
-        yield from go(plan, EMPTY, [], (), True)
+        yield from go(plan, EMPTY, [], (), True, {})
 
 
 def summarise(problems: list[Problem]) -> str:

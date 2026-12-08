@@ -109,11 +109,12 @@ def diff(
     it stays tracked, and the miss is counted. A product keyed by its own message
     has no later message, and expires regardless.
 
-    ``listed`` names tracked items the response still lists, but only inside
-    another alert's message, with an end still to come. They are in force, so they
-    count as present: they do not end, not even by the end time on the tracked copy,
-    which that message may have extended, and their count of misses starts again.
-    Only a newer message of their own in ``over`` ends them.
+    ``listed`` names tracked items the response lists inside another alert's message,
+    with an end still to come, whether or not it also lists an older message of their
+    own. They are in force, so they count as present: they do not end, not even by
+    the end time on the tracked copy, which that message may have extended, and their
+    count of misses starts again. Only a newer message of their own in ``over`` ends
+    them.
 
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with one there that was sent later has expired, and ends
@@ -160,9 +161,10 @@ def diff(
         elif newer(item, before):
             changes.append(Change("updated", item))
             tracked[key] = item
-        elif before.issued_at > item.issued_at and before.is_over(now):
+        elif before.issued_at > item.issued_at and before.is_over(now) and key not in listed:
             # Only an older message is still listed, and the tracked one's end has
-            # passed.
+            # passed. Not when another alert lists it as in force: that may be a later
+            # word, and the older message says nothing against it.
             count = misses.get(key, 0) + 1
             if sure(count):
                 changes.append(Change("ended", before, "expired"))

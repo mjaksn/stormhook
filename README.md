@@ -36,7 +36,7 @@ exception is a start at which `nws-alerts.point` cannot be read: the state is ke
 so after a move made at the same time the old location's alerts are reported ended.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
-alerts has succeeded for longer than `staleness.nws_alerts_minutes` (at least 3), it
+alerts has succeeded for longer than `staleness.nws_alerts_minutes` (3 to 10080), it
 answers 503 with `"status": "stale"`, so Docker marks the container unhealthy. If an
 enabled trigger watches NWS alerts but they cannot be polled, because the location or
 the contact address is not set, it answers 503 with `"status": "not polling"`. If

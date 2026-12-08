@@ -132,6 +132,7 @@ class AlertsPoller:
         now = self._now(served[0] if served else None)
         skipped: list[str] = []
         extra: list[str] = []
+        listing: list[str] = []
         over: dict[str, AlertItem] = {}
         current = nws_alerts.parse(
             body,
@@ -142,6 +143,7 @@ class AlertsPoller:
             skipped=skipped,
             extra=extra,
             over=over,
+            listing=listing,
         )
         # Each once per new pattern, not every 30 seconds while it lasts, and not
         # again because the feed listed the same things in another order.
@@ -160,9 +162,9 @@ class AlertsPoller:
                 ", ".join(extra),
             )
         self._skipped, self._extra = skipped, extra
-        # A tracked event now listed only inside another alert, with an end still to
-        # come, is still in force, so it cannot end as gone; the others still can.
-        listed = set(self.items).intersection(extra)
+        # A tracked event another alert lists with an end still to come is still in
+        # force, so it cannot end, whatever older message of its own is also listed.
+        listed = set(self.items).intersection(listing)
         result = diff(
             self.items,
             current,

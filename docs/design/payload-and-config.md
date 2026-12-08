@@ -1,9 +1,13 @@
 # Payload and configuration
 
-Status: **design, decided 2026-12-04; nothing here is built yet.** It turns the
-decisions in `AGENTS.md` and the findings in `docs/research/` into a concrete payload
-schema and configuration model. The decisions it rests on are listed at the end. Field
-names and examples are still open to change until the code that produces them lands.
+Status: **design, decided 2026-12-04; partly built.** The `nws.alerts` item, its
+identity and ending rules, the alert state files and the `[staleness]` limits are built
+(`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`), and
+stormhook logs what each `nws.alerts` trigger would report; no payload is sent yet, and
+nothing else here is built. It turns the decisions in `AGENTS.md` and the findings in
+`docs/research/` into a concrete payload schema and configuration model. The decisions
+it rests on are listed at the end. Field names and examples are still open to change
+until the code that produces them lands.
 
 ## The model in one paragraph
 
@@ -160,10 +164,11 @@ also carries a `local_date` in the location's time zone.
   one may be the alert's latest update and may have extended it, until ten such
   responses in a row (about five minutes) have counted against the alert; one malformed
   alert that stays in the feed cannot keep every other alert in force for ever. A
-  tracked event the response lists only inside another alert's message counts as present
+  tracked event the response lists inside another alert's message counts as present
   while the end that message gives it is still to come, even past the end time on the
-  copy tracked, since that message may have extended it, and even when that alert's own
-  event is over. Once the end it gives has passed, it no longer counts.
+  copy tracked, since that message may have extended it, even when that alert's own
+  event is over, and even when the response also lists an older message of the event's
+  own. Once the end it gives has passed, it no longer counts.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored rather
   than rolling the alert back. Of two segments sent together that both cover the point,
@@ -391,6 +396,7 @@ length = "in"
 [staleness]
 # How long a source may go without a successful fetch before the failure email.
 # At least 3 for NWS alerts: two failed fetches in a row are not a stale source.
+# At most 10080 (a week) for any source.
 nws_alerts_minutes = 10
 nws_forecast_minutes = 180
 spc_outlook_minutes = 120

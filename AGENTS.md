@@ -300,7 +300,7 @@ mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 260 passed on Linux; 254 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 266 passed on Linux; 260 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -328,9 +328,11 @@ invented values (example.com hosts, made-up webhook ids, a public place rather t
 home) and check, among the rules, that no secret reaches an error message, a `repr` or
 `config.toml`. The start-up tests run `python -m stormhook` as a subprocess only where
 it exits before serving (a bad `--data-dir`, an invalid file), and call `load_settings`
-directly for the rest, checking that the log names what is missing and never a value.
-One runs `main` through the real uvicorn server with an application whose start-up
-fails, to check that the process ends with an error.
+and `make_poller` directly, checking that the log names what is missing and never a
+value. The exit paths after that (polling stopped, Ctrl-C, a server that never started,
+what the application is told about triggers) run `main` in the test process with a
+stand-in for `uvicorn.Server`; one runs it through the real uvicorn server with an
+application whose start-up fails, to check that the process ends with an error.
 The alerts tests never touch the network: NWS responses are built in the test from
 invented values in the shape of a live one, served by httpx2's `MockTransport`, with an
 injected clock. The tracking property tests (`tests/test_tracking_properties.py`) walk

@@ -130,15 +130,18 @@ class Units(_Model):
 # counts from the end of the request, so saving the state after a good one does not
 # add to it while the save takes less than the wait.
 NWS_ALERTS_MINUTES_MIN = 3
+# The longest limit for any source: a week. Far past any use, and an integer too
+# large for a float would pass and then fail every staleness check.
+STALENESS_MINUTES_MAX = 7 * 24 * 60
 
 
 class Staleness(_Model):
     """How long each source may go without a successful fetch before it is reported."""
 
-    nws_alerts_minutes: int = Field(default=10, ge=NWS_ALERTS_MINUTES_MIN)
-    nws_forecast_minutes: int = Field(default=180, ge=1)
-    spc_outlook_minutes: int = Field(default=120, ge=1)
-    spc_md_minutes: int = Field(default=30, ge=1)
+    nws_alerts_minutes: int = Field(default=10, ge=NWS_ALERTS_MINUTES_MIN, le=STALENESS_MINUTES_MAX)
+    nws_forecast_minutes: int = Field(default=180, ge=1, le=STALENESS_MINUTES_MAX)
+    spc_outlook_minutes: int = Field(default=120, ge=1, le=STALENESS_MINUTES_MAX)
+    spc_md_minutes: int = Field(default=30, ge=1, le=STALENESS_MINUTES_MAX)
 
 
 class Target(_Model):

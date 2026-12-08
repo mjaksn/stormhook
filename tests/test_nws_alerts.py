@@ -1259,13 +1259,19 @@ def test_a_cancellation_without_vtec_does_not_start() -> None:
 # Fixes from the ninth review
 
 
-def test_an_undecodable_point_file_keeps_the_state_and_starts(
+@pytest.mark.anyio
+async def test_an_undecodable_point_file_keeps_the_state_and_starts(
     data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
 ) -> None:
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    assert summary(await first.poll_once()) == [("started", KEY, None)]
+    await first.aclose()
     (data_dir / POINT_FILE).write_bytes(b"\xff\xfe")
     poller = poller_for(data_dir, feed)
-    assert poller.items == {}
+    assert list(poller.items) == [KEY]
     assert f"Could not read {POINT_FILE} (UnicodeDecodeError)" in caplog.text
+    await poller.aclose()
 
 
 def test_an_event_listed_inside_another_alert_does_not_expire_on_its_old_end() -> None:
@@ -2217,24 +2223,32 @@ async def test_a_wall_clock_far_off_the_apis_is_not_trusted(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("date", ["not a date", "Sat, 05 Dec 2026 23:00:00 -0000"])
+@pytest.mark.parametrize("date", ["not a date", "Sat, 05 Dec 2026 18:00:00 -0000"])
 async def test_a_date_that_cannot_be_trusted_leaves_the_wall_clock(
-    data_dir: Path, feed: Feed, date: str
+    data_dir: Path, feed: Feed, date: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    feed.responses.append(_dated(collection(feature([TOR])), date))
+    # Five hours behind the wall clock, if it were believed: the warning, over at
+    # 22:00 by the wall clock, would start. The poll must not fail either.
+    caplog.set_level(logging.INFO, logger="stormhook")
+    feed.responses.append(_dated(collection(ENDED_AT_2200), date))
     poller = poller_for(data_dir, feed)
-    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    assert await poller.poll_once() == []
     await poller.aclose()
+    assert "system clock" not in caplog.text
 
 
 @pytest.mark.anyio
 async def test_the_wait_counts_from_the_end_of_the_request(
     data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Saving the state takes twenty seconds; the next request is still thirty seconds
-    # after the last one ended, not fifty.
+    # The request takes five seconds and saving the state twenty; the next request
+    # is thirty seconds after the last one ended, not after it began or after the save.
     elapsed = [0.0]
     waits: list[float] = []
+
+    def slow_feed(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 5.0
+        return feed(request)
 
     def slow_write(path: Path, text: str, *, private: bool) -> None:
         elapsed[0] += 20.0
@@ -2247,7 +2261,7 @@ async def test_the_wait_counts_from_the_end_of_the_request(
     monkeypatch.setattr("stormhook.poller.write_atomic", slow_write)
     monkeypatch.setattr("stormhook.poller.asyncio.sleep", sleep)
     feed.queue(collection(feature([TOR])))
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(slow_feed))
     poller = AlertsPoller(
         config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
     )
@@ -2267,3 +2281,73 @@ def test_an_app_with_a_poller_cannot_start_twice(data_dir: Path, feed: Feed) -> 
         pass
     with pytest.raises(RuntimeError, match="once"), TestClient(app):
         pass
+
+
+# Fixes from the sixteenth review
+
+
+@pytest.mark.anyio
+async def test_an_older_copy_of_its_own_does_not_hide_a_later_extension(
+    data_dir: Path, feed: Feed
+) -> None:
+    # Tracked on a message that cut it short; then a response lists the first message,
+    # sent before that, beside a severe thunderstorm warning sent after it that lists
+    # the tornado warning as extended to 01:00Z. The extension keeps it in force.
+    cut = feature(
+        ["/O.CON.KOUN.TO.W.0042.000000T0000Z-261205T2320Z/"],
+        message="002",
+        sent="2026-12-05T16:55:00-06:00",
+        expires="2026-12-05T17:20:00-06:00",
+        ends="2026-12-05T17:20:00-06:00",
+    )
+    extension = feature(
+        [
+            "/O.NEW.KOUN.SV.W.0103.261205T2258Z-261206T0100Z/",
+            "/O.EXT.KOUN.TO.W.0042.000000T0000Z-261206T0100Z/",
+        ],
+        event="Severe Thunderstorm Warning",
+        message="sv3",
+        sent="2026-12-05T16:58:00-06:00",
+        expires="2026-12-05T19:00:00-06:00",
+        ends="2026-12-05T19:00:00-06:00",
+    )
+    clock = [datetime(2026, 12, 5, 22, 56, tzinfo=UTC)]
+    feed.queue(collection(feature([TOR]), cut))
+    for _ in range(3):
+        feed.queue(collection(feature([TOR]), extension))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    clock[0] = datetime(2026, 12, 5, 23, 30, tzinfo=UTC)
+    assert summary(await poller.poll_once()) == [("started", "KOUN.SV.W.0103.2026", None)]
+    clock[0] = datetime(2026, 12, 5, 23, 50, tzinfo=UTC)
+    assert await poller.poll_once() == []
+    assert await poller.poll_once() == []
+    await poller.aclose()
+    assert KEY in poller.items
+
+
+@pytest.mark.anyio
+async def test_a_date_too_large_to_read_leaves_the_wall_clock(data_dir: Path, feed: Feed) -> None:
+    feed.responses.append(
+        _dated(collection(feature([TOR])), "Tue, 08 Dec 99999999999999999999 12:00:00 GMT")
+    )
+    poller = poller_for(data_dir, feed)
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    await poller.aclose()
+
+
+@pytest.mark.parametrize(
+    "name", ["nws_alerts_minutes", "nws_forecast_minutes", "spc_outlook_minutes", "spc_md_minutes"]
+)
+def test_a_staleness_limit_above_a_week_is_refused(data_dir: Path, name: str) -> None:
+    # A limit too large for a float would pass and then fail every staleness check.
+    path = data_dir / config.CONFIG_FILE
+    path.write_text(f"{CONFIG_TOML}\n[staleness]\n{name} = 1{'0' * 309}\n", encoding="utf-8")
+    with pytest.raises(config.ConfigError) as caught:
+        config.load(data_dir)
+    assert str(caught.value) == (
+        f"config.toml: staleness.{name}: Input should be less than or equal to 10080"
+    )
+    path.write_text(f"{CONFIG_TOML}\n[staleness]\n{name} = 10080\n", encoding="utf-8")
+    assert getattr(config.load(data_dir).config.staleness, name) == 10080
