@@ -161,7 +161,7 @@ class AlertsPoller:
         )
         for key in sorted(result.returning - self.returning):
             log.info(
-                "Holding back %s: it ended, and is listed again with the same or an older message",
+                "Holding back %s: it has ended, and is listed with the same or an older message",
                 key,
             )
         # Marked before reporting, so a failure from here on still leaves the change
