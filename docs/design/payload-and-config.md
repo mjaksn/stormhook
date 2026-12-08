@@ -142,31 +142,37 @@ also carries a `local_date` in the location's time zone.
   "expired"` as soon as its own end time passes (`ends_at`, or `expires_at` for a
   product without VTEC), including when the first update stormhook sees has already
   moved the end into the past, in which case that update is the item, even while the
-  feed still lists an older message of the event as in force; and with `"gone"` once two
-  good responses in a row have left it out. One response is not enough: a copy that is
-  briefly behind would otherwise end a live warning and start it again a poll later. An
-  older message of an event does not outrank the end time of a later one: once that has
-  passed, the older message does not start the event again however long it stays listed,
-  and a tracked event ends when a response lists only the older message. "Older" and
-  "later" are by sent time alone: segments of one product are sent together, and one of
-  them ending says nothing about another. A response holding an alert stormhook cannot
-  read does not end anything as `"gone"`, nor a VTEC event as `"expired"`, whether on
-  the end time stormhook last saw or on a later message of its own that is over, since
-  the unreadable one may be the alert's latest update and may have extended it, until
-  ten such responses in a row (about five minutes) have counted against the alert; one
-  malformed alert that stays in the feed cannot keep every other alert in force for
-  ever. A tracked event the response lists only inside another alert's message counts as
-  present, even past the end time on the copy tracked, since that message may have
-  extended it, and even when that alert's own event is over.
+  feed still lists an older message of the event as in force, unless stormhook already
+  holds a version sent after that update (the response is then behind, and is taken as
+  listing only the older message); and with `"gone"` once two good responses in a row
+  have left it out. One response is not enough: a copy that is briefly behind would
+  otherwise end a live warning and start it again a poll later. An older message of an
+  event does not outrank the end time of a later one: once that has passed, the older
+  message does not start the event again however long it stays listed, and a tracked
+  event ends when a response lists only the older message. "Older" and "later" are by
+  sent time alone: segments of one product are sent together, and one of them ending
+  says nothing about another. A response holding an alert stormhook cannot read does not
+  end anything as `"gone"`, nor a VTEC event as `"expired"`, whether on the end time
+  stormhook last saw or on a later message of its own that is over, since the unreadable
+  one may be the alert's latest update and may have extended it, until ten such
+  responses in a row (about five minutes) have counted against the alert; one malformed
+  alert that stays in the feed cannot keep every other alert in force for ever. A
+  tracked event the response lists only inside another alert's message counts as present
+  while the end that message gives it is still to come, even past the end time on the
+  copy tracked, since that message may have extended it, and even when that alert's own
+  event is over. Once the end it gives has passed, it no longer counts.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored rather
   than rolling the alert back. Of two segments sent together that both cover the point,
   the item is the one that ends later, and a tracked segment gives way to it with one
   `updated`. An alert that has ended and is listed again with the same or an older
-  message starts again only once two good responses in a row list it, and an older
-  message not at all once the end time of the version that ended has passed. stormhook
-  remembers what has ended for a day, or until its message expires if that is later, and
-  for as long as such an older message goes on being listed.
+  message starts again only once two good responses in a row list it, as the version
+  that ended if that is newer than the message listed, and an older message not at all
+  once the end time of the version that ended has passed. stormhook remembers what has
+  ended for a day, or until its message expires if that is later, and for as long as
+  such an older message goes on being listed. A later message that is over is remembered
+  the same way for an event stormhook was not tracking, and for as long as it is listed,
+  so an older message cannot start an event its own later word has ended.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
 - A message naming more than one live VTEC event (none had in a national snapshot on

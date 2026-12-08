@@ -86,8 +86,8 @@ def diff(
     - ``ended`` remembers what has ended for a day, or until its message expires if
       that is later (:data:`REMEMBER_ENDED`). The same or an older message listed
       again once is held back; listed in two good responses in a row, it has really
-      come back and starts again. ``returning`` names the items held back on the
-      previous response.
+      come back and starts again, as the version it ended with if that is newer.
+      ``returning`` names the items held back on the previous response.
 
     A message sent before the last version of its item does not outrank that
     version's end time once it has passed, however long the feed lists it. It does
@@ -110,14 +110,16 @@ def diff(
     has no later message, and expires regardless.
 
     ``listed`` names tracked items the response still lists, but only inside
-    another alert's message. They are in force, so they count as present: they do
-    not end, not even by the end time on the tracked copy, which that message may
-    have extended, and their count of misses starts again. Only a newer message of
-    their own in ``over`` ends them.
+    another alert's message, with an end still to come. They are in force, so they
+    count as present: they do not end, not even by the end time on the tracked copy,
+    which that message may have extended, and their count of misses starts again.
+    Only a newer message of their own in ``over`` ends them.
 
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with one there that was sent later has expired, and ends
-    with it.
+    with it. For an event not tracked, one there is remembered as if the event had
+    ended with it, and renewed for as long as it is listed, so an older message the
+    feed goes on listing does not start the event.
     """
     changes = []
     tracked: dict[str, AlertItem] = {}
@@ -148,6 +150,10 @@ def diff(
                 if not newer(item, last) and key not in returning:
                     held.add(key)
                     continue
+                if newer(last, item):
+                    # Back on an older message, while the version it ended with is
+                    # still in force: that version is still the latest word on it.
+                    item = last
             recent.pop(key, None)
             changes.append(Change("started", item))
             tracked[key] = item
@@ -181,8 +187,9 @@ def diff(
                 tracked[key] = item
                 still_missing[key] = count
         elif key in listed:
-            # Another alert's message lists it as in force, which outranks the end
-            # time on the copy tracked here: that message may have extended it.
+            # Another alert's message lists it as in force, with an end still to come,
+            # which outranks the end time on the copy tracked here: that message may
+            # have extended it.
             tracked[key] = item
         else:
             over_now = item.is_over(now)
@@ -195,4 +202,17 @@ def diff(
             else:
                 tracked[key] = item
                 still_missing[key] = count
+    for key, latest in (over or {}).items():
+        # An event not tracked whose own message says it is over: remembered, so an
+        # older message is held back. Not a product keyed by its own message, which
+        # has no other.
+        if key in tracked or key in current or latest.vtec_action is None:
+            continue
+        gone = recent.get(key)
+        if gone is None or latest.issued_at > gone.item.issued_at:
+            recent[key] = _remember(latest, now)
+        elif latest.issued_at == gone.item.issued_at and gone.until - now <= REMEMBER_ENDED / 2:
+            # Still listed: renewed, by halves, so the state is not rewritten on every
+            # response.
+            recent[key] = Ended(gone.item, now + REMEMBER_ENDED)
     return Diff(changes, tracked, still_missing, recent, held)

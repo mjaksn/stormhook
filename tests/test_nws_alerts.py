@@ -1955,3 +1955,166 @@ def test_the_shortest_alert_staleness_limit_outlasts_two_failed_fetches(data_dir
     limit(config.NWS_ALERTS_MINUTES_MIN)
     least = config.load(data_dir).config.staleness.nws_alerts_minutes
     assert least == config.NWS_ALERTS_MINUTES_MIN
+
+
+# Fixes from the property tests
+
+SEVERE_NEW = "/O.NEW.KOUN.SV.W.0100.261205T2245Z-261206T0100Z/"
+
+
+def _listing(tornado_end: str) -> dict[str, Any]:
+    # A severe thunderstorm warning in force until 01:00Z that also lists the tornado
+    # warning, with the end it gives it.
+    return feature(
+        [SEVERE_NEW, f"/O.CON.KOUN.TO.W.0042.000000T0000Z-{tornado_end}/"],
+        event="Severe Thunderstorm Warning",
+        message="sv",
+        sent=LATER,
+        expires="2026-12-06T01:00:00+00:00",
+        ends="2026-12-06T01:00:00+00:00",
+    )
+
+
+def test_an_event_listed_inside_another_alert_ends_by_the_end_that_alert_gives_it() -> None:
+    tracked = items_from(feature([TOR]))
+    extra: list[str] = []
+    current = parse(collection(_listing("261205T2255Z")), now=NOW, known=tracked, extra=extra)
+    assert extra == []
+    listed = set(tracked).intersection(extra)
+    once = diff(tracked, current, now=NOW, listed=listed)
+    assert summary(once.changes) == [("started", "KOUN.SV.W.0100.2026", None)]
+    twice = diff(once.tracked, current, now=NOW, missing=once.missing, listed=listed)
+    assert summary(twice.changes) == [("ended", KEY, "gone")]
+
+
+def test_an_event_listed_inside_another_alert_with_no_end_stays() -> None:
+    tracked = items_from(feature([TOR]))
+    extra: list[str] = []
+    parse(collection(_listing("000000T0000Z")), now=NOW, known=tracked, extra=extra)
+    assert extra == [KEY]
+
+
+def _remembered(result: Any, older: dict[str, AlertItem], now: datetime) -> None:
+    # The feed goes on listing only an older message; it must not start the event.
+    for _ in range(3):
+        result = diff(
+            result.tracked, older, now=now, ended=result.ended, returning=result.returning
+        )
+        assert result.changes == []
+
+
+def test_a_later_message_that_is_over_is_remembered_for_an_event_not_tracked() -> None:
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
+    result = diff({}, {}, now=NOW, over=over)
+    assert result.changes == []
+    _remembered(result, items_from(feature([TOR])), NOW)
+
+
+def test_a_later_message_that_is_over_replaces_the_memory_of_an_older_one() -> None:
+    once = diff(items_from(feature([TOR])), {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(gone.changes) == [("ended", KEY, "gone")]
+    over: dict[str, AlertItem] = {}
+    parse(collection(_shortened()), now=NOW, known={}, over=over)
+    result = diff({}, {}, now=NOW, ended=gone.ended, over=over)
+    assert result.changes == []
+    _remembered(result, items_from(feature([TOR])), NOW)
+
+
+def test_the_memory_is_renewed_while_a_later_message_that_is_over_is_listed() -> None:
+    over: dict[str, AlertItem] = {}
+    parse(collection(_shortened()), now=NOW, known={}, over=over)
+    ended = diff(items_from(_long()), {}, now=NOW, over=over)
+    assert summary(ended.changes) == [("ended", KEY, "expired")]
+    later = NOW + timedelta(hours=22)
+    again: dict[str, AlertItem] = {}
+    parse(collection(_shortened()), now=later, known={}, over=again)
+    result = diff({}, {}, now=later, ended=ended.ended, over=again)
+    assert result.changes == []
+    last = NOW + timedelta(hours=25)
+    _remembered(result, parse(collection(_long()), now=last, known={}), last)
+
+
+def test_a_product_without_vtec_that_is_over_is_not_remembered() -> None:
+    over: dict[str, AlertItem] = {}
+    statement = feature(event="Special Weather Statement", expires="2026-12-05T16:50:00-06:00")
+    assert parse(collection(statement), now=NOW, known={}, over=over) == {}
+    assert diff({}, {}, now=NOW, over=over).ended == {}
+
+
+@pytest.mark.anyio
+async def test_a_later_message_that_is_over_is_saved_once_while_listed(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writes: list[str] = []
+
+    def counting(path: Path, text: str, *, private: bool) -> None:
+        writes.append(path.name)
+        storage.write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.poller.write_atomic", counting)
+    for _ in range(3):
+        feed.queue(collection(_shortened()))
+    poller = poller_for(data_dir, feed)
+    writes.clear()
+    for _ in range(3):
+        assert await poller.poll_once() == []
+    await poller.aclose()
+    assert writes.count(STATE_FILE) == 1
+    assert KEY in poller.ended
+
+
+def test_a_lagging_response_does_not_end_an_event_tracked_on_a_later_version() -> None:
+    # Tracked on a message sent after the one that cut the event short; a response
+    # that is behind lists the first message beside the one that cut it short.
+    resumed = items_from(
+        feature(
+            ["/O.EXT.KOUN.TO.W.0042.000000T0000Z-261205T2355Z/"],
+            message="003",
+            sent="2026-12-05T16:57:00-06:00",
+            expires="2026-12-05T17:55:00-06:00",
+            ends="2026-12-05T17:55:00-06:00",
+        )
+    )
+    current = parse(collection(feature([TOR]), _shortened()), now=NOW, known=resumed)
+    assert list(current) == [KEY]
+    result = diff(resumed, current, now=NOW)
+    result = diff(result.tracked, current, now=NOW, missing=result.missing)
+    assert result.changes == []
+    assert result.tracked[KEY].message_id.endswith("test003.001.1")
+
+
+def test_an_event_back_from_an_older_message_keeps_its_later_version() -> None:
+    # Gone while its later version was in force, then listed again, twice, only by a
+    # response that is behind. It starts on the version it had, which the next such
+    # response cannot end.
+    resumed = items_from(
+        feature(
+            ["/O.EXT.KOUN.TO.W.0042.000000T0000Z-261205T2355Z/"],
+            message="003",
+            sent="2026-12-05T16:57:00-06:00",
+            expires="2026-12-05T17:55:00-06:00",
+            ends="2026-12-05T17:55:00-06:00",
+        )
+    )
+    once = diff(resumed, {}, now=NOW)
+    gone = diff(once.tracked, {}, now=NOW, missing=once.missing)
+    assert summary(gone.changes) == [("ended", KEY, "gone")]
+    result = gone
+    changes = []
+    for _ in range(3):
+        known = {k: e.item for k, e in result.ended.items()} | result.tracked
+        over: dict[str, AlertItem] = {}
+        current = parse(collection(feature([TOR]), _shortened()), now=NOW, known=known, over=over)
+        result = diff(
+            result.tracked,
+            current,
+            now=NOW,
+            ended=result.ended,
+            returning=result.returning,
+            over=over,
+        )
+        changes += result.changes
+    assert summary(changes) == [("started", KEY, None)]
+    assert changes[0].item.message_id.endswith("test003.001.1")

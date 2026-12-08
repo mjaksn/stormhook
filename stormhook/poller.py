@@ -145,8 +145,8 @@ class AlertsPoller:
                 ", ".join(extra),
             )
         self._skipped, self._extra = skipped, extra
-        # A tracked event now listed only inside another alert is still in force, so
-        # it cannot end as gone; the others still can.
+        # A tracked event now listed only inside another alert, with an end still to
+        # come, is still in force, so it cannot end as gone; the others still can.
         listed = set(self.items).intersection(extra)
         result = diff(
             self.items,

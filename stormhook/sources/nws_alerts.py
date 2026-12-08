@@ -207,13 +207,16 @@ def parse(
     lists but whose own end time has already passed, so a tracked event can end as
     expired with its latest version rather than being missed. An event with such a
     message is not in force when that message was sent after every message still
-    listing it as live: the later one is the event's own word that it is over.
+    listing it as live: the later one is the event's own word that it is over. Unless
+    a version sent later still is in ``known``: then the response is behind, and the
+    live message is kept for tracking to judge against that version.
 
     A feature that cannot be read is left out rather than failing the rest, so one
     malformed alert cannot hide a tornado warning beside it. ``skipped`` collects the
     exception type for each (its text could quote the feed). A feature naming more
     than one live VTEC event stands for one of them, chosen the same way every time;
-    ``extra`` collects the identities of the others, which are left out.
+    ``extra`` collects the identities of the others, which are left out, if the end
+    the feature gives them is still to come.
     """
     unread: list[str] = []
     others: list[str] = []
@@ -237,10 +240,16 @@ def parse(
             chosen[item.id] = item
     # A later message that is over outranks an older one the feed has not dropped.
     # By sent time alone: segments of one product share theirs, and one segment
-    # ending says nothing about another.
+    # ending says nothing about another. Not when a version sent later still is known:
+    # then both are behind, and the response is too.
     for key, last in past.items():
         live = found.get(key)
-        if live is not None and last.issued_at > live.issued_at:
+        latest = known.get(key)
+        if (
+            live is not None
+            and last.issued_at > live.issued_at
+            and (latest is None or latest.issued_at <= last.issued_at)
+        ):
             del found[key]
     if skipped is not None:
         skipped.extend(unread)
@@ -292,8 +301,10 @@ def _item(
             year = _year(m["action"], m["begins"], base, issued_at, known, named, sole)
             return f"{base}.{year}"
 
-        # Full identities, year included: event numbers restart every January.
-        extra.extend(key(m) for m in live if m is not v)
+        # Full identities, year included: event numbers restart every January. Only
+        # those still in force by the end this message gives them; one whose end has
+        # passed is over by its word, whatever this message's own event is doing.
+        extra.extend(key(m) for m in live if m is not v and not _ended(m, now))
         id_ = key(v)
         office: str | None = v["office"]
         significance: Significance | None = _SIGNIFICANCE.get(v["significance"])
@@ -333,6 +344,11 @@ def _item(
         url=feature.get("id"),
     )
     return item
+
+
+def _ended(m: re.Match[str], now: datetime) -> bool:
+    end = _vtec_time(m["ends"])
+    return end is not None and end <= now
 
 
 def _base(m: re.Match[str]) -> str:

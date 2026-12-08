@@ -299,7 +299,7 @@ mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 197 passed on Linux; 191 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 247 passed on Linux; 241 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -319,20 +319,24 @@ needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins
 
 ## Testing
 
-Tests live in `tests/`. pytest runs with warnings as errors. One test checks that
-the version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version`
-agree, since nothing else keeps them in step. The HTTP tests use FastAPI's
-`TestClient`, which takes `httpx2`. The configuration tests write their own files
-into `tmp_path` from invented values (example.com hosts, made-up webhook ids, a public
-place rather than a home) and check, among the rules, that no secret reaches an error
-message, a `repr` or `config.toml`. The start-up tests run `python -m stormhook` as a
-subprocess only where it exits before serving (a bad `--data-dir`, an invalid file),
-and call `load_settings` directly for the rest, checking that the log names what is
-missing and never a value. The alerts tests never touch the network: NWS responses
-are built in the test from invented values in the shape of a live one, served by
-httpx2's `MockTransport`, with an injected clock. Async tests use anyio's pytest
-plugin, which comes with anyio; they check that the coordinates, the contact address
-and the API's URL never reach the log, on success or failure.
+Tests live in `tests/`. pytest runs with warnings as errors. One test checks that the
+version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version` agree,
+since nothing else keeps them in step. The HTTP tests use FastAPI's `TestClient`, which
+takes `httpx2`. The configuration tests write their own files into `tmp_path` from
+invented values (example.com hosts, made-up webhook ids, a public place rather than a
+home) and check, among the rules, that no secret reaches an error message, a `repr` or
+`config.toml`. The start-up tests run `python -m stormhook` as a subprocess only where
+it exits before serving (a bad `--data-dir`, an invalid file), and call `load_settings`
+directly for the rest, checking that the log names what is missing and never a value.
+The alerts tests never touch the network: NWS responses are built in the test from
+invented values in the shape of a live one, served by httpx2's `MockTransport`, with an
+injected clock. The tracking property tests (`tests/test_tracking_properties.py`) walk
+every short sequence of responses drawn from a set of invented feature shapes and check,
+after each poll, what must hold whatever the feed did; a sample of the sequences also
+runs through the real poller, so the walk cannot drift from it. A new alert rule gets a
+shape or a property there, not only a hand-built scenario. Async tests use anyio's
+pytest plugin, which comes with anyio; they check that the coordinates, the contact
+address and the API's URL never reach the log, on success or failure.
 
 ## Secrets in code
 

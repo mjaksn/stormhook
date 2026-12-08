@@ -1,0 +1,659 @@
+"""Properties of alert tracking that hold for every short sequence of responses.
+
+The scenario tests each build one feed state by hand. These walk every sequence of a
+few responses drawn from a small set of feature shapes, and check after each poll what
+must hold whatever the feed did. What is expected comes from each shape's own times,
+written down here, not from the code under test.
+
+Where the rules leave a choice open, a property takes the reading that cannot blame
+the code for it: a message possibly outranked is not required to start anything, and
+one surely outranked must not.
+
+Not covered: identities across New Year; the choice among several events named for
+the same significance; and the poller's file and network failures. Every message
+here expires at its own end, so a response listing one whose end has passed lists it
+after its expiry.
+"""
+
+import json
+import random
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import cached_property
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+
+from stormhook import config
+from stormhook.poller import AlertsPoller
+from stormhook.sources.nws_alerts import AlertItem, parse
+from stormhook.tracking import GIVE_UP_MISSES, REMEMBER_ENDED, Change, Ended, diff
+
+
+def at(day: int, hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, minute, second, tzinfo=UTC)
+
+
+TO = "KOUN.TO.W.0042.2026"
+SV = "KOUN.SV.W.0100.2026"
+FL = "KOUN.FL.W.0012.2026"
+PREFIX = "urn:oid:2.49.0.1.840.0.prop."
+
+
+@dataclass(frozen=True)
+class Shape:
+    """One feature the feed may list, with the facts the properties are judged by."""
+
+    name: str
+    event: str
+    sent: datetime
+    expires: datetime
+    # Its own event's end; None for "until further notice" or no VTEC.
+    end: datetime | None
+    vtec: tuple[str, ...] = ()
+    # Its own event's identity; None for a product keyed by its message.
+    key: str | None = None
+    ending: bool = False
+    # Other events its VTEC lists as live, with the end it gives each.
+    lists: tuple[tuple[str, datetime | None], ...] = ()
+    readable: bool = True
+
+    @property
+    def message_id(self) -> str:
+        return PREFIX + self.name
+
+    @property
+    def identity(self) -> str:
+        return self.key or self.message_id
+
+    def over(self, now: datetime) -> bool:
+        if not self.vtec:
+            return self.expires <= now
+        return self.end is not None and self.end <= now
+
+    @cached_property
+    def feature(self) -> dict[str, Any]:
+        sent = self.sent.isoformat() if self.readable else "not a time"
+        parameters: dict[str, Any] = {"VTEC": list(self.vtec)} if self.vtec else {}
+        return {
+            "id": f"https://api.weather.gov/alerts/{self.message_id}",
+            "type": "Feature",
+            "geometry": None,
+            "properties": {
+                "id": self.message_id,
+                "areaDesc": "Example County, OK",
+                "sent": sent,
+                "effective": sent,
+                "onset": sent,
+                "expires": self.expires.isoformat(),
+                "ends": self.end.isoformat() if self.end else None,
+                "status": "Actual",
+                "messageType": "Cancel" if self.ending else "Alert",
+                "severity": "Extreme",
+                "certainty": "Observed",
+                "urgency": "Immediate",
+                "event": self.event,
+                "headline": f"{self.event} issued by NWS Example",
+                "description": "An invented storm over an invented town.",
+                "instruction": "Take shelter.",
+                "parameters": parameters,
+            },
+        }
+
+
+def _tornado(name: str, action: str, sent: datetime, end: datetime, vtec_end: str) -> Shape:
+    begins = "261205T2240Z" if action == "NEW" else "000000T0000Z"
+    return Shape(
+        name,
+        "Tornado Warning",
+        sent,
+        end,
+        end,
+        (f"/O.{action}.KOUN.TO.W.0042.{begins}-{vtec_end}/",),
+        TO,
+        ending=action == "CAN",
+    )
+
+
+# One tornado warning's messages: issued, extended, then cut short by a later one.
+FIRST = _tornado("first", "NEW", at(5, 22, 40), at(5, 23, 40), "261205T2340Z")
+EXTENDED = _tornado("extended", "CON", at(5, 22, 50), at(6, 0, 10), "261206T0010Z")
+CUT = _tornado("cut", "CON", at(5, 22, 55), at(5, 23, 20), "261205T2320Z")
+# Segments sent with the extension: one ending later, one ending soon. Their names
+# sort on either side of the extension's, so a choice by message id is wrong once.
+BROAD = _tornado("broad", "CON", at(5, 22, 50), at(6, 0, 30), "261206T0030Z")
+SHORT = _tornado("short", "CON", at(5, 22, 50), at(5, 23, 5), "261205T2305Z")
+# And one ending with it, the same in all but its message id.
+TWIN = _tornado("twin", "CON", at(5, 22, 50), at(6, 0, 10), "261206T0010Z")
+CANCEL = _tornado("cancel", "CAN", at(5, 22, 58), at(6, 0, 10), "261206T0010Z")
+# A message sent after the cut that puts the event back in force for days.
+RESUMED = _tornado("resumed", "EXT", at(5, 22, 58), at(9, 0, 0), "261209T0000Z")
+# A first message whose own end is days away, for sequences that last days.
+FAR = _tornado("far", "NEW", at(5, 22, 40), at(9, 0, 0), "261209T0000Z")
+# Another warning whose message also lists the tornado warning as live.
+SEVERE = Shape(
+    "severe",
+    "Severe Thunderstorm Warning",
+    at(5, 22, 45),
+    at(5, 23, 50),
+    at(5, 23, 50),
+    (
+        "/O.NEW.KOUN.SV.W.0100.261205T2245Z-261205T2350Z/",
+        "/O.CON.KOUN.TO.W.0042.000000T0000Z-261206T0010Z/",
+    ),
+    SV,
+    lists=((TO, at(6, 0, 10)),),
+)
+# One still in force itself that gives the tornado warning an end which passes first.
+LASTING = Shape(
+    "lasting",
+    "Severe Thunderstorm Warning",
+    at(5, 22, 45),
+    at(6, 1, 0),
+    at(6, 1, 0),
+    (
+        "/O.NEW.KOUN.SV.W.0101.261205T2245Z-261206T0100Z/",
+        "/O.CON.KOUN.TO.W.0042.000000T0000Z-261205T2330Z/",
+    ),
+    "KOUN.SV.W.0101.2026",
+    lists=((TO, at(5, 23, 30)),),
+)
+UNREADABLE = Shape(
+    "unreadable",
+    "Tornado Warning",
+    at(5, 22, 59),
+    at(6, 1, 0),
+    at(6, 1, 0),
+    ("/O.EXT.KOUN.TO.W.0042.000000T0000Z-261206T0100Z/",),
+    readable=False,
+)
+FLOOD = Shape(
+    "flood",
+    "Flood Warning",
+    at(5, 22, 30),
+    at(5, 23, 30),
+    None,
+    ("/O.CON.KOUN.FL.W.0012.000000T0000Z-000000T0000Z/",),
+    FL,
+)
+STATEMENT = Shape("statement", "Special Weather Statement", at(5, 22, 35), at(5, 23, 30), None)
+
+SHAPES = {
+    s.message_id: s
+    for s in (
+        FIRST,
+        EXTENDED,
+        CUT,
+        BROAD,
+        SHORT,
+        TWIN,
+        CANCEL,
+        RESUMED,
+        FAR,
+        SEVERE,
+        LASTING,
+        UNREADABLE,
+        FLOOD,
+        STATEMENT,
+    )
+}
+
+RESPONSES: dict[str, tuple[Shape, ...]] = {
+    "nothing": (),
+    "first": (FIRST,),
+    "extended": (EXTENDED,),
+    "first+extended": (FIRST, EXTENDED),
+    "cut": (CUT,),
+    "extended+cut": (EXTENDED, CUT),
+    "first+cut": (FIRST, CUT),
+    "short": (SHORT,),
+    "extended+short": (EXTENDED, SHORT),
+    "extended+broad": (EXTENDED, BROAD),
+    "twin": (TWIN,),
+    "extended+twin": (EXTENDED, TWIN),
+    "cancel": (CANCEL,),
+    "resumed": (RESUMED,),
+    "cut+resumed": (CUT, RESUMED),
+    "severe": (SEVERE,),
+    "lasting": (LASTING,),
+    "first+unreadable": (FIRST, UNREADABLE),
+    "extended+unreadable": (EXTENDED, UNREADABLE),
+    "unreadable": (UNREADABLE,),
+    "flood": (FLOOD,),
+    "statement": (STATEMENT,),
+}
+
+# Poll times. Between them the short segment ends (23:05), the cut message's end
+# passes (23:20), the statement and the flood message expire (23:30), the first
+# message's end passes (23:40) and the extension's (00:10), and memory lapses.
+SCHEDULES = (
+    (at(5, 23, 0), at(5, 23, 0, 30), at(5, 23, 1)),
+    (at(5, 23, 0), at(5, 23, 30), at(5, 23, 50)),
+    (at(5, 23, 30), at(6, 0, 20), at(6, 0, 40)),
+    (at(5, 23, 0), at(5, 23, 50), at(7, 0, 50)),
+)
+
+# Days of a message cut short while an older one stays listed, less than half a day
+# between polls, so the cut message is more than a day old by the last.
+DAYS = (at(5, 23, 0), at(5, 23, 30), at(6, 11, 0), at(6, 22, 0), at(7, 0, 30))
+DAYS_RESPONSES: dict[str, tuple[Shape, ...]] = {
+    "nothing": (),
+    "far": (FAR,),
+    "cut": (CUT,),
+    "far+cut": (FAR, CUT),
+    "far+unreadable": (FAR, UNREADABLE),
+    "cut+resumed": (CUT, RESUMED),
+}
+
+PLANS: list[tuple[tuple[datetime, ...], dict[str, tuple[Shape, ...]]]] = [
+    *((times, RESPONSES) for times in SCHEDULES),
+    (DAYS, DAYS_RESPONSES),
+]
+
+
+@dataclass(frozen=True)
+class State:
+    """What the poller carries from one good response to the next."""
+
+    items: dict[str, AlertItem]
+    missing: dict[str, int]
+    ended: dict[str, Ended]
+    returning: frozenset[str]
+
+
+EMPTY = State({}, {}, {}, frozenset())
+
+
+@dataclass(frozen=True)
+class Poll:
+    state: State
+    changes: list[Change]
+    complete: bool
+
+
+# Parsing depends only on the response, the time and what is known, and polling only
+# on those and the state; most sequences reach the same state by many paths. Nothing
+# here changes what either returns.
+_parsed: dict[object, Any] = {}
+_polled: dict[object, "Poll"] = {}
+
+
+def step(state: State, shapes: tuple[Shape, ...], now: datetime, *, flip: bool = False) -> Poll:
+    """Poll once, wired as :meth:`AlertsPoller.poll_once` wires parse and diff."""
+    memo = (
+        tuple(sorted(state.items.items())),
+        tuple(sorted(state.missing.items())),
+        tuple(sorted((k, e.item, e.until) for k, e in state.ended.items())),
+        tuple(sorted(state.returning)),
+        tuple(s.name for s in shapes),
+        now,
+        flip,
+    )
+    if memo not in _polled:
+        _polled[memo] = _step(state, shapes, now, flip)
+    return _polled[memo]
+
+
+def _step(state: State, shapes: tuple[Shape, ...], now: datetime, flip: bool) -> Poll:
+    known = {**{k: e.item for k, e in state.ended.items()}, **state.items}
+    seen = (tuple(s.name for s in shapes), flip, now, tuple(sorted(known.items())))
+    if seen not in _parsed:
+        features = [s.feature for s in shapes]
+        if flip:
+            features.reverse()
+        skipped: list[str] = []
+        extra: list[str] = []
+        over: dict[str, AlertItem] = {}
+        current = parse(
+            {"type": "FeatureCollection", "features": features},
+            now=now,
+            known=known,
+            skipped=skipped,
+            extra=extra,
+            over=over,
+        )
+        _parsed[seen] = (current, skipped, extra, over)
+    current, skipped, extra, over = _parsed[seen]
+    result = diff(
+        state.items,
+        current,
+        now=now,
+        missing=state.missing,
+        complete=not skipped,
+        listed=set(state.items).intersection(extra),
+        ended=state.ended,
+        returning=state.returning,
+        over=over,
+    )
+    after = State(result.tracked, result.missing, result.ended, frozenset(result.returning))
+    return Poll(after, result.changes, not skipped)
+
+
+def restart(state: State) -> State:
+    """Load the state as a new poller would: items and what has ended, nothing else."""
+
+    def copy(item: AlertItem) -> AlertItem:
+        return AlertItem.model_validate(json.loads(json.dumps(item.model_dump(mode="json"))))
+
+    return State(
+        {k: copy(v) for k, v in state.items.items()},
+        {},
+        {
+            k: Ended(copy(e.item), datetime.fromisoformat(e.until.isoformat()))
+            for k, e in state.ended.items()
+        },
+        frozenset(),
+    )
+
+
+def sign(changes: list[Change]) -> list[tuple[str, str, str | None, str]]:
+    return sorted((c.transition, c.item.id, c.end_reason, c.item.message_id) for c in changes)
+
+
+def view(state: State) -> tuple[object, ...]:
+    return (
+        sorted((k, v.message_id) for k, v in state.items.items()),
+        sorted(state.missing.items()),
+        sorted((k, e.item.message_id, e.until) for k, e in state.ended.items()),
+        sorted(state.returning),
+    )
+
+
+Seen = list[tuple[datetime, Shape]]
+
+
+def outranked(shape: Shape, seen: Seen, now: datetime, *, surely: bool = True) -> bool:
+    """Whether a later message of the event that is over outranks this one.
+
+    Surely for a day after it was first listed, and after that for as long as it or
+    older messages of the event go on being listed less than half a day apart: the
+    memory of it is renewed only once half of it is left, so the state is not
+    rewritten on every response. Perhaps for as long as it is remembered at all: that
+    memory runs from when the event ended, which can be later than when the message
+    was listed. Never once a message sent after it has been seen: that is the event's
+    latest word.
+    """
+    for when, later in seen:
+        if not (
+            later.key == shape.key
+            and not later.ending
+            and later.sent > shape.sent
+            and later.over(now)
+        ):
+            continue
+        if any(s.key == shape.key and not s.ending and s.sent > later.sent for _, s in seen):
+            continue
+        first = min(t for t, s in seen if s is later)
+        if now - first < REMEMBER_ENDED or not surely:
+            return True
+        since = {t for t, s in seen if t > when and s.key == shape.key and s.sent <= later.sent}
+        chain = [when, *sorted(since)]
+        if chain[-1] == now and all(b - a < REMEMBER_ENDED / 2 for a, b in pairwise(chain)):
+            return True
+    return False
+
+
+def check(before: State, poll: Poll, now: datetime, seen: Seen) -> list[str]:
+    """Problems with one poll, each named by the property it breaks."""
+    found = []
+    changes = poll.changes
+    after = poll.state
+    by_key = {c.item.id: c for c in changes}
+    for key, n in Counter(c.item.id for c in changes).items():
+        if n > 1:
+            found.append(f"order: {n} changes for {key} in one poll")
+    for c in changes:
+        key, shape = c.item.id, SHAPES[c.item.message_id]
+        was = key in before.items
+        if c.transition == "started" and was:
+            found.append(f"order: started {key}, already tracked")
+        if c.transition != "started" and not was:
+            found.append(f"order: {c.transition} {key}, not tracked")
+        if c.transition != "ended" and after.items.get(key) != c.item:
+            found.append(f"order: {c.transition} {key} but not tracked as that version")
+        if c.transition == "ended" and key in after.items:
+            found.append(f"order: ended {key} but still tracked")
+        if c.transition == "updated" and was:
+            old = before.items[key]
+            if c.item.issued_at < old.issued_at:
+                found.append(f"rollback: updated {key} from {_name(old)} to {shape.name}")
+            if c.item.message_id == old.message_id:
+                found.append(f"rollback: updated {key} to the same message {shape.name}")
+        if c.transition != "ended" and shape.over(now):
+            found.append(f"over: {c.transition} {key} on {shape.name}, whose end has passed")
+        if c.transition == "ended":
+            if c.end_reason == "expired" and not shape.over(now):
+                found.append(f"reason: {key} expired on {shape.name}, whose end has not passed")
+            tracked = before.items.get(key)
+            if (
+                c.end_reason == "expired"
+                and tracked is not None
+                and c.item.message_id != tracked.message_id
+                and shape.sent <= tracked.issued_at
+            ):
+                found.append(
+                    f"reason: {key} expired on {shape.name}, not sent after {_name(tracked)}"
+                )
+            if c.end_reason == "gone" and shape.over(now):
+                found.append(f"reason: {key} gone on {shape.name}, whose end has passed")
+            if (
+                not poll.complete
+                and (shape.vtec or c.end_reason != "expired")
+                and before.missing.get(key, 0) + 1 < GIVE_UP_MISSES
+            ):
+                found.append(f"incomplete: {key} ended {c.end_reason} on an incomplete response")
+        if c.transition != "ended" and outranked(shape, seen, now):
+            found.append(f"outranked: {c.transition} {key} on {shape.name}, sent before one over")
+    for key, item in after.items.items():
+        if key not in before.items and key not in by_key:
+            found.append(f"order: {key} tracked without a start")
+        if key in before.items and before.items[key] != item and key not in by_key:
+            found.append(f"order: {key} moved to {_name(item)} without an update")
+    for key in before.items:
+        if key not in after.items and key not in by_key:
+            found.append(f"order: {key} dropped without an end")
+    return found
+
+
+def _name(item: AlertItem) -> str:
+    return item.message_id.removeprefix(PREFIX)
+
+
+def settle(after: Poll, shapes: tuple[Shape, ...], now: datetime, seen: Seen) -> list[str]:
+    """Problems that show when the same response is listed again and again.
+
+    Twice more for a complete response; for one with an unreadable alert, until
+    stormhook has given up waiting for it.
+    """
+    found = []
+    state = after.state
+    for i in range(2 if after.complete else GIVE_UP_MISSES + 1):
+        poll = step(state, shapes, now)
+        found += check(state, poll, now, seen)
+        if i == 0 and not state.missing and not state.returning and poll.changes:
+            found.append(f"repeat: listed again, {sign(poll.changes)}")
+        state = poll.state
+    listed = [s for s in shapes if s.readable and not s.ending and not s.over(now)]
+    # Each judged the way that cannot blame the code for a choice the rules leave open.
+    surely = [s for s in listed if not outranked(s, seen, now, surely=False)]
+    perhaps = [s for s in listed if not outranked(s, seen, now)]
+    listing = {s.identity for s in perhaps}
+    listing |= {
+        key for s in shapes if s.readable for key, end in s.lists if end is None or end > now
+    }
+    for key, item in state.items.items():
+        # A version still in force is kept while only older messages are listed.
+        kept_live = not SHAPES[item.message_id].over(now) and key in {s.identity for s in listed}
+        if key not in listing and not kept_live:
+            found.append(f"stuck: {key} still tracked with nothing live listing it")
+    if not after.complete:
+        return found
+    for key, item in after.state.items.items():
+        # Listed by another alert as in force, and not ended by a later message of its
+        # own that is over, it stays.
+        kept_by = [
+            s
+            for s in shapes
+            if s.readable and any(k == key and (e is None or e > now) for k, e in s.lists)
+        ]
+        ended_by = [
+            s
+            for s in shapes
+            if s.identity == key
+            and s.readable
+            and not s.ending
+            and s.over(now)
+            and s.sent > item.issued_at
+        ]
+        if kept_by and not ended_by and key not in state.items:
+            found.append(f"dropped: {key} not tracked while {kept_by[0].name} lists it in force")
+    for shape in surely:
+        if shape.identity not in state.items:
+            found.append(f"missed: {shape.identity} not tracked while {shape.name} is listed")
+    for key, item in state.items.items():
+        mine = [s for s in surely if s.identity == key]
+        if not mine:
+            continue
+        kept = SHAPES[item.message_id]
+        latest = max(s.sent for s in mine)
+        reach = max(s.end or datetime.max.replace(tzinfo=UTC) for s in mine if s.sent == latest)
+        if kept.sent < latest:
+            found.append(f"kept: {key} kept {kept.name} while a later live message is listed")
+        elif kept.sent == latest and (kept.end or datetime.max.replace(tzinfo=UTC)) < reach:
+            found.append(f"kept: {key} kept {kept.name}, not a segment sent with it ending later")
+    return found
+
+
+@dataclass(frozen=True)
+class Problem:
+    rule: str
+    path: tuple[str, ...]
+
+
+def walk() -> Iterator[Problem]:
+    """Every sequence of responses on every plan, with at most one restart."""
+
+    def go(
+        plan: tuple[tuple[datetime, ...], dict[str, tuple[Shape, ...]]],
+        state: State,
+        seen: Seen,
+        path: tuple[str, ...],
+        fresh: bool,
+    ) -> Iterator[Problem]:
+        times, responses = plan
+        depth = sum(1 for p in path if p != "restart")
+        if depth == len(times):
+            return
+        now = times[depth]
+        if fresh and depth:
+            again = restart(state)
+            # The counts of misses and what was held back are not saved, by design.
+            if view(again)[::2] != view(state)[::2]:
+                yield Problem("restart: state changed by saving and loading", path)
+            yield from go(plan, again, seen, (*path, "restart"), False)
+        for name, shapes in responses.items():
+            here = (*path, f"{now:%d %H:%M:%S} {name}")
+            known = seen + [(now, s) for s in shapes if s.readable]
+            poll = step(state, shapes, now)
+            flipped = step(state, shapes, now, flip=True)
+            for rule in check(state, poll, now, known) + settle(poll, shapes, now, known):
+                yield Problem(rule, here)
+            if sign(poll.changes) != sign(flipped.changes) or view(poll.state) != view(
+                flipped.state
+            ):
+                yield Problem("order of features changed the result", here)
+            yield from go(plan, poll.state, known, here, fresh)
+
+    for plan in PLANS:
+        yield from go(plan, EMPTY, [], (), True)
+
+
+def summarise(problems: list[Problem]) -> str:
+    shortest: dict[str, Problem] = {}
+    count: Counter[str] = Counter()
+    for p in problems:
+        count[p.rule] += 1
+        if p.rule not in shortest or len(p.path) < len(shortest[p.rule].path):
+            shortest[p.rule] = p
+    lines = []
+    for rule, n in count.most_common():
+        lines.append(f"{rule} ({n} sequences), shortest: {' / '.join(shortest[rule].path)}")
+    return "\n".join(lines)
+
+
+def test_tracking_keeps_its_promises_over_every_short_sequence() -> None:
+    problems = list(walk())
+    assert not problems, summarise(problems)
+
+
+# The driver above against the real poller, so it cannot drift from how polling wires
+# parse and diff, or from what the state file keeps across a restart.
+
+SECRETS_TOML = """
+[location]
+latitude = 35.2226
+longitude = -97.4395
+
+[contact]
+email = "someone@example.com"
+"""
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def _sample(count: int) -> list[tuple[tuple[datetime, ...], list[str], int | None]]:
+    chooser = random.Random(20261208)
+    sample: list[tuple[tuple[datetime, ...], list[str], int | None]] = []
+    for _ in range(count):
+        times, responses = chooser.choice(PLANS)
+        names = [chooser.choice(list(responses)) for _ in times]
+        sample.append((times, names, chooser.choice([None, *range(1, len(times))])))
+    return sample
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("times", "names", "restart_at"), _sample(40))
+async def test_the_driver_polls_as_the_poller_does(
+    tmp_path: Path, times: tuple[datetime, ...], names: list[str], restart_at: int | None
+) -> None:
+    (tmp_path / config.CONFIG_FILE).write_text("", encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    queue: list[dict[str, Any]] = []
+    clock = [times[0]]
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=queue.pop(0))
+
+    def start() -> AlertsPoller:
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+        now: Callable[[], datetime] = lambda: clock[0]  # noqa: E731
+        return AlertsPoller(config.load(tmp_path), tmp_path, client=client, clock=now)
+
+    poller = start()
+    state = EMPTY
+    try:
+        for i, (now, name) in enumerate(zip(times, names, strict=True)):
+            if i == restart_at:
+                await poller.aclose()
+                poller = start()
+                state = restart(state)
+            shapes = RESPONSES.get(name) or DAYS_RESPONSES[name]
+            clock[0] = now
+            queue.append({"type": "FeatureCollection", "features": [s.feature for s in shapes]})
+            real = await poller.poll_once()
+            poll = step(state, shapes, now)
+            assert sign(real) == sign(poll.changes)
+            state = poll.state
+            assert view(state) == view(
+                State(poller.items, poller.missing, poller.ended, frozenset(poller.returning))
+            )
+    finally:
+        await poller.aclose()
