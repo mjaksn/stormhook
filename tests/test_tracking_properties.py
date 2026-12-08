@@ -1,9 +1,10 @@
 """Properties of alert tracking that hold for every short sequence of responses.
 
-The scenario tests each build one feed state by hand. These walk every sequence of a
-few responses drawn from a small set of feature shapes, and check after each poll what
-must hold whatever the feed did. What is expected comes from each shape's own times,
-written down here, not from the code under test.
+The scenario tests each build one feed state by hand. These walk every sequence of a few
+responses drawn from a small set of feature shapes, and check after each poll what must
+hold whatever the feed did. What is expected comes from each shape's own times, written
+down here, not from the code under test, with one exception: how long the memory of an
+ended event may last is counted from when the walk saw it end.
 
 Where the rules leave a choice open, a property takes the reading that cannot blame
 the code for it: a message possibly outranked is not required to start anything, and

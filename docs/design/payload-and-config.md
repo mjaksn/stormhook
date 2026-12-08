@@ -1,13 +1,14 @@
 # Payload and configuration
 
 Status: **design, decided 2026-12-04; partly built.** The `nws.alerts` item, its
-identity and ending rules, the alert state files and the `[staleness]` limits are built
-(`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`), and
-stormhook logs what each `nws.alerts` trigger would report; no payload is sent yet, and
-nothing else here is built. It turns the decisions in `AGENTS.md` and the findings in
-`docs/research/` into a concrete payload schema and configuration model. The decisions
-it rests on are listed at the end. Field names and examples are still open to change
-until the code that produces them lands.
+identity and ending rules, the alert state files and the staleness limit for NWS alerts
+are built (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`,
+`stormhook/poller.py`), and stormhook logs what each `nws.alerts` trigger would report;
+the other `[staleness]` limits are checked when the file is loaded but not yet used, no
+payload is sent yet, and nothing else here is built. It turns the decisions in
+`AGENTS.md` and the findings in `docs/research/` into a concrete payload schema and
+configuration model. The decisions it rests on are listed at the end. Field names and
+examples are still open to change until the code that produces them lands.
 
 ## The model in one paragraph
 

@@ -1985,9 +1985,16 @@ def _listing(tornado_end: str) -> dict[str, Any]:
 def test_an_event_listed_inside_another_alert_ends_by_the_end_that_alert_gives_it() -> None:
     tracked = items_from(feature([TOR]))
     extra: list[str] = []
-    current = parse(collection(_listing("261205T2255Z")), now=NOW, known=tracked, extra=extra)
-    assert extra == []
-    listed = set(tracked).intersection(extra)
+    listing: list[str] = []
+    current = parse(
+        collection(_listing("261205T2255Z")),
+        now=NOW,
+        known=tracked,
+        extra=extra,
+        listing=listing,
+    )
+    assert extra == listing == []
+    listed = set(tracked).intersection(listing)
     once = diff(tracked, current, now=NOW, listed=listed)
     assert summary(once.changes) == [("started", "KOUN.SV.W.0100.2026", None)]
     twice = diff(once.tracked, current, now=NOW, missing=once.missing, listed=listed)
@@ -1997,8 +2004,15 @@ def test_an_event_listed_inside_another_alert_ends_by_the_end_that_alert_gives_i
 def test_an_event_listed_inside_another_alert_with_no_end_stays() -> None:
     tracked = items_from(feature([TOR]))
     extra: list[str] = []
-    parse(collection(_listing("000000T0000Z")), now=NOW, known=tracked, extra=extra)
-    assert extra == [KEY]
+    listing: list[str] = []
+    parse(
+        collection(_listing("000000T0000Z")),
+        now=NOW,
+        known=tracked,
+        extra=extra,
+        listing=listing,
+    )
+    assert extra == listing == [KEY]
 
 
 def _remembered(result: Any, older: dict[str, AlertItem], now: datetime) -> None:
