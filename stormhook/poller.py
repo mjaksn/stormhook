@@ -189,7 +189,9 @@ class AlertsPoller:
         # Marked before reporting, so a failure from here on still leaves the change
         # to be saved by a later poll rather than lost from the file. What has ended
         # counts too: a renewed memory that was never saved would lapse at a restart.
-        if result.changes or result.ended != self.ended:
+        # So does a version tracked without a change, such as a later message kept
+        # while its end waits, which a restart would otherwise roll back.
+        if result.changes or result.ended != self.ended or result.tracked != self.items:
             self._unsaved = True
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
         self.returning = result.returning

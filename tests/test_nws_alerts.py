@@ -2603,3 +2603,37 @@ def test_a_state_file_nested_too_deep_starts_empty(
     poller = poller_for(data_dir, feed)
     assert poller.items == {}
     assert f"Could not read {STATE_FILE} (RecursionError)" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_later_message_kept_while_the_end_waits_survives_a_restart(
+    data_dir: Path, feed: Feed
+) -> None:
+    first = _tornado_message(
+        "first", "NEW", "2026-12-05T16:40:00-06:00", "261205T2340Z", "2026-12-05T23:40:00+00:00"
+    )
+    twin = _tornado_message(
+        "twin", "CON", "2026-12-05T16:50:00-06:00", "261206T0010Z", "2026-12-06T00:10:00+00:00"
+    )
+    unreadable = feature(["/O.CON.KOUN.SV.W.0100.000000T0000Z-261206T0100Z/"], message="bad")
+    unreadable["properties"]["sent"] = "not a time"
+    clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
+
+    def start() -> AlertsPoller:
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+        return AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+
+    poller = start()
+    feed.queue(collection(first))
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    clock[0] = datetime(2026, 12, 5, 23, 30, tzinfo=UTC)
+    feed.queue(collection(LATER_MESSAGE, unreadable))
+    assert await poller.poll_once() == []
+    await poller.aclose()
+    poller = start()
+    clock[0] = datetime(2026, 12, 5, 23, 31, tzinfo=UTC)
+    feed.queue(collection(twin))
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert summary(changes) == [("ended", KEY, "expired")]
+    assert changes[0].item.message_id.endswith("testlater.001.1")
