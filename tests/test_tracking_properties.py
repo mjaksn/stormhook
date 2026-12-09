@@ -267,6 +267,7 @@ RESPONSES: dict[str, tuple[Shape, ...]] = {
     "first+late": (FIRST, LATE),
     "first+unreadable": (FIRST, UNREADABLE),
     "extended+unreadable": (EXTENDED, UNREADABLE),
+    "cut+unreadable": (CUT, UNREADABLE),
     "unreadable": (UNREADABLE,),
     "flood": (FLOOD,),
     "statement": (STATEMENT,),
@@ -443,6 +444,7 @@ def outranked(
     *,
     surely: bool = True,
     ends: Ends | None = None,
+    known: dict[str, datetime] | None = None,
 ) -> bool:
     """Whether a later message of the event that is over outranks this one.
 
@@ -453,7 +455,9 @@ def outranked(
     memory runs from when the event ended (``ends``, as observed), or from a later
     listing of the event that renewed it, for a day, or until the message expires if
     that is later. Never once a message sent after it has been seen: that is the
-    event's latest word.
+    event's latest word. Except, perhaps, when it is listed in this response and the
+    message sent after it is no longer known (``known``, when each event's latest
+    known version was sent): then nothing keeps the older one beside it.
     """
     for when, later in seen:
         if not (
@@ -463,9 +467,14 @@ def outranked(
             and later.over(now)
         ):
             continue
-        if not surely and any(t == now for t, s in seen if s is later):
-            # Listed in this response, it may outrank the older one here and now,
-            # whatever was seen after it.
+        newest = (known or {}).get(later.identity)
+        if (
+            not surely
+            and any(t == now for t, s in seen if s is later)
+            and (newest is None or newest <= later.sent)
+        ):
+            # Listed in this response, it outranks the older one here and now unless a
+            # version sent after it is still known, which keeps the older one listed.
             return True
         if any(s.key == shape.key and not s.ending and s.sent > later.sent for _, s in seen):
             continue
@@ -602,10 +611,18 @@ def check(
             found.append(f"outranked: {c.transition} {key} on {shape.name}, sent before one over")
         if c.transition == "started" and ends and key in ends:
             when, version = ends[key]
+            # Remembered for a day, or until the ended message expires if that is later,
+            # unless a later message of it has been seen since and taken its place.
+            replaced = any(
+                t >= when and s.identity == key and s.sent > version.sent for t, s in seen
+            )
+            until = when + REMEMBER_ENDED
+            if not replaced:
+                until = max(until, version.expires)
             own = [s for s in listed_now if s.identity == key and not s.ending and not s.over(now)]
             if (
                 when < now
-                and now - when < REMEMBER_ENDED
+                and now < until
                 and own
                 and all(s is version or s.sent < version.sent for s in own)
                 and (previous is None or not any(s.identity == key for s in previous[0]))
@@ -615,7 +632,15 @@ def check(
     for key, item in after.items.items():
         if key not in before.items and key not in by_key:
             found.append(f"order: {key} tracked without a start")
-        if key in before.items and before.items[key] != item and key not in by_key:
+        moved = key in before.items and before.items[key] != item and key not in by_key
+        # Unless it is waiting to end on its own later message, which is over: kept as
+        # that message, so a response that is behind cannot roll it back.
+        waiting = (
+            not poll.complete
+            and SHAPES[item.message_id].over(now)
+            and item.issued_at > before.items[key].issued_at
+        )
+        if moved and not waiting:
             found.append(f"order: {key} moved to {_name(item)} without an update")
     for key in before.items:
         if key not in after.items and key not in by_key:
@@ -650,7 +675,9 @@ def settle(
     """
     found = []
     state = after.state
+    start = state
     for i in range(2 if after.complete else GIVE_UP_MISSES + 1):
+        start = state
         poll = step(state, shapes, now)
         found += check(state, poll, now, seen, (shapes, now), ends)
         if i == 0 and not state.missing and not state.returning and poll.changes:
@@ -659,7 +686,14 @@ def settle(
         state = poll.state
     listed = [s for s in shapes if s.readable and not s.ending and not s.over(now)]
     # Each judged the way that cannot blame the code for a choice the rules leave open.
-    surely = [s for s in listed if not outranked(s, seen, now, surely=False, ends=ends)]
+    # What parse knew at the last of those polls: what the response is judged against.
+    known: dict[str, datetime] = {
+        k: e.item.issued_at for k, e in start.ended.items() if e.until > now
+    }
+    known.update({k: v.issued_at for k, v in start.items.items()})
+    surely = [
+        s for s in listed if not outranked(s, seen, now, surely=False, ends=ends, known=known)
+    ]
     perhaps = [s for s in listed if not outranked(s, seen, now)]
     listing = {s.identity for s in perhaps}
     listing |= {

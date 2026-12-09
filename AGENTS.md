@@ -300,7 +300,7 @@ mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 274 passed on Linux; 268 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 278 passed on Linux; 272 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

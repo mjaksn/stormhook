@@ -382,7 +382,8 @@ class AlertsPoller:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}, {}
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
+            # RecursionError for JSON nested deeper than the decoder will go.
             data = e
         try:
             if isinstance(data, Exception):
@@ -396,7 +397,15 @@ class AlertsPoller:
                     for k, v in data.get("ended", {}).items()
                 },
             )
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, ValidationError) as e:
+        except (
+            OSError,
+            ValueError,
+            RecursionError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            ValidationError,
+        ) as e:
             # Starting empty means alerts in force now will be reported as started
             # again, which is better than not reporting them at all.
             log.warning(

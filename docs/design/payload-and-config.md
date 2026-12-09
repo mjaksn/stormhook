@@ -169,8 +169,10 @@ also carries a `local_date` in the location's time zone.
   stormhook last saw or on a later message of its own that is over, since the unreadable
   one may be the alert's latest update and may have extended it, until ten such
   responses in a row (about five minutes) have counted against the alert; one malformed
-  alert that stays in the feed cannot keep every other alert in force for ever. A
-  tracked event the response lists inside another alert's message counts as present
+  alert that stays in the feed cannot keep every other alert in force for ever. While
+  such an ending waits on a later message of the alert's own, that message is the
+  version kept, so a response that is behind cannot roll the alert back to an older one.
+  A tracked event the response lists inside another alert's message counts as present
   while the end that message gives it is still to come, even past the end time on the
   copy tracked, since that message may have extended it, even when that alert's own
   event is over, and even when the response also lists an older message of the event's

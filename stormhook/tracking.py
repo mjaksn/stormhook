@@ -106,8 +106,11 @@ def diff(
     response nothing ends as "gone", and no event ends as "expired", whether on the
     end time of the copy tracked or on a later message of its own that is over,
     until :data:`GIVE_UP_MISSES` responses in a row have been counted against it;
-    it stays tracked, and the miss is counted. A product keyed by its own message
-    has no later message, and expires regardless.
+    it stays tracked, and the miss is counted. While it waits on a later message of
+    its own that is over, it is kept as that message, so a response that is behind
+    cannot roll it back to an older one, and an older one listed again counts as a
+    miss. A product keyed by its own message has no later message, and expires
+    regardless.
 
     ``listed`` names tracked items the response lists inside another alert's message,
     with an end still to come, whether or not it also lists an older message of their
@@ -186,7 +189,9 @@ def diff(
                 changes.append(Change("ended", latest, "expired"))
                 recent[key] = _remember(latest, now)
             else:
-                tracked[key] = item
+                # Kept as that message while the end waits: it is the latest word, and a
+                # response that is behind must not roll it back to an older one.
+                tracked[key] = latest
                 still_missing[key] = count
         elif key in listed:
             # Another alert's message lists it as in force, with an end still to come,

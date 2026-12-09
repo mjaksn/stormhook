@@ -926,12 +926,20 @@ def test_events_are_not_counted_as_left_out_of_an_unreadable_alert() -> None:
 
 def test_events_listed_inside_an_alert_that_is_over_still_count() -> None:
     # Ninth review: its own event having ended says nothing about the others it lists.
+    # The warning's own VTEC end has passed; the advisory it lists is in force.
     extra: list[str] = []
-    over = feature(
-        [WS, WW], event="Winter Storm Warning", ends="2026-12-05T12:00:00-06:00", message="002"
+    listing: list[str] = []
+    past: dict[str, AlertItem] = {}
+    host = feature(
+        ["/O.CON.KOUN.WS.W.0008.000000T0000Z-261205T1800Z/", WW],
+        event="Winter Storm Warning",
+        ends="2026-12-05T12:00:00-06:00",
+        message="002",
     )
-    parse(collection(over), now=NOW, known={}, extra=extra)
-    assert extra == ["KOUN.WW.Y.0012.2026"]
+    found = parse(collection(host), now=NOW, known={}, extra=extra, over=past, listing=listing)
+    assert found == {}
+    assert list(past) == ["KOUN.WS.W.0008.2026"]
+    assert extra == listing == ["KOUN.WW.Y.0012.2026"]
 
 
 def test_an_event_that_has_an_alert_of_its_own_is_not_left_out() -> None:
@@ -1920,7 +1928,8 @@ def test_a_later_message_that_is_over_ends_nothing_while_some_alert_cannot_be_re
     assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
     held = diff(items_from(feature([TOR])), {}, now=NOW, over=over, complete=False)
     assert held.changes == []
-    assert held.tracked[KEY].message_id.endswith("test001.001.1")
+    # Kept as the later message while the end waits, so nothing older rolls it back.
+    assert held.tracked[KEY].message_id.endswith("test002.001.1")
     after = diff(held.tracked, {}, now=NOW, over=over, missing=held.missing)
     assert summary(after.changes) == [("ended", KEY, "expired")]
     assert after.changes[0].item.message_id.endswith("test002.001.1")
@@ -2515,3 +2524,82 @@ async def test_the_wait_counts_from_the_end_of_a_failed_request(
         await poller.run()
     await poller.aclose()
     assert waits == [POLL_SECONDS]
+
+
+# Fixes from the eighteenth review
+
+
+@pytest.mark.anyio
+async def test_a_later_message_over_on_an_incomplete_response_is_not_forgotten(
+    data_dir: Path, feed: Feed
+) -> None:
+    # Its latest message, over, arrives beside an alert that cannot be read, so the
+    # end waits; the next response is behind and lists only an older message, sent
+    # after the one tracked. It must not be rolled forward to that one.
+    first = _tornado_message(
+        "first", "NEW", "2026-12-05T16:40:00-06:00", "261205T2340Z", "2026-12-05T23:40:00+00:00"
+    )
+    twin = _tornado_message(
+        "twin", "CON", "2026-12-05T16:50:00-06:00", "261206T0010Z", "2026-12-06T00:10:00+00:00"
+    )
+    unreadable = feature(["/O.CON.KOUN.SV.W.0100.000000T0000Z-261206T0100Z/"], message="bad")
+    unreadable["properties"]["sent"] = "not a time"
+    clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    feed.queue(collection(first))
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    clock[0] = datetime(2026, 12, 5, 23, 30, tzinfo=UTC)
+    feed.queue(collection(LATER_MESSAGE, unreadable))
+    assert await poller.poll_once() == []
+    clock[0] = datetime(2026, 12, 5, 23, 31, tzinfo=UTC)
+    feed.queue(collection(twin))
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert summary(changes) == [("ended", KEY, "expired")]
+    assert changes[0].item.message_id.endswith("testlater.001.1")
+
+
+def test_an_event_with_no_end_beside_another_keeps_no_end() -> None:
+    flood = feature(
+        [
+            "/O.CON.KOUN.FL.W.0012.000000T0000Z-000000T0000Z/",
+            "/O.CON.KOUN.WW.Y.0012.000000T0000Z-261206T0100Z/",
+        ],
+        event="Flood Warning",
+        ends="2026-12-06T01:00:00+00:00",
+        expires="2026-12-06T03:00:00+00:00",
+    )
+    item = parse(collection(flood), now=NOW, known={})["KOUN.FL.W.0012.2026"]
+    assert item.ends_at is None
+
+
+def test_a_message_with_an_ending_event_beside_its_own_is_not_dated_by_what_it_names() -> None:
+    # It carries two events, one of them ending, so the earlier message it names may
+    # be the other's: its year is the one a NEW would get, not the one named.
+    storm = feature(
+        [
+            "/O.CAN.KOUN.WW.Y.0001.000000T0000Z-270102T0600Z/",
+            "/O.CON.KOUN.WS.W.0008.000000T0000Z-270102T1800Z/",
+        ],
+        event="Winter Storm Warning",
+        sent="2027-01-02T01:00:00+00:00",
+        expires="2027-01-02T18:00:00+00:00",
+        ends="2027-01-02T18:00:00+00:00",
+    )
+    storm["properties"]["references"] = [
+        {"identifier": "earlier", "sent": "2026-12-31T20:00:00+00:00"}
+    ]
+    found = parse(collection(storm), now=datetime(2027, 1, 2, 2, tzinfo=UTC), known={})
+    assert list(found) == ["KOUN.WS.W.0008.2027"]
+
+
+def test_a_state_file_nested_too_deep_starts_empty(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    first = poller_for(data_dir, feed)
+    assert first.items == {}
+    (data_dir / STATE_FILE).write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+    poller = poller_for(data_dir, feed)
+    assert poller.items == {}
+    assert f"Could not read {STATE_FILE} (RecursionError)" in caplog.text
