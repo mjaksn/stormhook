@@ -182,7 +182,8 @@ async def fetch(
         raise FetchError(f"HTTP {response.status_code}")
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError for JSON nested deeper than the decoder will go.
         raise FetchError("the response was not JSON") from None
     if not (
         isinstance(body, dict)
@@ -228,8 +229,10 @@ def parse(
     expired with its latest version rather than being missed. An event with such a
     message is not in force when that message was sent after every message still
     listing it as live: the later one is the event's own word that it is over. Unless
-    a version sent later still is in ``known``: then the response is behind, and the
-    live message is kept for tracking to judge against that version.
+    ``known`` holds a version sent at the same time or later: then the live message
+    is kept for tracking to judge against that version. A later one means the
+    response is behind; one sent at the same time may be another segment of the
+    product, and one segment ending says nothing about another.
 
     A feature that cannot be read is left out rather than failing the rest, so one
     malformed alert cannot hide a tornado warning beside it. ``skipped`` collects the
@@ -262,15 +265,16 @@ def parse(
             chosen[item.id] = item
     # A later message that is over outranks an older one the feed has not dropped.
     # By sent time alone: segments of one product share theirs, and one segment
-    # ending says nothing about another. Not when a version sent later still is known:
-    # then both are behind, and the response is too.
+    # ending says nothing about another. Not when a version sent at the same time or
+    # later is known: a later one means both are behind, and the response is too; one
+    # sent with it may be another segment, which this one ending says nothing about.
     for key, last in past.items():
         live = found.get(key)
         latest = known.get(key)
         if (
             live is not None
             and last.issued_at > live.issued_at
-            and (latest is None or latest.issued_at <= last.issued_at)
+            and (latest is None or latest.issued_at < last.issued_at)
         ):
             del found[key]
     if skipped is not None:
@@ -567,7 +571,11 @@ def _time(value: str) -> datetime:
     # is left out and logged rather than mistimed.
     if parsed.tzinfo is None:
         raise ValueError("a time without a zone")
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError:
+        # A time at the edge of the range, whose UTC value falls outside it.
+        raise ValueError("a time out of range") from None
 
 
 def _first(parameters: Mapping[str, Any], name: str) -> str | None:

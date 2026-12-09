@@ -138,8 +138,13 @@ class AlertsPoller:
             body,
             now=now,
             # Recently ended alerts too, so an update naming one keeps its identity
-            # across New Year and meets the hold-back for alerts that have ended.
-            known={**{k: e.item for k, e in self.ended.items()}, **self.items},
+            # across New Year and meets the hold-back for alerts that have ended. Only
+            # those still remembered: tracking has forgotten the rest, and a version
+            # parse still counted would keep a message that nothing then holds back.
+            known={
+                **{k: e.item for k, e in self.ended.items() if e.until > now},
+                **self.items,
+            },
             skipped=skipped,
             extra=extra,
             over=over,

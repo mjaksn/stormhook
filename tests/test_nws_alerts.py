@@ -2365,3 +2365,153 @@ def test_a_staleness_limit_above_a_week_is_refused(data_dir: Path, name: str) ->
     )
     path.write_text(f"{CONFIG_TOML}\n[staleness]\n{name} = 10080\n", encoding="utf-8")
     assert getattr(config.load(data_dir).config.staleness, name) == 10080
+
+
+# Fixes from the seventeenth review
+
+
+def _tornado_message(message: str, action: str, sent: str, end: str, ends: str) -> dict[str, Any]:
+    begins = "261205T2240Z" if action == "NEW" else "000000T0000Z"
+    return feature(
+        [f"/O.{action}.KOUN.TO.W.0042.{begins}-{end}/"],
+        message=message,
+        sent=sent,
+        expires=ends,
+        ends=ends,
+    )
+
+
+# The first message, in force for days; one sent after it that cuts the warning short
+# to 23:20; and one sent later still that ends it at 23:25.
+FAR_MESSAGE = _tornado_message(
+    "far", "NEW", "2026-12-05T16:40:00-06:00", "261209T0000Z", "2026-12-09T00:00:00+00:00"
+)
+CUT_MESSAGE = _tornado_message(
+    "cut", "CON", "2026-12-05T16:55:00-06:00", "261205T2320Z", "2026-12-05T23:20:00+00:00"
+)
+LATER_MESSAGE = _tornado_message(
+    "later", "CON", "2026-12-05T16:58:00-06:00", "261205T2325Z", "2026-12-05T23:25:00+00:00"
+)
+
+
+@pytest.mark.anyio
+async def test_a_memory_that_has_lapsed_does_not_keep_an_outranked_message(
+    data_dir: Path, feed: Feed
+) -> None:
+    # Ended on the latest message, then held back while only older ones are listed;
+    # the memory lapses during a long outage. The response after it lists the first
+    # message beside the cut, which is over and was sent after it: nothing starts, as
+    # from an empty state.
+    clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+
+    async def poll(when: datetime, *features: dict[str, Any]) -> list[tuple[str, str, str | None]]:
+        clock[0] = when
+        feed.queue(collection(*features))
+        return summary(await poller.poll_once())
+
+    assert await poll(datetime(2026, 12, 5, 23, 0, tzinfo=UTC), FAR_MESSAGE) == [
+        ("started", KEY, None)
+    ]
+    assert await poll(datetime(2026, 12, 5, 23, 10, tzinfo=UTC), FAR_MESSAGE, LATER_MESSAGE) == [
+        ("updated", KEY, None)
+    ]
+    assert await poll(datetime(2026, 12, 5, 23, 30, tzinfo=UTC), FAR_MESSAGE, LATER_MESSAGE) == [
+        ("ended", KEY, "expired")
+    ]
+    for when in (datetime(2026, 12, 5, 23, 31, tzinfo=UTC), datetime(2026, 12, 6, 11, tzinfo=UTC)):
+        assert await poll(when, FAR_MESSAGE, CUT_MESSAGE) == []
+    for minute in (0, 1):
+        when = datetime(2026, 12, 7, 17, minute, tzinfo=UTC)
+        assert await poll(when, FAR_MESSAGE, CUT_MESSAGE) == []
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_point_waits_for_the_state_to_be_emptied_after_a_move(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The old point's alert is on disk; after a move, the emptied state cannot be
+    # written at first. The point file must go on naming the old point until it is,
+    # or a restart would load the old point's alerts for the new one.
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    await first.poll_once()
+    await first.aclose()
+    (data_dir / config.SECRETS_FILE).write_text(
+        SECRETS_TOML.replace(str(LATITUDE), "36.1540"), encoding="utf-8"
+    )
+    real = storage.write_atomic
+    refuse = {"on": True}
+
+    def flaky(path: Path, text: str, *, private: bool) -> None:
+        if refuse["on"] and path.name == STATE_FILE:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.poller.write_atomic", flaky)
+    moved = poller_for(data_dir, feed)
+    assert moved.items == {}
+    feed.queue(collection())
+    assert await moved.poll_once() == []
+    point = (data_dir / POINT_FILE).read_text(encoding="utf-8")
+    assert point.startswith("35.2226,")
+    refuse["on"] = False
+    feed.queue(collection())
+    assert await moved.poll_once() == []
+    await moved.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").startswith("36.1540,")
+    assert poller_for(data_dir, feed).items == {}
+
+
+@pytest.mark.parametrize("sent", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:00-01:00"])
+@pytest.mark.parametrize("where", ["references", "expiredReferences"])
+def test_a_reference_time_out_of_range_is_passed_over(sent: str, where: str) -> None:
+    update = feature(["/O.CON.KOUN.TO.W.0042.000000T0000Z-261205T2345Z/"], message="002")
+    if where == "references":
+        update["properties"]["references"] = [{"identifier": "x", "sent": sent}]
+    else:
+        update["properties"]["parameters"]["expiredReferences"] = [f"s,x,{sent}"]
+    skipped: list[str] = []
+    assert list(parse(collection(update), now=NOW, known={}, skipped=skipped)) == [KEY]
+    assert skipped == []
+
+
+@pytest.mark.anyio
+async def test_json_nested_too_deep_is_not_json(data_dir: Path, feed: Feed) -> None:
+    feed.responses.append(
+        lambda request: httpx2.Response(200, content=b"[" * 100000 + b"]" * 100000)
+    )
+    poller = poller_for(data_dir, feed)
+    with pytest.raises(FetchError, match="not JSON"):
+        await poller.poll_once()
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_wait_counts_from_the_end_of_a_failed_request(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A request that fails after five seconds: the next is thirty seconds after it
+    # ended, so an outage does not turn into requests back to back.
+    elapsed = [0.0]
+    waits: list[float] = []
+
+    def failing(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 5.0
+        raise httpx2.ConnectError("refused", request=request)
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("stormhook.poller.asyncio.sleep", sleep)
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(failing))
+    poller = AlertsPoller(
+        config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    assert waits == [POLL_SECONDS]

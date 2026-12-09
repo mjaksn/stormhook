@@ -1,14 +1,17 @@
 # Payload and configuration
 
-Status: **design, decided 2026-12-04; partly built.** The `nws.alerts` item, its
-identity and ending rules, the alert state files and the staleness limit for NWS alerts
-are built (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`,
-`stormhook/poller.py`), and stormhook logs what each `nws.alerts` trigger would report;
-the other `[staleness]` limits are checked when the file is loaded but not yet used, no
-payload is sent yet, and nothing else here is built. It turns the decisions in
-`AGENTS.md` and the findings in `docs/research/` into a concrete payload schema and
-configuration model. The decisions it rests on are listed at the end. Field names and
-examples are still open to change until the code that produces them lands.
+Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
+Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
+though of its settings only the location, the contact address, the `nws.alerts` triggers
+and the staleness limit for NWS alerts are acted on yet; and the `item` for
+`nws.alerts`, with its identity and ending rules and the alert state files
+(`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`),
+which stormhook logs as each such trigger would report it. Not built: the payload around
+the item, the items for the other three sources, the callback and the delivery rules.
+This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
+into a concrete payload schema and configuration model. The decisions it rests on are
+listed at the end. Field names and examples are still open to change until the code that
+produces them lands.
 
 ## The model in one paragraph
 
@@ -151,9 +154,11 @@ also carries a `local_date` in the location's time zone.
   product without VTEC), including when the first update stormhook sees has already
   moved the end into the past, in which case that update is the item, even while the
   feed still lists an older message of the event as in force, unless stormhook already
-  holds a version sent after that update (the response is then behind, and is taken as
-  listing only the older message); and with `"gone"` once two good responses in a row
-  have left it out. One response is not enough: a copy that is briefly behind would
+  holds a version sent at the same time as that update or after it: the older message is
+  then judged against the version held, which ends only by its own end time or a message
+  sent after it (a later version means the response is behind, and a segment sent with
+  the update says nothing about another); and with `"gone"` once two good responses in a
+  row have left it out. One response is not enough: a copy that is briefly behind would
   otherwise end a live warning and start it again a poll later. An older message of an
   event does not outrank the end time of a later one: once that has passed, the older
   message does not start the event again however long it stays listed, and a tracked
