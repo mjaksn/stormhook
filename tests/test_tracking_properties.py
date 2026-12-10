@@ -5,9 +5,9 @@ responses drawn from a small set of feature shapes, and check after each poll wh
 hold whatever the feed did. What is expected comes from each shape's own times, written
 down here, not from the code under test, with two exceptions. When each event ended, and
 on which message, is taken from what the walk saw, for how long the memory of it may
-last and for what is held back after it. And whether a message listed beside a later one
-that is over may be kept depends on what parse knew, which is taken from the tracker's
-own state.
+last, for what is held back after it, and for which later message of it an ending may
+since be waiting on. And whether a message listed beside a later one that is over may be
+kept depends on what parse knew, which is taken from the tracker's own state.
 
 Where the rules leave a choice open, a property takes the reading that cannot blame
 the code for it: a message possibly outranked is not required to start anything, and

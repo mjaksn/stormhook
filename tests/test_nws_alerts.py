@@ -2666,15 +2666,17 @@ def _unreadable() -> dict[str, Any]:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("still_later", [True, False])
 @pytest.mark.parametrize("still_first", [True, False])
 @pytest.mark.parametrize("end", ["261206T0010Z", "000000T0000Z"])
 @pytest.mark.parametrize("restart", [False, True])
 async def test_a_later_message_over_still_ends_an_event_another_alert_lists(
-    data_dir: Path, feed: Feed, still_first: bool, end: str, restart: bool
+    data_dir: Path, feed: Feed, still_later: bool, still_first: bool, end: str, restart: bool
 ) -> None:
     # Its own later message, over, outranks another alert listing it. A response that
     # also holds an alert that cannot be read only delays that end, to the next
-    # complete response, whether or not the first message is still listed.
+    # complete response, whether or not the first message or the later one is still
+    # listed: the later one is remembered while the end waits.
     clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
 
     def start() -> AlertsPoller:
@@ -2692,7 +2694,8 @@ async def test_a_later_message_over_still_ends_an_event_another_alert_lists(
         poller = start()
     clock[0] = datetime(2026, 12, 5, 23, 31, tzinfo=UTC)
     first = [FIRST_MESSAGE] if still_first else []
-    feed.queue(collection(*first, LATER_MESSAGE, _listing(end)))
+    later = [LATER_MESSAGE] if still_later else []
+    feed.queue(collection(*first, *later, _listing(end)))
     changes = _tornado(await poller.poll_once())
     await poller.aclose()
     assert summary(changes) == [("ended", KEY, "expired")]
@@ -2729,3 +2732,18 @@ async def test_a_date_in_the_last_year_a_time_can_hold_leaves_the_wall_clock(
     poller = poller_for(data_dir, feed)
     assert summary(await poller.poll_once()) == [("started", KEY, None)]
     await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_state_file_from_before_waiting_was_kept_still_loads(
+    data_dir: Path, feed: Feed
+) -> None:
+    feed.queue(collection(feature([TOR])))
+    first = poller_for(data_dir, feed)
+    await first.poll_once()
+    await first.aclose()
+    path = data_dir / STATE_FILE
+    state = json.loads(path.read_text(encoding="utf-8"))
+    del state["waiting"]
+    path.write_text(json.dumps(state), encoding="utf-8")
+    assert list(poller_for(data_dir, feed).items) == [KEY]
