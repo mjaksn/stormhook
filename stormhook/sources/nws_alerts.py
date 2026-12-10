@@ -204,8 +204,12 @@ def _http_date(value: str | None) -> datetime | None:
     except (TypeError, ValueError, IndexError, OverflowError):
         # OverflowError for a field too large for the C library.
         return None
-    # "-0000" says the zone is unknown, which is no use for checking a clock.
-    return parsed if parsed.tzinfo is not None else None
+    # "-0000" says the zone is unknown, which is no use for checking a clock. A time in
+    # the last year a datetime can hold is refused too: times a day after the clock's
+    # are worked out from it.
+    if parsed.tzinfo is None or parsed.year >= datetime.max.year:
+        return None
+    return parsed
 
 
 def parse(

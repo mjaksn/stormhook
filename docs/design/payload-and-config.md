@@ -170,13 +170,17 @@ also carries a `local_date` in the location's time zone.
   one may be the alert's latest update and may have extended it, until ten such
   responses in a row (about five minutes) have counted against the alert; one malformed
   alert that stays in the feed cannot keep every other alert in force for ever. While
-  such an ending waits on a later message of the alert's own, that message is the
-  version kept, so a response that is behind cannot roll the alert back to an older one.
-  A tracked event the response lists inside another alert's message counts as present
-  while the end that message gives it is still to come, even past the end time on the
-  copy tracked, since that message may have extended it, even when that alert's own
-  event is over, and even when the response also lists an older message of the event's
-  own. Once the end it gives has passed, it no longer counts.
+  such an ending waits on a later message of the alert's own, stormhook remembers that
+  message, across a restart too, and counts it as listed again in every response until
+  the alert ends: a response that is behind cannot roll the alert forward to an older
+  message, nor another alert listing it keep it in force, and the next complete response
+  ends it. A tracked event the response lists inside another alert's message counts as
+  present while the end that message gives it is still to come, even past the end time
+  on the copy tracked, since that message may have extended it, even when that alert's
+  own event is over, and even when the response also lists an older message of the
+  event's own. Once the end it gives has passed, it no longer counts. Whatever end it
+  gives, a later message of the event's own that is over, listed or waited on, outranks
+  it.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored rather
   than rolling the alert back. Of two segments sent together that both cover the point,
@@ -356,17 +360,17 @@ delays or retries inside it.
 
 ## Configuration
 
-Three kinds of thing, all written by the UI to two local files a person can still
-read. Both live in the data directory, given by `--data-dir`: `/data` in the image,
-which is a volume, and the current directory otherwise. The directory also holds
-`nws-alerts.json`, the alerts stormhook is tracking and those that ended recently,
-which stormhook alone writes, and `nws-alerts.point`, the point that state was kept
-for. Both are owner-only. When the configured location no longer matches the point
-recorded, the state is emptied and the new point recorded, so alerts tracked at the
-old point are not reported ended at the new one. If the point file cannot be read
-the state is kept, since that is not a move; one made at the same time is then not
-seen, and the old point's alerts end at the new one. A directory that does not exist
-stops stormhook at start; missing files are an empty first run.
+Three kinds of thing, all written by the UI to two local files a person can still read.
+Both live in the data directory, given by `--data-dir`: `/data` in the image, which is a
+volume, and the current directory otherwise. The directory also holds `nws-alerts.json`,
+the alerts stormhook is tracking, those that ended recently and any later message an
+ending waits on, which stormhook alone writes, and `nws-alerts.point`, the point that
+state was kept for. Both are owner-only. When the configured location no longer matches
+the point recorded, the state is emptied and the new point recorded, so alerts tracked
+at the old point are not reported ended at the new one. If the point file cannot be read
+the state is kept, since that is not a move; one made at the same time is then not seen,
+and the old point's alerts end at the new one. A directory that does not exist stops
+stormhook at start; missing files are an empty first run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.

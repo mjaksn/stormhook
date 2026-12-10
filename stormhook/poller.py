@@ -104,7 +104,8 @@ class AlertsPoller:
         self._point_warned = False
         self.items: dict[str, AlertItem] = {}
         self.ended: dict[str, Ended] = {}
-        self.items, self.ended = self._load()
+        self.waiting: dict[str, AlertItem] = {}
+        self.items, self.ended, self.waiting = self._load()
 
     async def poll_once(self) -> list[Change]:
         """Fetch once, record what changed and log what would fire.
@@ -180,6 +181,7 @@ class AlertsPoller:
             ended=self.ended,
             returning=self.returning,
             over=over,
+            waiting=self.waiting,
         )
         for key in sorted(result.returning - self.returning):
             log.info(
@@ -189,12 +191,11 @@ class AlertsPoller:
         # Marked before reporting, so a failure from here on still leaves the change
         # to be saved by a later poll rather than lost from the file. What has ended
         # counts too: a renewed memory that was never saved would lapse at a restart.
-        # So does a version tracked without a change, such as a later message kept
-        # while its end waits, which a restart would otherwise roll back.
-        if result.changes or result.ended != self.ended or result.tracked != self.items:
+        # So does a later message an end is waiting on, which a restart would forget.
+        if result.changes or result.ended != self.ended or result.waiting != self.waiting:
             self._unsaved = True
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
-        self.returning = result.returning
+        self.returning, self.waiting = result.returning, result.waiting
         self.last_success = now
         self._fresh_at = self._monotonic()
         for change in result.changes:
@@ -377,13 +378,13 @@ class AlertsPoller:
             )
         self._point_warned = True
 
-    def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended]]:
+    def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended], dict[str, AlertItem]]:
         if not self._same_point():
-            return {}, {}
+            return {}, {}, {}
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}, {}
+            return {}, {}, {}
         except (OSError, ValueError, RecursionError) as e:
             # RecursionError for JSON nested deeper than the decoder will go.
             data = e
@@ -392,11 +393,18 @@ class AlertsPoller:
                 raise data
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
+            items = {k: AlertItem.model_validate(v) for k, v in data["items"].items()}
             return (
-                {k: AlertItem.model_validate(v) for k, v in data["items"].items()},
+                items,
                 {
                     k: Ended(AlertItem.model_validate(v["item"]), _parse_time(v["until"]))
                     for k, v in data.get("ended", {}).items()
+                },
+                # Only for items still tracked: it is what their end is waiting on.
+                {
+                    k: AlertItem.model_validate(v)
+                    for k, v in data.get("waiting", {}).items()
+                    if k in items
                 },
             )
         except (
@@ -415,7 +423,7 @@ class AlertsPoller:
                 STATE_FILE,
                 type(e).__name__,
             )
-            return {}, {}
+            return {}, {}, {}
 
     def _state_text(self) -> str:
         state = {
@@ -425,6 +433,7 @@ class AlertsPoller:
                 k: {"item": v.item.model_dump(mode="json"), "until": v.until.isoformat()}
                 for k, v in self.ended.items()
             },
+            "waiting": {k: v.model_dump(mode="json") for k, v in self.waiting.items()},
         }
         return json.dumps(state, indent=2) + "\n"
 

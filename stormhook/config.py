@@ -47,8 +47,9 @@ Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Transition = Literal["started", "updated", "ended"]
 
-# Whole string, no space and no control character: the contact address goes in an
-# HTTP header, where either would stop every request.
+# Whole string, with no whitespace and no control character. The contact address goes
+# in an HTTP header, where a line break or a NUL would stop every request; whitespace
+# is no part of an address, and is refused as a likely mistake.
 _EMAIL = re.compile(r"[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+")
 
 

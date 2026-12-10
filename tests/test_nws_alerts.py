@@ -1300,10 +1300,11 @@ def test_a_missing_point_file_is_not_called_a_move(
 
 
 @pytest.mark.anyio
-async def test_the_point_is_recorded_only_after_the_state_is_saved(
+async def test_a_point_file_that_could_not_be_written_is_written_by_a_later_poll(
     data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The location changed, and the point file cannot be written at first.
+    # The location changed, and the point file cannot be written at first. That it
+    # waits for the state to be saved is checked after a move, further on.
     (data_dir / POINT_FILE).write_text("36.1000,-97.4395", encoding="utf-8")
     real = storage.write_atomic
     refuse = {"on": True}
@@ -1321,6 +1322,7 @@ async def test_the_point_is_recorded_only_after_the_state_is_saved(
     # The state for the new point is saved; the point file still names the old one,
     # so a restart now would start empty rather than load it for the wrong point.
     assert (data_dir / POINT_FILE).read_text(encoding="utf-8") == "36.1000,-97.4395"
+    # Not given up on: the next poll writes it.
     refuse["on"] = False
     await poller.poll_once()
     await poller.aclose()
@@ -1928,9 +1930,11 @@ def test_a_later_message_that_is_over_ends_nothing_while_some_alert_cannot_be_re
     assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
     held = diff(items_from(feature([TOR])), {}, now=NOW, over=over, complete=False)
     assert held.changes == []
-    # Kept as the later message while the end waits, so nothing older rolls it back.
-    assert held.tracked[KEY].message_id.endswith("test002.001.1")
-    after = diff(held.tracked, {}, now=NOW, over=over, missing=held.missing)
+    assert held.tracked[KEY].message_id.endswith("test001.001.1")
+    # The later message is remembered while the end waits, and ends it without being
+    # listed again.
+    assert held.waiting[KEY].message_id.endswith("test002.001.1")
+    after = diff(held.tracked, {}, now=NOW, missing=held.missing, waiting=held.waiting)
     assert summary(after.changes) == [("ended", KEY, "expired")]
     assert after.changes[0].item.message_id.endswith("test002.001.1")
 
@@ -2086,9 +2090,13 @@ async def test_a_later_message_that_is_over_is_saved_once_while_listed(
     monkeypatch.setattr("stormhook.poller.write_atomic", counting)
     for _ in range(3):
         feed.queue(collection(_shortened()))
-    poller = poller_for(data_dir, feed)
+    clock = [NOW]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
     writes.clear()
-    for _ in range(3):
+    for i in range(3):
+        # Thirty seconds apart, so a memory renewed on every response is a new one.
+        clock[0] = NOW + timedelta(seconds=30 * i)
         assert await poller.poll_once() == []
     await poller.aclose()
     assert writes.count(STATE_FILE) == 1
@@ -2637,3 +2645,87 @@ async def test_the_later_message_kept_while_the_end_waits_survives_a_restart(
     await poller.aclose()
     assert summary(changes) == [("ended", KEY, "expired")]
     assert changes[0].item.message_id.endswith("testlater.001.1")
+
+
+# Fixes from the nineteenth review
+
+FIRST_MESSAGE = _tornado_message(
+    "first", "NEW", "2026-12-05T16:40:00-06:00", "261205T2340Z", "2026-12-05T23:40:00+00:00"
+)
+
+
+def _tornado(changes: list[Change]) -> list[Change]:
+    # The listing alert starts as an event of its own; only the tornado warning counts.
+    return [c for c in changes if c.item.id == KEY]
+
+
+def _unreadable() -> dict[str, Any]:
+    bad = feature(["/O.CON.KOUN.SV.W.0101.000000T0000Z-261206T0100Z/"], message="bad")
+    bad["properties"]["sent"] = "not a time"
+    return bad
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("still_first", [True, False])
+@pytest.mark.parametrize("end", ["261206T0010Z", "000000T0000Z"])
+@pytest.mark.parametrize("restart", [False, True])
+async def test_a_later_message_over_still_ends_an_event_another_alert_lists(
+    data_dir: Path, feed: Feed, still_first: bool, end: str, restart: bool
+) -> None:
+    # Its own later message, over, outranks another alert listing it. A response that
+    # also holds an alert that cannot be read only delays that end, to the next
+    # complete response, whether or not the first message is still listed.
+    clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
+
+    def start() -> AlertsPoller:
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+        return AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+
+    poller = start()
+    feed.queue(collection(FIRST_MESSAGE))
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    clock[0] = datetime(2026, 12, 5, 23, 30, tzinfo=UTC)
+    feed.queue(collection(FIRST_MESSAGE, LATER_MESSAGE, _listing(end), _unreadable()))
+    assert _tornado(await poller.poll_once()) == []
+    if restart:
+        await poller.aclose()
+        poller = start()
+    clock[0] = datetime(2026, 12, 5, 23, 31, tzinfo=UTC)
+    first = [FIRST_MESSAGE] if still_first else []
+    feed.queue(collection(*first, LATER_MESSAGE, _listing(end)))
+    changes = _tornado(await poller.poll_once())
+    await poller.aclose()
+    assert summary(changes) == [("ended", KEY, "expired")]
+    assert changes[0].item.message_id.endswith("testlater.001.1")
+
+
+@pytest.mark.anyio
+async def test_a_later_message_over_ends_an_event_listed_elsewhere_once_waiting_gives_up(
+    data_dir: Path, feed: Feed
+) -> None:
+    clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    feed.queue(collection(FIRST_MESSAGE))
+    await poller.poll_once()
+    changes: list[list[Change]] = []
+    for i in range(GIVE_UP_MISSES):
+        clock[0] = datetime(2026, 12, 5, 23, 30, tzinfo=UTC) + timedelta(seconds=30 * i)
+        feed.queue(
+            collection(FIRST_MESSAGE, LATER_MESSAGE, _listing("261206T0010Z"), _unreadable())
+        )
+        changes.append(_tornado(await poller.poll_once()))
+    await poller.aclose()
+    assert all(c == [] for c in changes[:-1])
+    assert summary(changes[-1]) == [("ended", KEY, "expired")]
+
+
+@pytest.mark.anyio
+async def test_a_date_in_the_last_year_a_time_can_hold_leaves_the_wall_clock(
+    data_dir: Path, feed: Feed
+) -> None:
+    # A day is added to the clock to remember what has ended, which would overflow.
+    feed.responses.append(_dated(collection(feature([TOR])), "Fri, 31 Dec 9999 23:00:00 GMT"))
+    poller = poller_for(data_dir, feed)
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    await poller.aclose()

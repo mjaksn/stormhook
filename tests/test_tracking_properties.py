@@ -270,6 +270,8 @@ RESPONSES: dict[str, tuple[Shape, ...]] = {
     "first+unreadable": (FIRST, UNREADABLE),
     "extended+unreadable": (EXTENDED, UNREADABLE),
     "cut+unreadable": (CUT, UNREADABLE),
+    "cut+severe": (CUT, SEVERE),
+    "cut+severe+unreadable": (CUT, SEVERE, UNREADABLE),
     "unreadable": (UNREADABLE,),
     "flood": (FLOOD,),
     "statement": (STATEMENT,),
@@ -330,9 +332,10 @@ class State:
     missing: dict[str, int]
     ended: dict[str, Ended]
     returning: frozenset[str]
+    waiting: dict[str, AlertItem]
 
 
-EMPTY = State({}, {}, {}, frozenset())
+EMPTY = State({}, {}, {}, frozenset(), {})
 
 
 @dataclass(frozen=True)
@@ -356,6 +359,7 @@ def step(state: State, shapes: tuple[Shape, ...], now: datetime, *, flip: bool =
         tuple(sorted(state.missing.items())),
         tuple(sorted((k, e.item, e.until) for k, e in state.ended.items())),
         tuple(sorted(state.returning)),
+        tuple(sorted(state.waiting.items())),
         tuple(s.name for s in shapes),
         now,
         flip,
@@ -397,13 +401,20 @@ def _step(state: State, shapes: tuple[Shape, ...], now: datetime, flip: bool) ->
         ended=state.ended,
         returning=state.returning,
         over=over,
+        waiting=state.waiting,
     )
-    after = State(result.tracked, result.missing, result.ended, frozenset(result.returning))
+    after = State(
+        result.tracked,
+        result.missing,
+        result.ended,
+        frozenset(result.returning),
+        result.waiting,
+    )
     return Poll(after, result.changes, not skipped)
 
 
 def restart(state: State) -> State:
-    """Load the state as a new poller would: items and what has ended, nothing else."""
+    """Load the state as a new poller would: items, what has ended and what is waiting."""
 
     def copy(item: AlertItem) -> AlertItem:
         return AlertItem.model_validate(json.loads(json.dumps(item.model_dump(mode="json"))))
@@ -416,6 +427,7 @@ def restart(state: State) -> State:
             for k, e in state.ended.items()
         },
         frozenset(),
+        {k: copy(v) for k, v in state.waiting.items()},
     )
 
 
@@ -429,6 +441,7 @@ def view(state: State) -> tuple[object, ...]:
         sorted(state.missing.items()),
         sorted((k, e.item.message_id, e.until) for k, e in state.ended.items()),
         sorted(state.returning),
+        sorted((k, v.message_id) for k, v in state.waiting.items()),
     )
 
 
@@ -499,6 +512,28 @@ def outranked(
         if chain[-1] == now and all(b - a < REMEMBER_ENDED / 2 for a, b in pairwise(chain)):
             return True
     return False
+
+
+def waited_on(
+    seen: Seen, ends: Ends | None, key: str, sent: datetime, now: datetime
+) -> list[Shape]:
+    """Messages of an event, over now and sent after ``sent``, seen since it last ended.
+
+    Seen while the event was tracked, such a message is what its end waits on when a
+    response that could not be read held it back: remembered, it counts as listed
+    again in every response until the event ends.
+    """
+    last = (ends or {}).get(key)
+    return [
+        s
+        for t, s in seen
+        if (last is None or t > last[0])
+        and s.identity == key
+        and s.readable
+        and not s.ending
+        and s.over(now)
+        and s.sent > sent
+    ]
 
 
 def present(shapes: tuple[Shape, ...], key: str, when: datetime) -> bool:
@@ -597,6 +632,7 @@ def check(
                     for s in listed_now
                     if s.identity == key and not s.ending and s.over(now) and s.sent > version.sent
                 ]
+                sent_after += waited_on(seen, ends, key, version.sent, now)
                 if older and not sent_after and key not in poll.state.items:
                     # Only an older message is listed beside it; a segment sent with it
                     # that is over says nothing about it.
@@ -634,15 +670,21 @@ def check(
     for key, item in after.items.items():
         if key not in before.items and key not in by_key:
             found.append(f"order: {key} tracked without a start")
-        moved = key in before.items and before.items[key] != item and key not in by_key
-        # Unless it is waiting to end on its own later message, which is over: kept as
-        # that message, so a response that is behind cannot roll it back.
-        waiting = (
-            not poll.complete
-            and SHAPES[item.message_id].over(now)
-            and item.issued_at > before.items[key].issued_at
-        )
-        if moved and not waiting:
+        if not any(s.message_id == item.message_id and not s.over(t) for t, s in seen):
+            # Each version tracked was listed in force once; one that never was is not
+            # the event's state, only word that it is over.
+            found.append(f"never in force: {key} tracked on {_name(item)}")
+        if not poll.complete:
+            continue
+        # Its own later message is over: a complete response ends it, whether that
+        # message is listed in it or remembered from one held back. Within half a day
+        # of its last sighting, when the memory of it surely holds.
+        for o in waited_on(seen, ends, key, item.issued_at, now):
+            last_seen = max(t for t, s in seen if s is o)
+            if now - last_seen < REMEMBER_ENDED / 2:
+                found.append(f"outlived: {key} still tracked on {_name(item)} after {o.name}")
+                break
+        if key in before.items and before.items[key] != item and key not in by_key:
             found.append(f"order: {key} moved to {_name(item)} without an update")
     for key in before.items:
         if key not in after.items and key not in by_key:
@@ -726,6 +768,10 @@ def settle(
             and s.over(now)
             and s.sent > item.issued_at
         ]
+        # Or one an end held back was waiting on. The ends of this poll are left out:
+        # what matters is what was seen since the one before.
+        earlier = {k: v for k, v in ends.items() if v[0] < now}
+        ended_by += waited_on(seen, earlier, key, item.issued_at, now)
         if kept_by and not ended_by and key not in state.items:
             found.append(f"dropped: {key} not tracked while {kept_by[0].name} lists it in force")
     for shape in surely:
@@ -874,7 +920,13 @@ async def test_the_driver_polls_as_the_poller_does(
             assert sign(real) == sign(poll.changes)
             state = poll.state
             assert view(state) == view(
-                State(poller.items, poller.missing, poller.ended, frozenset(poller.returning))
+                State(
+                    poller.items,
+                    poller.missing,
+                    poller.ended,
+                    frozenset(poller.returning),
+                    poller.waiting,
+                )
             )
     finally:
         await poller.aclose()

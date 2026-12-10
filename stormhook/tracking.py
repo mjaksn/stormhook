@@ -49,6 +49,7 @@ class Diff:
     missing: dict[str, int] = field(default_factory=dict)
     ended: dict[str, Ended] = field(default_factory=dict)
     returning: set[str] = field(default_factory=set)
+    waiting: dict[str, AlertItem] = field(default_factory=dict)
 
 
 def _remember(item: AlertItem, now: datetime) -> Ended:
@@ -66,6 +67,7 @@ def diff(
     returning: Set[str] = frozenset(),
     over: Mapping[str, AlertItem] | None = None,
     listed: Set[str] = frozenset(),
+    waiting: Mapping[str, AlertItem] | None = None,
 ) -> Diff:
     """Compare two snapshots taken from good responses, never from a failed fetch.
 
@@ -106,18 +108,22 @@ def diff(
     response nothing ends as "gone", and no event ends as "expired", whether on the
     end time of the copy tracked or on a later message of its own that is over,
     until :data:`GIVE_UP_MISSES` responses in a row have been counted against it;
-    it stays tracked, and the miss is counted. While it waits on a later message of
-    its own that is over, it is kept as that message, so a response that is behind
-    cannot roll it back to an older one, and an older one listed again counts as a
-    miss. A product keyed by its own message has no later message, and expires
-    regardless.
+    it stays tracked, and the miss is counted. A product keyed by its own message has
+    no later message, and expires regardless.
+
+    ``waiting`` holds, for each tracked item, the later message of its own that is
+    over on which its end is waiting. It counts as listed again in every response
+    until the item ends or a message sent after it is listed, so a response that is
+    behind cannot roll the item forward to an older one, nor another alert listing it
+    keep it in force: such an older message counts as a miss. The copy tracked stays
+    as it was.
 
     ``listed`` names tracked items the response lists inside another alert's message,
     with an end still to come, whether or not it also lists an older message of their
     own. They are in force, so they count as present: they do not end, not even by
     the end time on the tracked copy, which that message may have extended, and their
-    count of misses starts again. Only a newer message of their own in ``over`` ends
-    them.
+    count of misses starts again. Only a newer message of their own that is over, in
+    ``over`` or ``waiting``, ends them.
 
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with one there that was sent later has expired, and ends
@@ -131,6 +137,20 @@ def diff(
     still_missing: dict[str, int] = {}
     held = set()
     recent = {k: v for k, v in (ended or {}).items() if v.until > now}
+    still_waiting: dict[str, AlertItem] = {}
+    overs = dict(over or {})
+    current = dict(current)
+    for key, pending in (waiting or {}).items():
+        if key not in previous:
+            continue
+        listed_over = overs.get(key)
+        if listed_over is None or pending.issued_at > listed_over.issued_at:
+            overs[key] = pending
+        # As parse treats it when it is listed: a live message of the event sent before
+        # it is outranked, and leaves the response.
+        live = current.get(key)
+        if live is not None and live.issued_at < overs[key].issued_at:
+            del current[key]
 
     def sure(count: int) -> bool:
         # An unread alert may be the item's latest message, which may have extended
@@ -181,7 +201,7 @@ def diff(
         if key in current:
             continue
         count = misses.get(key, 0) + 1
-        latest = (over or {}).get(key)
+        latest = overs.get(key)
         if latest is not None and latest.issued_at > item.issued_at:
             # Its own later message says it is over, which outranks another alert
             # still listing it.
@@ -189,10 +209,11 @@ def diff(
                 changes.append(Change("ended", latest, "expired"))
                 recent[key] = _remember(latest, now)
             else:
-                # Kept as that message while the end waits: it is the latest word, and a
-                # response that is behind must not roll it back to an older one.
-                tracked[key] = latest
+                # Remembered while the end waits: it is the latest word, and a response
+                # that is behind must not roll it forward to an older one.
+                tracked[key] = item
                 still_missing[key] = count
+                still_waiting[key] = latest
         elif key in listed:
             # Another alert's message lists it as in force, with an end still to come,
             # which outranks the end time on the copy tracked here: that message may
@@ -222,4 +243,4 @@ def diff(
             # Still listed: renewed, by halves, so the state is not rewritten on every
             # response.
             recent[key] = Ended(gone.item, now + REMEMBER_ENDED)
-    return Diff(changes, tracked, still_missing, recent, held)
+    return Diff(changes, tracked, still_missing, recent, held, still_waiting)
