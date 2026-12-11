@@ -37,6 +37,8 @@ DEADLINE_SECONDS = 25.0
 # How far the wall clock may be from the API's before the API's is used instead. The
 # alerts are cached for seconds, so a Date this old is never the cache's doing.
 CLOCK_TOLERANCE = timedelta(minutes=5)
+# How close the two must come before the system clock is trusted again.
+CLOCK_AGREES = timedelta(minutes=1)
 
 log = logging.getLogger("stormhook.nws_alerts")
 
@@ -89,6 +91,8 @@ class AlertsPoller:
         # When the last request ended, which the wait before the next counts from.
         self._answered = self._fresh_at
         self._clock_off = False
+        # The time alerts were last judged by: it does not step back by a little.
+        self._judged: datetime | None = None
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
@@ -116,7 +120,9 @@ class AlertsPoller:
 
         Alerts are judged by the wall clock, unless it is more than
         :data:`CLOCK_TOLERANCE` from the time the API gives, as a Raspberry Pi's is
-        until NTP first syncs; then by the API's.
+        until NTP first syncs; then by the API's, until the two agree within
+        :data:`CLOCK_AGREES`. The time judged by never steps back by
+        :data:`CLOCK_TOLERANCE` or less.
         """
         served: list[datetime] = []
         try:
@@ -259,19 +265,28 @@ class AlertsPoller:
         await self._client.aclose()
 
     def _now(self, api: datetime | None) -> datetime:
-        now = self._clock()
-        if api is not None and abs(api - now) > CLOCK_TOLERANCE:
-            if not self._clock_off:
-                log.warning(
-                    "The system clock is %d minutes off the NWS API's; judging alerts by"
-                    " the API's time",
-                    round(abs(api - now).total_seconds() / 60),
-                )
+        wall = self._clock()
+        off = abs(api - wall) if api is not None else None
+        # Trusted again only once the two agree well within the tolerance, so a clock
+        # near it is not trusted and distrusted by turns as latency varies.
+        if off is not None and off > CLOCK_TOLERANCE and not self._clock_off:
+            log.warning(
+                "The system clock is %d minutes off the NWS API's; judging alerts by"
+                " the API's time",
+                round(off.total_seconds() / 60),
+            )
             self._clock_off = True
-            return api
-        if api is not None and self._clock_off:
+        elif off is not None and off <= CLOCK_AGREES and self._clock_off:
             log.info("The system clock agrees with the NWS API again")
             self._clock_off = False
+        now = api if api is not None and self._clock_off else wall
+        # Nor does the time step back by a little when one clock is traded for the
+        # other: an alert ended a minute ago would be in force again, and start again.
+        # A larger step back is a clock put right, and is followed.
+        last = self._judged
+        if last is not None and timedelta(0) < last - now <= CLOCK_TOLERANCE:
+            now = last
+        self._judged = now
         return now
 
     def _report(self, change: Change) -> None:

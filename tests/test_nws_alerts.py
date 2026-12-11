@@ -1,4 +1,5 @@
 import asyncio
+import email.utils
 import errno
 import json
 import logging
@@ -2747,3 +2748,143 @@ async def test_a_state_file_from_before_waiting_was_kept_still_loads(
     del state["waiting"]
     path.write_text(json.dumps(state), encoding="utf-8")
     assert list(poller_for(data_dir, feed).items) == [KEY]
+
+
+# Fixes from the twentieth review
+
+ENDS_AT_2300 = feature(
+    ["/O.NEW.KOUN.TO.W.0042.261205T2247Z-261205T2300Z/"],
+    ends="2026-12-05T23:00:00+00:00",
+    expires="2026-12-05T23:15:00+00:00",
+)
+
+
+async def _judged(
+    data_dir: Path, offsets: list[float], start: datetime, step: float = 31.0
+) -> list[list[tuple[str, str | None]]]:
+    # The API's clock starts at ``start`` and moves ``step`` seconds a poll; the wall
+    # clock is read ``offsets[i]`` seconds off it at poll i, latency included. The
+    # warning ends at 23:00 and is listed until it expires.
+    api = [start]
+    wall = [start]
+    i = [0]
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        wall[0] = api[0] + timedelta(seconds=offsets[i[0]])
+        i[0] += 1
+        return httpx2.Response(
+            200,
+            json=collection(ENDS_AT_2300),
+            headers={"Date": email.utils.format_datetime(api[0], usegmt=True)},
+        )
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: wall[0])
+    seen: list[list[tuple[str, str | None]]] = []
+    for _ in offsets:
+        seen.append([(c.transition, c.end_reason) for c in await poller.poll_once()])
+        api[0] += timedelta(seconds=step)
+    await poller.aclose()
+    return seen
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "latencies",
+    [
+        [0.2] * 7 + [1.4, 1.4, 0.2, 1.4, 0.2, 1.4, 0.2, 1.4, 0.2],
+        [0.2] * 7 + [1.4] * 9,
+    ],
+)
+async def test_a_clock_near_the_tolerance_does_not_flap(
+    data_dir: Path, latencies: list[float], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The system clock is 301 seconds behind the API's, and latency moves the gap
+    # across five minutes and back. The warning ends once, and the clock is warned of
+    # once.
+    caplog.set_level(logging.INFO, logger="stormhook")
+    seen = await _judged(
+        data_dir, [-301 + lat for lat in latencies], datetime(2026, 12, 5, 22, 57, tzinfo=UTC)
+    )
+    assert [c for poll in seen for c in poll] == [("started", None), ("ended", "expired")]
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("system clock is 5 minutes off" in m for m in messages) == 1
+    assert "The system clock agrees with the NWS API again" not in messages
+
+
+@pytest.mark.anyio
+async def test_the_time_alerts_are_judged_by_does_not_step_back_on_trusting_the_api(
+    data_dir: Path,
+) -> None:
+    # The system clock is five minutes fast and judged good enough until latency takes
+    # it past the tolerance; the API's time is then 270 seconds behind the last judged.
+    seen = await _judged(
+        data_dir, [301 - 1.4] * 9 + [301 - 0.2] * 9, datetime(2026, 12, 5, 22, 53, tzinfo=UTC)
+    )
+    assert [c for poll in seen for c in poll] == [("started", None), ("ended", "expired")]
+
+
+@pytest.mark.anyio
+async def test_the_time_alerts_are_judged_by_does_not_step_back_when_the_clocks_agree(
+    data_dir: Path,
+) -> None:
+    # Ten minutes slow, then NTP brings the system clock to 55 seconds behind: within
+    # a minute of the API's, so it is trusted again, but it is behind the last judged.
+    # Polls ten seconds apart, so two would fall before the warning's end again.
+    seen = await _judged(
+        data_dir,
+        [-600.0] * 4 + [-55.0] * 6,
+        datetime(2026, 12, 5, 22, 59, 40, tzinfo=UTC),
+        step=10,
+    )
+    assert [c for poll in seen for c in poll] == [("started", None), ("ended", "expired")]
+
+
+@pytest.mark.anyio
+async def test_the_memory_of_an_ended_alert_held_back_is_saved_once_while_listed(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cut short by a later message, then held back while the feed lists only the older
+    # one, every thirty seconds: renewed by halves, the state is not rewritten each time.
+    writes: list[str] = []
+
+    def counting(path: Path, text: str, *, private: bool) -> None:
+        writes.append(path.name)
+        storage.write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.poller.write_atomic", counting)
+    feed.queue(collection(_long()))
+    feed.queue(collection(_long(), _shortened()))
+    for _ in range(4):
+        feed.queue(collection(_long()))
+    clock = [NOW]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+    await poller.poll_once()
+    assert summary(await poller.poll_once()) == [("ended", KEY, "expired")]
+    writes.clear()
+    for i in range(1, 5):
+        clock[0] = NOW + timedelta(seconds=30 * i)
+        assert await poller.poll_once() == []
+    await poller.aclose()
+    assert writes.count(STATE_FILE) == 0
+    assert KEY in poller.ended
+
+
+def test_a_segment_sent_with_the_message_an_end_waits_on_updates_the_event() -> None:
+    # Sent at the same time as the later message that is over, and still in force:
+    # another segment of that product, which says nothing against this one.
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
+    segment = items_from(
+        feature(
+            [TOR.replace("NEW", "CON")],
+            message="003",
+            sent=LATER,
+            ends="2026-12-06T01:00:00+00:00",
+        )
+    )
+    result = diff(items_from(feature([TOR])), segment, now=NOW, waiting=over)
+    assert summary(result.changes) == [("updated", KEY, None)]
+    assert result.changes[0].item.message_id.endswith("test003.001.1")
+    assert result.waiting == {}

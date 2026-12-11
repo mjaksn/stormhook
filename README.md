@@ -46,5 +46,9 @@ does not restart a container for failing its health check alone. stormhook also 
 with an error if the server never starts.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
-NTP first syncs, so while the system clock is more than five minutes from the time the
-NWS API gives, stormhook uses the API's time instead and logs a warning once.
+NTP first syncs, so once the system clock is more than five minutes from the time the
+NWS API gives, stormhook uses the API's time instead and logs a warning, and it trusts
+the system clock again only once the two agree within a minute. The time alerts are
+judged by never steps back by five minutes or less, so trading one clock for the other
+cannot put an alert that has just ended back in force; a larger step back, a clock put
+right, is followed.

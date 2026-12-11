@@ -172,15 +172,16 @@ also carries a `local_date` in the location's time zone.
   alert that stays in the feed cannot keep every other alert in force for ever. While
   such an ending waits on a later message of the alert's own, stormhook remembers that
   message, across a restart too, and counts it as listed again in every response until
-  the alert ends: a response that is behind cannot roll the alert forward to an older
+  the alert ends, or until a message of its own still in force, sent at the same time or
+  later, updates it: a response that is behind cannot roll the alert forward to an older
   message, nor another alert listing it keep it in force, and the next complete response
-  ends it. A tracked event the response lists inside another alert's message counts as
-  present while the end that message gives it is still to come, even past the end time
-  on the copy tracked, since that message may have extended it, even when that alert's
-  own event is over, and even when the response also lists an older message of the
-  event's own. Once the end it gives has passed, it no longer counts. Whatever end it
-  gives, a later message of the event's own that is over, listed or waited on, outranks
-  it.
+  that lists no such message ends it. A tracked event the response lists inside another
+  alert's message counts as present while the end that message gives it is still to
+  come, even past the end time on the copy tracked, since that message may have extended
+  it, even when that alert's own event is over, and even when the response also lists an
+  older message of the event's own. Once the end it gives has passed, it no longer
+  counts. Whatever end it gives, a later message of the event's own that is over, listed
+  or waited on, outranks it.
 - The same guard against a copy that is behind covers the other two transitions. An
   `updated` needs a message newer than the one tracked; an older one is ignored rather
   than rolling the alert back. Of two segments sent together that both cover the point,

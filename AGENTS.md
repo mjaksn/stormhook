@@ -300,7 +300,7 @@ mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 298 passed on Linux; 292 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 309 passed on Linux; 303 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -332,14 +332,15 @@ and `make_poller` directly, checking that the log names what is missing and neve
 value. The exit paths after that (polling stopped, Ctrl-C, a server that never started,
 what the application is told about triggers) run `main` in the test process with a
 stand-in for `uvicorn.Server`; one runs it through the real uvicorn server with an
-application whose start-up fails, to check that the process ends with an error.
-The alerts tests never touch the network: NWS responses are built in the test from
-invented values in the shape of a live one, served by httpx2's `MockTransport`, with an
-injected clock. The tracking property tests (`tests/test_tracking_properties.py`) walk
-every short sequence of responses drawn from a set of invented feature shapes and check,
-after each poll, what must hold whatever the feed did; a sample of the sequences also
-runs through the real poller, so the walk cannot drift from it. A new alert rule gets a
-shape or a property there, not only a hand-built scenario. Async tests use anyio's
+application whose start-up fails, to check that the process ends with an error. The
+alerts tests never touch the network: NWS responses are built in the test from invented
+values in the shape of a live one, served by httpx2's `MockTransport`, with an injected
+clock. The tracking property tests (`tests/test_tracking_properties.py`) walk every
+short sequence of responses drawn from a set of invented feature shapes and check, after
+each poll, what must hold whatever the feed did; a random sample of the sequences also
+runs through the real poller, with fixed ones that restart while an ending waits or
+reach a memory that has lapsed, so the walk cannot drift from it. A new alert rule gets
+a shape or a property there, not only a hand-built scenario. Async tests use anyio's
 pytest plugin, which comes with anyio; they check that the coordinates, the contact
 address and the API's URL never reach the log, on success or failure.
 

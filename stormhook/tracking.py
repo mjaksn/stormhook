@@ -113,10 +113,10 @@ def diff(
 
     ``waiting`` holds, for each tracked item, the later message of its own that is
     over on which its end is waiting. It counts as listed again in every response
-    until the item ends or a message sent after it is listed, so a response that is
-    behind cannot roll the item forward to an older one, nor another alert listing it
-    keep it in force: such an older message counts as a miss. The copy tracked stays
-    as it was.
+    until the item ends, or until a live message of its own sent at the same time or
+    later is listed, which updates it. So a response that is behind cannot roll the
+    item forward to an older message, nor another alert listing it keep it in force:
+    such an older message counts as a miss. The copy tracked stays as it was.
 
     ``listed`` names tracked items the response lists inside another alert's message,
     with an end still to come, whether or not it also lists an older message of their

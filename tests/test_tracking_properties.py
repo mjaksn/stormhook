@@ -521,7 +521,8 @@ def waited_on(
 
     Seen while the event was tracked, such a message is what its end waits on when a
     response that could not be read held it back: remembered, it counts as listed
-    again in every response until the event ends.
+    again in every response until the event ends, or until a live message of its own
+    sent at the same time or later updates it.
     """
     last = (ends or {}).get(key)
     return [
@@ -601,6 +602,22 @@ def check(
             if c.end_reason == "expired" and not shape.over(now):
                 found.append(f"reason: {key} expired on {shape.name}, whose end has not passed")
             tracked = before.items.get(key)
+            if c.end_reason == "expired" and tracked is not None:
+                # On the latest word: of its own messages sent after the copy tracked
+                # and over, listed now or waited on, the one sent last.
+                latest = [
+                    s
+                    for s in listed_now
+                    if s.identity == key
+                    and s.readable
+                    and not s.ending
+                    and s.over(now)
+                    and s.sent > tracked.issued_at
+                ]
+                latest += waited_on(seen, ends, key, tracked.issued_at, now)
+                if any(s.sent > shape.sent for s in latest):
+                    word = max(latest, key=lambda s: s.sent)
+                    found.append(f"reason: {key} expired on {shape.name}, not on {word.name}")
             if (
                 c.end_reason == "expired"
                 and tracked is not None
@@ -859,7 +876,9 @@ def test_tracking_keeps_its_promises_over_every_short_sequence() -> None:
 
 
 # The driver above against the real poller, so it cannot drift from how polling wires
-# parse and diff, or from what the state file keeps across a restart.
+# parse and diff, or from what the state file keeps across a restart: a random sample,
+# the sequences that restart while an end waits on a message the response after does
+# not list, where only that message can end the event, and one whose memory lapses.
 
 SECRETS_TOML = """
 [location]
@@ -886,8 +905,20 @@ def _sample(count: int) -> list[tuple[tuple[datetime, ...], list[str], int | Non
     return sample
 
 
+WAITING_ACROSS_A_RESTART = [
+    (SCHEDULES[1], ["first", "cut+unreadable", after], 2)
+    for after in ("extended", "severe", "twin", "nothing")
+]
+# And one whose memory has lapsed by the last poll: what parse is told it knows must
+# leave it out, or the cut message no longer outranks the first.
+MEMORY_LAPSED = [(GAP, ["far+later", "nothing", "nothing", "nothing", "far+cut"], None)]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize(("times", "names", "restart_at"), _sample(40))
+@pytest.mark.parametrize(
+    ("times", "names", "restart_at"),
+    [*_sample(40), *WAITING_ACROSS_A_RESTART, *MEMORY_LAPSED],
+)
 async def test_the_driver_polls_as_the_poller_does(
     tmp_path: Path, times: tuple[datetime, ...], names: list[str], restart_at: int | None
 ) -> None:
