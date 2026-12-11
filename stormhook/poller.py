@@ -122,7 +122,7 @@ class AlertsPoller:
         :data:`CLOCK_TOLERANCE` from the time the API gives, as a Raspberry Pi's is
         until NTP first syncs; then by the API's, until the two agree within
         :data:`CLOCK_AGREES`. The time judged by never steps back by
-        :data:`CLOCK_TOLERANCE` or less.
+        :data:`CLOCK_TOLERANCE` or less. Both are kept only while the poller runs.
         """
         served: list[datetime] = []
         try:

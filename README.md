@@ -51,4 +51,5 @@ NWS API gives, stormhook uses the API's time instead and logs a warning, and it 
 the system clock again only once the two agree within a minute. The time alerts are
 judged by never steps back by five minutes or less, so trading one clock for the other
 cannot put an alert that has just ended back in force; a larger step back, a clock put
-right, is followed.
+right, is followed. Both hold while stormhook runs; a restart starts from the system
+clock again.
