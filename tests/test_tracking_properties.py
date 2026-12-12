@@ -270,6 +270,7 @@ RESPONSES: dict[str, tuple[Shape, ...]] = {
     "first+unreadable": (FIRST, UNREADABLE),
     "extended+unreadable": (EXTENDED, UNREADABLE),
     "cut+unreadable": (CUT, UNREADABLE),
+    "short+unreadable": (SHORT, UNREADABLE),
     "cut+severe": (CUT, SEVERE),
     "cut+severe+unreadable": (CUT, SEVERE, UNREADABLE),
     "unreadable": (UNREADABLE,),

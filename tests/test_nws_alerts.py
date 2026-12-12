@@ -2888,3 +2888,18 @@ def test_a_segment_sent_with_the_message_an_end_waits_on_updates_the_event() -> 
     assert summary(result.changes) == [("updated", KEY, None)]
     assert result.changes[0].item.message_id.endswith("test003.001.1")
     assert result.waiting == {}
+
+
+@pytest.mark.anyio
+async def test_a_large_step_back_of_the_time_alerts_are_judged_by_is_followed(
+    data_dir: Path, feed: Feed
+) -> None:
+    # An hour fast, with no Date to check it by; then a response the API dates. An hour
+    # back is a clock put right, not a trade of one clock for the other: followed, so
+    # the warning in force by the API's time starts.
+    feed.queue(collection())
+    feed.responses.append(_dated(collection(feature([TOR])), "Sat, 05 Dec 2026 23:00:00 GMT"))
+    poller = poller_for(data_dir, feed, now=NOW + timedelta(hours=1))
+    assert await poller.poll_once() == []
+    assert summary(await poller.poll_once()) == [("started", KEY, None)]
+    await poller.aclose()
