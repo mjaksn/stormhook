@@ -2496,11 +2496,20 @@ def test_a_reference_time_out_of_range_is_passed_over(sent: str, where: str) -> 
     assert skipped == []
 
 
+def _too_deep(*args: object, **kwargs: object) -> Any:
+    # How deep the decoder goes depends on the stack from Python 3.14 on, so a body
+    # nested past it on one machine decodes on another: it is made to give up here.
+    raise RecursionError("maximum recursion depth exceeded")
+
+
 @pytest.mark.anyio
-async def test_json_nested_too_deep_is_not_json(data_dir: Path, feed: Feed) -> None:
+async def test_json_nested_too_deep_is_not_json(
+    data_dir: Path, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
     feed.responses.append(
         lambda request: httpx2.Response(200, content=b"[" * 100000 + b"]" * 100000)
     )
+    monkeypatch.setattr(httpx2.Response, "json", _too_deep)
     poller = poller_for(data_dir, feed)
     with pytest.raises(FetchError, match="not JSON"):
         await poller.poll_once()
@@ -2604,11 +2613,12 @@ def test_a_message_with_an_ending_event_beside_its_own_is_not_dated_by_what_it_n
 
 
 def test_a_state_file_nested_too_deep_starts_empty(
-    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = poller_for(data_dir, feed)
     assert first.items == {}
     (data_dir / STATE_FILE).write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+    monkeypatch.setattr("stormhook.poller.json.loads", _too_deep)
     poller = poller_for(data_dir, feed)
     assert poller.items == {}
     assert f"Could not read {STATE_FILE} (RecursionError)" in caplog.text
