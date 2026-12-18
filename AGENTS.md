@@ -300,7 +300,7 @@ mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 313 passed on Linux; 307 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 314 passed on Linux; 308 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -338,12 +338,12 @@ values in the shape of a live one, served by httpx2's `MockTransport`, with an i
 clock. The tracking property tests (`tests/test_tracking_properties.py`) walk every
 short sequence of responses drawn from a set of invented feature shapes and check, after
 each poll, what must hold whatever the feed did; a random sample of the sequences also
-runs through the real poller, with fixed ones that restart while an ending waits,
-reach a memory that has lapsed, or end as gone and come back, so the walk cannot drift
-from it. A new alert rule gets a shape or a property there, not only a hand-built
-scenario. Async tests use anyio's pytest plugin, which comes with anyio; they check that
-the coordinates, the contact address and the API's URL never reach the log, on success
-or failure.
+runs through the real poller, with fixed ones that restart while an ending waits, reach
+a memory that has lapsed, end as gone and come back, or are kept in force by another
+alert, so the walk cannot drift from it. A new alert rule gets a shape or a property
+there, not only a hand-built scenario. Async tests use anyio's pytest plugin, which
+comes with anyio; they check that the coordinates, the contact address and the API's URL
+never reach the log, on success or failure.
 
 ## Secrets in code
 
