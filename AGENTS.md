@@ -278,7 +278,7 @@ too: log their type, never their text.
 
 ## Environment
 
-- Python 3.12 or later. The image runs 3.15 (`python:3.15.1-slim`, pinned by
+- Python 3.12 or later. The image runs 3.15 (`python:3.15.2-slim`, pinned by
   digest); CI tests 3.12, 3.13, 3.14 and 3.15 on Ubuntu and Windows.
 - The service listens on port 5002, not readerboard's 5001, because both are meant
   to run on the same Raspberry Pi.
