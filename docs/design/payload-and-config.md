@@ -370,7 +370,11 @@ delays or retries inside it.
   before its first request, by target id and never by URL, so one a restart interrupted
   is sent again with the same `delivery.id`; a receiver may get it twice, and the id is
   how it can tell. One made while the state cannot be saved goes out anyway, and may be
-  sent again under a new id after a restart.
+  sent again under a new id after a restart. After a restart, saved deliveries wait for
+  the first good poll, which judges the alerts by a clock that can be trusted. Then any
+  saved `started` that never went out, for an alert that has since ended, is dropped
+  with everything else for that trigger and alert, its `ended` included, so the receiver
+  does not get an alarm for weather that is over.
 - **`/health`** counts the deliveries that failed since the start, in
   `failed_deliveries`. A failed delivery does not change its status: the service itself
   is still working.
@@ -594,3 +598,5 @@ Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
     enabled or retargeted, and still sends `updated` and `ended` after a failed
     `started`.
 16. **A trigger that expects a callback delivers nothing** until callbacks are built.
+17. **After a restart, saved deliveries wait for the first good poll**, and those for an
+    alert that ended before its start was sent are dropped.

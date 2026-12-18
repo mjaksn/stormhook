@@ -189,7 +189,9 @@ Two collisions to keep straight:
   is retried only when it fails (refused, timed out, or a 5xx, 408 or 429): three
   attempts, at once and then after 30 and 90 seconds. Deliveries for one trigger and
   item go in order, and each such pair at its own pace, so a target that does not answer
-  holds up no other.
+  holds up no other. After a restart, saved deliveries wait for the first good poll; a
+  saved `started` that never went out, for an alert that has ended since, is dropped
+  with the rest of that trigger and alert, its `ended` included.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, and still sends

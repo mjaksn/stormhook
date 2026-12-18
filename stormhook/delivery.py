@@ -246,6 +246,12 @@ class Sender:
         """Queue deliveries. They go out only after the next :meth:`wake`."""
         self._staged.extend(deliveries)
 
+    def drop(self, lanes: set[tuple[str, str]]) -> list[Delivery]:
+        """Remove queued deliveries in ``lanes`` before they are released; return them."""
+        dropped = [d for d in self._staged if d.lane in lanes]
+        self._staged = [d for d in self._staged if d.lane not in lanes]
+        return dropped
+
     def wake(self) -> None:
         """Release whatever is queued, and start sending it."""
         self._pending.extend(self._staged)

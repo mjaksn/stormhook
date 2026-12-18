@@ -128,9 +128,12 @@ class AlertsPoller:
         # What each trigger has started, by item id: see stormhook.delivery.plan.
         self.sent: Sent = {}
         self.items, self.ended, self.waiting, outbox, self.sent = self._load()
+        # Held until the first good poll, which judges the alerts by a clock that can
+        # be trusted: see _settle.
         self.sender.add(outbox)
-        # Sent from the start: what a restart interrupted goes out again.
-        self.sender.wake()
+        self._restored: set[tuple[str, str]] | None = {
+            d.lane for d in outbox if d.transition == "started"
+        }
         for trigger in held(settings.config.triggers):
             log.warning(
                 "Trigger %s expects a callback, which stormhook cannot take yet;"
@@ -237,6 +240,7 @@ class AlertsPoller:
             self._unsaved = True
         self.sent = sent
         self.sender.add(deliveries)
+        self._settle()
         self._report(deliveries, result.changes)
         if self._unsaved:
             await self._save()
@@ -352,6 +356,32 @@ class AlertsPoller:
             now = last
         self._judged = now
         return now
+
+    def _settle(self) -> None:
+        """Drop what a restart saved for alerts that came and went unannounced.
+
+        Run once, at the first good poll after the start. A saved ``started`` that never
+        went out, for an alert that has since ended, would reach the receiver late,
+        followed at once by its end: an alarm for weather that is over. So its whole
+        trigger and item is dropped, that ``ended`` included. An alert still in force
+        keeps its late ``started``; one whose ``started`` did go out keeps the rest.
+        """
+        if self._restored is None:
+            return
+        stale = {lane for lane in self._restored if lane[1] not in self.items}
+        self._restored = None
+        dropped = self.sender.drop(stale)
+        if dropped:
+            self._unsaved = True
+        for trigger, item in sorted(stale):
+            count = sum(1 for d in dropped if d.lane == (trigger, item))
+            log.warning(
+                "Dropped %d saved delivery(ies) for trigger %s, %s: the alert ended"
+                " before its start could be sent",
+                count,
+                trigger,
+                item,
+            )
 
     def _report(self, deliveries: list[Delivery], changes: list[Change]) -> None:
         for d in deliveries:

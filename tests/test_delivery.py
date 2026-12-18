@@ -23,7 +23,7 @@ from stormhook.delivery import (
     plan,
 )
 from stormhook.poller import STATE_FILE, AlertsPoller
-from stormhook.sources.nws_alerts import AlertItem, parse
+from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
 from stormhook.tracking import Change
 
 # Invented, like every place and URL here. The webhook id is the part that must never
@@ -466,14 +466,18 @@ async def test_order_is_kept_per_item_and_a_stuck_one_holds_up_nothing_else(
 
 
 def poller_for(
-    data_dir: Path, feed: Callable[[httpx2.Request], httpx2.Response], target: Target, **kw: Any
+    data_dir: Path,
+    feed: Callable[[httpx2.Request], httpx2.Response],
+    target: Target,
+    now: datetime = NOW,
+    **kw: Any,
 ) -> AlertsPoller:
     return AlertsPoller(
         config.load(data_dir),
         data_dir,
         client=httpx2.AsyncClient(transport=httpx2.MockTransport(feed)),
         delivery_client=client_for(target),
-        clock=lambda: NOW,
+        clock=lambda: now,
         sleep=Sleeps(),
         **kw,
     )
@@ -527,7 +531,6 @@ async def test_a_restart_sends_what_was_pending_with_the_same_id(
     await first.aclose()
     (pending,) = first.sender.pending
     again = poller_for(data_dir, answering(collection(feature([TOR]))), target)
-    await drain(again.sender)
     await again.poll_once()
     await drain(again.sender)
     await again.aclose()
@@ -664,3 +667,87 @@ async def test_a_receiver_that_never_finishes_answering_is_a_failed_request(
     assert sleeps.waits == list(BACKOFF_SECONDS)
     assert sender.failed == 1
     assert "failed (no answer in time) after 3 attempts" in caplog.text
+
+
+# After a restart. The alert ends at 23:45Z; this is after it.
+LATER = datetime(2026, 12, 6, 1, 0, tzinfo=UTC)
+
+
+async def saved_start(data_dir: Path) -> Delivery:
+    """Poll once and stop, leaving the alert's started saved and unsent."""
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), Target())
+    await first.poll_once()
+    await first.aclose()
+    (pending,) = first.sender.pending
+    return pending
+
+
+@pytest.mark.anyio
+async def test_nothing_saved_goes_out_before_the_first_good_poll(
+    data_dir: Path, target: Target
+) -> None:
+    pending = await saved_start(data_dir)
+    calls = [0]
+
+    def feed(request: httpx2.Request) -> httpx2.Response:
+        calls[0] += 1
+        if calls[0] == 1:
+            raise httpx2.ConnectError("refused", request=request)
+        return httpx2.Response(200, json=collection(feature([TOR])))
+
+    poller = poller_for(data_dir, feed, target)
+    sending = asyncio.create_task(poller.sender.run())
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    for _ in range(20):
+        await asyncio.sleep(0.01)
+    assert target.requests == []
+    await poller.poll_once()
+    await drain(poller.sender)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    await poller.aclose()
+    assert [b["delivery"]["id"] for b in target.bodies] == [pending.id]
+
+
+@pytest.mark.anyio
+async def test_an_alert_that_came_and_went_unannounced_is_not_sent_late(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    await saved_start(data_dir)
+    poller = poller_for(data_dir, answering(collection()), target, now=LATER)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert target.requests == []
+    assert (
+        "Dropped 2 saved delivery(ies) for trigger tornado-warning, KOUN.TO.W.0042.2026"
+        in caplog.text
+    )
+    saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert saved["outbox"] == []
+    assert saved["sent"] == {}
+
+
+@pytest.mark.anyio
+async def test_an_announced_alert_still_gets_its_update_and_end_after_a_restart(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(
+        data_dir,
+        answering(
+            collection(feature([TOR])),
+            collection(feature([TOR.replace("NEW", "CON")], message="002")),
+        ),
+        target,
+    )
+    await first.poll_once()
+    await drain(first.sender)  # The start goes out.
+    await first.poll_once()  # The update is saved, and then stormhook stops.
+    await first.aclose()
+    assert [d.transition for d in first.sender.pending] == ["updated"]
+    again = poller_for(data_dir, answering(collection()), target, now=LATER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [b["transition"] for b in target.bodies] == ["started", "updated", "ended"]

@@ -35,7 +35,6 @@ import httpx2
 import pytest
 
 from stormhook import config
-from stormhook.delivery import Delivery
 from stormhook.poller import AlertsPoller
 from stormhook.sources.nws_alerts import AlertItem, parse
 from stormhook.tracking import GIVE_UP_MISSES, REMEMBER_ENDED, Change, Ended, diff
@@ -935,7 +934,8 @@ async def test_the_driver_polls_as_the_poller_does(
 ) -> None:
     # One trigger on every event the shapes use, reporting everything, so what it
     # queues follows every change the walk makes. Nothing is sent: the sender never
-    # runs, so what is pending is all it ever planned, in the order it was planned.
+    # runs, so what is pending is all it planned and did not drop at a restart, in
+    # the order it was planned.
     events = sorted({shape.event for shapes in BY_NAME.values() for shape in shapes})
     (tmp_path / config.CONFIG_FILE).write_text(
         '[[targets]]\nid = "receiver"\nname = "Receiver"\n\n'
@@ -946,7 +946,6 @@ async def test_the_driver_polls_as_the_poller_does(
     )
     (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
     queue: list[dict[str, Any]] = []
-    planned: dict[str, Delivery] = {}
     clock = [times[0]]
 
     def answer(request: httpx2.Request) -> httpx2.Response:
@@ -981,13 +980,12 @@ async def test_the_driver_polls_as_the_poller_does(
                     poller.waiting,
                 )
             )
-            # Across restarts too, since the outbox and the trigger's memory are saved:
-            # each item's deliveries are whole runs of started, any updates, then
-            # ended, and the trigger has started exactly the items being tracked.
-            for d in poller.sender.pending:
-                planned.setdefault(d.id, d)
+            # Across restarts too, since the outbox and the trigger's memory are saved,
+            # and whatever a restart dropped: each item's deliveries are whole runs of
+            # started, any updates, then ended, and the trigger has started exactly the
+            # items being tracked.
             started: set[str] = set()
-            for d in planned.values():
+            for d in poller.sender.pending:
                 key = d.item.id
                 if d.transition == "started":
                     assert key not in started, (i, d.transition, key)
