@@ -4,6 +4,7 @@ import errno
 import json
 import logging
 import os
+import re
 import sys
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
@@ -394,14 +395,17 @@ async def test_matching_transitions_are_logged_and_nothing_private_is(
     for _ in range(4):
         await poller.poll_once()
     await poller.aclose()
-    reports = [r.getMessage() for r in caplog.records if r.name == "stormhook.nws_alerts"]
+    messages = [r.getMessage() for r in caplog.records if r.name == "stormhook.nws_alerts"]
+    ids = [re.search(r"\(delivery (dlv_[\w-]{20})\)$", m) for m in messages]
+    assert all(ids)
+    reports = [re.sub(r" \(delivery dlv_[\w-]{20}\)$", "", m) for m in messages]
     # The update is not in the trigger's report list, the severe thunderstorm warning
     # is not one of its events, the disabled trigger says nothing, and the end comes
     # on the second response without the warning.
     assert reports == [
-        "Trigger tornado-warning would report started to target ha-tornado: "
+        "Trigger tornado-warning reports started to target ha-tornado: "
         "Tornado Warning KOUN.TO.W.0042.2026",
-        "Trigger tornado-warning would report ended to target ha-tornado: "
+        "Trigger tornado-warning reports ended to target ha-tornado: "
         "Tornado Warning KOUN.TO.W.0042.2026 (gone)",
     ]
     for private in ("35.2226", "97.4395", CONTACT, "Example County"):
@@ -1063,9 +1067,7 @@ async def test_event_names_match_ignoring_case(
     poller = poller_for(data_dir, feed)
     await poller.poll_once()
     await poller.aclose()
-    assert any(
-        "Trigger tornado-warning would report started" in r.getMessage() for r in caplog.records
-    )
+    assert any("Trigger tornado-warning reports started" in r.getMessage() for r in caplog.records)
 
 
 def test_a_time_without_a_zone_leaves_the_alert_out() -> None:
@@ -1272,7 +1274,7 @@ async def test_a_change_is_saved_even_if_reporting_it_fails(
     feed.queue(collection(feature([TOR])))
     poller = poller_for(data_dir, feed)
 
-    def broken(change: Change) -> None:
+    def broken(*args: object) -> None:
         raise KeyError("x")
 
     monkeypatch.setattr(poller, "_report", broken)
@@ -1283,6 +1285,10 @@ async def test_a_change_is_saved_even_if_reporting_it_fails(
     await poller.aclose()
     saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
     assert list(saved["items"]) == ["KOUN.TO.W.0042.2026"]
+    # And the delivery it queued, so it is not lost either.
+    assert [(d["trigger"], d["transition"]) for d in saved["outbox"]] == [
+        ("tornado-warning", "started")
+    ]
 
 
 def test_a_cancellation_without_vtec_does_not_start() -> None:

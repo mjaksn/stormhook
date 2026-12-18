@@ -5,10 +5,11 @@ trigger fires, calls that trigger's target: an HTTP request carrying a JSON payl
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
 **Status: early development.** The service loads and checks its configuration at
-start, answers a health check, and polls NWS alerts for the configured point, logging
-what each alert trigger would report; it calls no target yet. `AGENTS.md`
-records the design decisions so far, and `docs/research/` records what the data
-sources and Home Assistant actually do.
+start, answers a health check, polls NWS alerts for the configured point, and sends
+what each alert trigger reports to its target. A trigger that expects a callback
+delivers nothing yet, since callbacks are not built. `AGENTS.md` records the design
+decisions so far, and `docs/research/` records what the data sources and Home
+Assistant actually do.
 
 ## Running it
 

@@ -2,12 +2,13 @@
 
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
-though of its settings only the location, the contact address, the `nws.alerts` triggers
-and the staleness limit for NWS alerts are acted on yet; and the `item` for
-`nws.alerts`, with its identity and ending rules and the alert state files
-(`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`),
-which stormhook logs as each such trigger would report it. Not built: the payload around
-the item, the items for the other three sources, the callback and the delivery rules.
+though of its settings only the location, the contact address, the targets, the
+`nws.alerts` triggers and the staleness limit for NWS alerts are acted on yet; the
+`item` for `nws.alerts`, with its identity and ending rules and the alert state files
+(`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`); and
+the payload around it with the delivery rules (`stormhook/delivery.py`), for triggers
+that expect no callback. Not built: the items for the other three sources, the callback
+and the failure email, so a trigger that expects a callback delivers nothing yet.
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
 listed at the end. Field names and examples are still open to change until the code that
@@ -350,31 +351,44 @@ delays or retries inside it.
 
 ## Delivery rules
 
-- **Retries** happen only when the request itself fails: connection refused, timeout,
-  or a 5xx, 408 or 429. Proposed: three attempts with backoff over about two minutes.
+- **Retries** happen only when the request itself fails: connection refused, timeout, or
+  a 5xx, 408 or 429. Three attempts: at once, then after 30 seconds and after 90 more.
   Any other 4xx is a configuration error and is not retried; a 405 or 400 from Home
   Assistant means a wrong method or a proxy misconfiguration.
 - **A 2xx means only "the receiver answered".** Without a callback, that is all
   stormhook ever claims.
 - **Order** is kept per item and trigger: an `updated` is never sent before its
-  `started`, and nothing for an item follows its `ended`.
+  `started`, and nothing for an item follows its `ended`. Each item and trigger goes at
+  its own pace, so a target that does not answer holds up no other.
+- **A trigger starts for an alert when it first matches it**, including an alert already
+  in force when the trigger is added, enabled or given another target, and it sends
+  `ended` only for an alert it started. A `started` that fails does not stop the
+  `updated` and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
-  nothing already delivered is sent again.
+  nothing already delivered is sent again. A delivery is saved in `nws-alerts.json`
+  before its first request, by target id and never by URL, so one a restart interrupted
+  is sent again with the same `delivery.id`; a receiver may get it twice, and the id is
+  how it can tell. One made while the state cannot be saved goes out anyway, and may be
+  sent again under a new id after a restart.
+- **`/health`** counts the deliveries that failed since the start, in
+  `failed_deliveries`. A failed delivery does not change its status: the service itself
+  is still working.
 
 ## Configuration
 
 Three kinds of thing, all written by the UI to two local files a person can still read.
 Both live in the data directory, given by `--data-dir`: `/data` in the image, which is a
 volume, and the current directory otherwise. The directory also holds `nws-alerts.json`,
-the alerts stormhook is tracking, those that ended recently and any later message an
-ending waits on, which stormhook alone writes, and `nws-alerts.point`, the point that
-state was kept for. Both are owner-only. When the configured location no longer matches
-the point recorded, the state is emptied and the new point recorded, so alerts tracked
-at the old point are not reported ended at the new one. If the point file cannot be read
-the state is kept, since that is not a move; one made at the same time is then not seen,
-and the old point's alerts end at the new one. A directory that does not exist stops
-stormhook at start; missing files are an empty first run.
+the alerts stormhook is tracking, those that ended recently, any later message an ending
+waits on and the deliveries not yet made, which stormhook alone writes, and
+`nws-alerts.point`, the point that state was kept for. Both are owner-only. When the
+configured location no longer matches the point recorded, the state is emptied and the
+new point recorded, so alerts tracked at the old point are not reported ended at the new
+one. If the point file cannot be read the state is kept, since that is not a move; one
+made at the same time is then not seen, and the old point's alerts end at the new one. A
+directory that does not exist stops stormhook at start; missing files are an empty first
+run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.
@@ -546,7 +560,8 @@ that will hold the password hash.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04 and 2026-12-05, and recorded in `AGENTS.md`:
+Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
+`AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
    trigger choosing which it reports, in place of two kinds of trigger.
@@ -571,3 +586,11 @@ Settled by the author on 2026-12-04 and 2026-12-05, and recorded in `AGENTS.md`:
 12. **A probability trigger on tomorrow holds its state** while tomorrow is only in the
     Day 3 file, until the Day 2 outlook covers it, usually about an hour after local
     midnight.
+13. **Delivery is at least once**: saved before its first request, sent again after a
+    restart with the same `delivery.id`, and sent even when the save fails.
+14. **Retries** at once, after 30 seconds and after 90 more, only when the request
+    itself fails.
+15. **A trigger catches up** with `started` for an alert in force when it is added,
+    enabled or retargeted, and still sends `updated` and `ended` after a failed
+    `started`.
+16. **A trigger that expects a callback delivers nothing** until callbacks are built.

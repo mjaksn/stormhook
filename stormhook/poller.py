@@ -1,7 +1,10 @@
-"""Polling NWS alerts for the configured point and reporting what would fire.
+"""Polling NWS alerts for the configured point and delivering what triggers report.
 
-Nothing is delivered yet: a transition a trigger would report is logged, naming the
-trigger, its target and the alert, and never the location or any target's URL.
+Each transition a trigger reports is queued as a delivery, saved in the state file with
+the alerts, and then sent by :class:`stormhook.delivery.Sender`. What is queued is
+logged, naming the trigger, its target and the alert, and never the location or any
+target's URL. A trigger that expects a callback delivers nothing yet; what it would
+report is logged instead.
 """
 
 from __future__ import annotations
@@ -10,14 +13,15 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx2
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
-from stormhook.config import NwsAlertsTrigger, Settings
+from stormhook.config import Settings
+from stormhook.delivery import Delivery, Sender, Sent, held, plan
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
 from stormhook.storage import write_atomic
@@ -41,6 +45,8 @@ CLOCK_TOLERANCE = timedelta(minutes=5)
 CLOCK_AGREES = timedelta(minutes=1)
 
 log = logging.getLogger("stormhook.nws_alerts")
+
+_SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
 
 # httpx2 logs every request's URL at INFO, and this URL holds the location.
 for _name in ("httpx2", "httpcore2"):
@@ -67,11 +73,17 @@ class AlertsPoller:
         data_dir: Path,
         *,
         client: httpx2.AsyncClient | None = None,
+        delivery_client: httpx2.AsyncClient | None = None,
         clock: Callable[[], datetime] = _utcnow,
         monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         interval: float = POLL_SECONDS,
     ) -> None:
-        """Set up from loaded settings, which must hold a location and a contact."""
+        """Set up from loaded settings, which must hold a location and a contact.
+
+        ``client`` fetches the alerts and ``delivery_client`` calls the targets; they
+        are kept apart so the contact address can only ever go to the NWS.
+        """
         location, contact = settings.secrets.location, settings.secrets.contact
         if location is None or contact is None:
             raise ValueError("polling needs a location and a contact address")
@@ -106,10 +118,25 @@ class AlertsPoller:
         self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
         self._point_recorded = True
         self._point_warned = False
+        self._save_lock = asyncio.Lock()
+        self.sender = Sender(
+            settings, save=self._save, client=delivery_client, clock=clock, sleep=sleep
+        )
         self.items: dict[str, AlertItem] = {}
         self.ended: dict[str, Ended] = {}
         self.waiting: dict[str, AlertItem] = {}
-        self.items, self.ended, self.waiting = self._load()
+        # What each trigger has started, by item id: see stormhook.delivery.plan.
+        self.sent: Sent = {}
+        self.items, self.ended, self.waiting, outbox, self.sent = self._load()
+        self.sender.add(outbox)
+        # Sent from the start: what a restart interrupted goes out again.
+        self.sender.wake()
+        for trigger in held(settings.config.triggers):
+            log.warning(
+                "Trigger %s expects a callback, which stormhook cannot take yet;"
+                " nothing is delivered for it",
+                trigger.id,
+            )
 
     async def poll_once(self) -> list[Change]:
         """Fetch once, record what changed and log what would fire.
@@ -204,21 +231,19 @@ class AlertsPoller:
         self.returning, self.waiting = result.returning, result.waiting
         self.last_success = now
         self._fresh_at = self._monotonic()
-        for change in result.changes:
-            self._report(change)
+        triggers = self._settings.config.triggers
+        deliveries, sent = plan(result.changes, self.items, self.sent, triggers)
+        if deliveries or sent != self.sent:
+            self._unsaved = True
+        self.sent = sent
+        self.sender.add(deliveries)
+        self._report(deliveries, result.changes)
         if self._unsaved:
-            try:
-                # The text is taken here, the write and its fsyncs happen off the
-                # event loop, so a slow SD card cannot stall /health.
-                await asyncio.to_thread(self._write, self._state_text())
-                self._unsaved = False
-                self._save_warned = False
-            except OSError as e:
-                # Reporting goes on, and the save is retried on every poll until it
-                # succeeds; until then a restart would report these changes again.
-                if not self._save_warned:
-                    log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
-                self._save_warned = True
+            await self._save()
+        # After the save, so a delivery is on disk before its first request; but
+        # whether or not the save worked, since a failing disk must not silence a
+        # warning. A restart before a later save succeeds may then send it again.
+        self.sender.wake()
         if not self._point_recorded and not self._unsaved:
             # Recorded only once the state for this point is on disk, so the point
             # file never names this point beside state kept for another one.
@@ -240,11 +265,26 @@ class AlertsPoller:
         return self._monotonic() - self._fresh_at > limit
 
     async def run(self) -> None:
-        """Poll until cancelled. No single failure stops the loop.
+        """Poll, and send what the triggers report, until cancelled.
 
-        Each request is made the interval after the last one ended, so the time a good
-        poll spends saving its state does not widen the gap between requests.
+        No single failure stops polling. Each request is made the interval after the
+        last one ended, so the time a good poll spends saving its state does not widen
+        the gap between requests.
         """
+        # Either ending stops both. Not a TaskGroup: that would report the end as an
+        # ExceptionGroup, and the log line for it names only the exception's type.
+        sending = asyncio.create_task(self.sender.run(), name="deliveries")
+        polling = asyncio.create_task(self._poll(), name="polls")
+        try:
+            done, _ = await asyncio.wait({sending, polling}, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            sending.cancel()
+            polling.cancel()
+            await asyncio.gather(sending, polling, return_exceptions=True)
+
+    async def _poll(self) -> None:
         while True:
             try:
                 await self.poll_once()
@@ -261,8 +301,32 @@ class AlertsPoller:
             await asyncio.sleep(max(0.0, self._interval - waited))
 
     async def aclose(self) -> None:
-        """Release the HTTP client."""
-        await self._client.aclose()
+        """Release the HTTP clients."""
+        try:
+            await self._client.aclose()
+        finally:
+            await self.sender.aclose()
+
+    async def _save(self) -> None:
+        """Write the state file, deliveries included, and say once if it fails.
+
+        Both a poll and a finished delivery save, so one waits for the other, and
+        the text is taken only once it is this save's turn. The write and its fsyncs
+        happen off the event loop, so a slow SD card cannot stall /health.
+        """
+        async with self._save_lock:
+            try:
+                await asyncio.to_thread(self._write, self._state_text())
+                self._unsaved = False
+                self._save_warned = False
+            except OSError as e:
+                # Polling and delivering go on, and the save is retried on every poll
+                # until it succeeds; until then a restart would report these changes
+                # again.
+                self._unsaved = True
+                if not self._save_warned:
+                    log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
+                self._save_warned = True
 
     def _now(self, api: datetime | None) -> datetime:
         wall = self._clock()
@@ -289,24 +353,34 @@ class AlertsPoller:
         self._judged = now
         return now
 
-    def _report(self, change: Change) -> None:
-        item = change.item
-        for trigger in self._settings.config.triggers:
-            if (
-                isinstance(trigger, NwsAlertsTrigger)
-                and trigger.enabled
-                and change.transition in trigger.report
-                and item.event.casefold() in {e.casefold() for e in trigger.events}
-            ):
-                log.info(
-                    "Trigger %s would report %s to target %s: %s %s%s",
-                    trigger.id,
-                    change.transition,
-                    trigger.target,
-                    item.event,
-                    item.id,
-                    f" ({change.end_reason})" if change.end_reason else "",
-                )
+    def _report(self, deliveries: list[Delivery], changes: list[Change]) -> None:
+        for d in deliveries:
+            log.info(
+                "Trigger %s reports %s to target %s: %s %s%s (delivery %s)",
+                d.trigger,
+                d.transition,
+                d.target,
+                d.item.event,
+                d.item.id,
+                f" ({d.end_reason})" if d.end_reason else "",
+                d.id,
+            )
+        for trigger in held(self._settings.config.triggers):
+            for change in changes:
+                item = change.item
+                if change.transition in trigger.report and item.event.casefold() in {
+                    e.casefold() for e in trigger.events
+                }:
+                    log.info(
+                        "Trigger %s would report %s to target %s: %s %s%s"
+                        " (not delivered: it expects a callback)",
+                        trigger.id,
+                        change.transition,
+                        trigger.target,
+                        item.event,
+                        item.id,
+                        f" ({change.end_reason})" if change.end_reason else "",
+                    )
 
     def _failed(self, message: str) -> None:
         self._failures += 1
@@ -393,13 +467,17 @@ class AlertsPoller:
             )
         self._point_warned = True
 
-    def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended], dict[str, AlertItem]]:
+    def _load(
+        self,
+    ) -> tuple[dict[str, AlertItem], dict[str, Ended], dict[str, AlertItem], list[Delivery], Sent]:
+        # Another point's deliveries go with its alerts: they are about places that
+        # are no longer home.
         if not self._same_point():
-            return {}, {}, {}
+            return {}, {}, {}, [], {}
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}, {}, {}
+            return {}, {}, {}, [], {}
         except (OSError, ValueError, RecursionError) as e:
             # RecursionError for JSON nested deeper than the decoder will go.
             data = e
@@ -421,6 +499,9 @@ class AlertsPoller:
                     for k, v in data.get("waiting", {}).items()
                     if k in items
                 },
+                # Both absent from a file written before deliveries were made.
+                [Delivery.model_validate(d) for d in data.get("outbox", [])],
+                _SENT.validate_python(data.get("sent", {})),
             )
         except (
             OSError,
@@ -438,7 +519,7 @@ class AlertsPoller:
                 STATE_FILE,
                 type(e).__name__,
             )
-            return {}, {}, {}
+            return {}, {}, {}, [], {}
 
     def _state_text(self) -> str:
         state = {
@@ -449,6 +530,9 @@ class AlertsPoller:
                 for k, v in self.ended.items()
             },
             "waiting": {k: v.model_dump(mode="json") for k, v in self.waiting.items()},
+            # Target ids, never URLs: a URL is looked up when a request is made.
+            "outbox": [d.model_dump(mode="json") for d in self.sender.pending],
+            "sent": self.sent,
         }
         return json.dumps(state, indent=2) + "\n"
 
