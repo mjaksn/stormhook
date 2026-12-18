@@ -288,12 +288,14 @@ SCHEDULES = (
     (at(5, 23, 0), at(5, 23, 50), at(7, 0, 50)),
 )
 
-# Days of a message cut short while an older one stays listed, less than half a day
-# between polls, so the cut message is more than a day old by the last.
+# Days of a message cut short while an older one stays listed, in force or over
+# itself, less than half a day between polls, so the cut message is more than a day
+# old by the last.
 DAYS = (at(5, 23, 0), at(5, 23, 30), at(6, 11, 0), at(6, 22, 0), at(7, 0, 30))
 DAYS_RESPONSES: dict[str, tuple[Shape, ...]] = {
     "nothing": (),
     "far": (FAR,),
+    "extended": (EXTENDED,),
     "cut": (CUT,),
     "far+cut": (FAR, CUT),
     "far+unreadable": (FAR, UNREADABLE),
@@ -879,7 +881,8 @@ def test_tracking_keeps_its_promises_over_every_short_sequence() -> None:
 # The driver above against the real poller, so it cannot drift from how polling wires
 # parse and diff, or from what the state file keeps across a restart: a random sample,
 # the sequences that restart while an end waits on a message the response after does
-# not list, where only that message can end the event, and one whose memory lapses.
+# not list, where only that message can end the event, one whose memory lapses, and
+# one that ends as gone and comes back.
 
 SECRETS_TOML = """
 [location]
@@ -913,12 +916,15 @@ WAITING_ACROSS_A_RESTART = [
 # And one whose memory has lapsed by the last poll: what parse is told it knows must
 # leave it out, or the cut message no longer outranks the first.
 MEMORY_LAPSED = [(GAP, ["far+later", "nothing", "nothing", "nothing", "far+cut"], None)]
+# And one that ends as gone and is then listed in two responses in a row: held back on
+# the first, started on the second only if what was held back reaches diff.
+CAME_BACK = [(DAYS, ["far", "nothing", "nothing", "far", "far"], None)]
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("times", "names", "restart_at"),
-    [*_sample(40), *WAITING_ACROSS_A_RESTART, *MEMORY_LAPSED],
+    [*_sample(40), *WAITING_ACROSS_A_RESTART, *MEMORY_LAPSED, *CAME_BACK],
 )
 async def test_the_driver_polls_as_the_poller_does(
     tmp_path: Path, times: tuple[datetime, ...], names: list[str], restart_at: int | None

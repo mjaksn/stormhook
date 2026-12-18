@@ -128,8 +128,8 @@ def diff(
     ``over`` holds messages the response listed whose own end time had already
     passed. A tracked item with one there that was sent later has expired, and ends
     with it. For an event not tracked, one there is remembered as if the event had
-    ended with it, and renewed for as long as it is listed, so an older message the
-    feed goes on listing does not start the event.
+    ended with it, and renewed for as long as it or an older message of the event is
+    listed, so an older message the feed goes on listing does not start the event.
     """
     changes = []
     tracked: dict[str, AlertItem] = {}
@@ -239,8 +239,8 @@ def diff(
         gone = recent.get(key)
         if gone is None or latest.issued_at > gone.item.issued_at:
             recent[key] = _remember(latest, now)
-        elif latest.issued_at == gone.item.issued_at and gone.until - now <= REMEMBER_ENDED / 2:
-            # Still listed: renewed, by halves, so the state is not rewritten on every
-            # response.
+        elif latest.issued_at <= gone.item.issued_at and gone.until - now <= REMEMBER_ENDED / 2:
+            # It or an older message still listed: renewed, by halves, so the state is
+            # not rewritten on every response.
             recent[key] = Ended(gone.item, now + REMEMBER_ENDED)
     return Diff(changes, tracked, still_missing, recent, held, still_waiting)

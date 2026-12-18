@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -863,7 +863,7 @@ async def test_the_same_unreadable_alerts_in_another_order_are_not_logged_again(
 
 
 @pytest.mark.anyio
-async def test_a_trickling_response_is_cut_off_by_the_deadline() -> None:
+async def test_a_stalled_response_is_cut_off_by_the_deadline() -> None:
     async def slow(request: httpx2.Request) -> httpx2.Response:
         await asyncio.sleep(5)
         return httpx2.Response(200, json=collection())
@@ -874,6 +874,32 @@ async def test_a_trickling_response_is_cut_off_by_the_deadline() -> None:
                 client, latitude=35.2226, longitude=-97.4395, contact=CONTACT, deadline=0.05
             )
     assert str(caught.value) == "no complete response within 0.05 seconds"
+
+
+@pytest.mark.anyio
+async def test_a_trickling_body_is_cut_off_by_the_deadline() -> None:
+    # The headers at once, then the body a byte at a time: every read is quick, so only
+    # a deadline over the whole response stops it. The body would take seconds.
+    body = json.dumps(collection()).encode()
+    reading: list[bool] = []
+
+    class Trickle(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            reading.append(True)
+            for byte in body:
+                await asyncio.sleep(0.05)
+                yield bytes([byte])
+
+    async def slow(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, stream=Trickle())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(slow)) as client:
+        with pytest.raises(FetchError) as caught:
+            await nws_alerts.fetch(
+                client, latitude=35.2226, longitude=-97.4395, contact=CONTACT, deadline=0.2
+            )
+    assert reading
+    assert str(caught.value) == "no complete response within 0.2 seconds"
 
 
 @pytest.mark.anyio
@@ -1424,10 +1450,12 @@ def test_the_event_name_picks_the_phenomena_too(event: str, vtec: list[str], key
 
 def test_an_events_own_newer_message_outranks_another_alert_listing_it() -> None:
     tracked = items_from(feature([TOR]))
-    newer = feature([TOR.replace("NEW", "CON")], message="002", sent=LATER)
-    over = {"KOUN.TO.W.0042.2026": items_from(newer)["KOUN.TO.W.0042.2026"]}
+    over: dict[str, AlertItem] = {}
+    assert parse(collection(_shortened()), now=NOW, known={}, over=over) == {}
+    assert list(over) == ["KOUN.TO.W.0042.2026"]
     result = diff(tracked, {}, now=NOW, over=over, listed={"KOUN.TO.W.0042.2026"})
     assert summary(result.changes) == [("ended", "KOUN.TO.W.0042.2026", "expired")]
+    assert result.changes[0].item.message_id.endswith("test002.001.1")
 
 
 def test_an_event_listed_inside_another_alert_carries_its_year() -> None:
@@ -2443,6 +2471,41 @@ async def test_a_memory_that_has_lapsed_does_not_keep_an_outranked_message(
     for minute in (0, 1):
         when = datetime(2026, 12, 7, 17, minute, tzinfo=UTC)
         assert await poll(when, FAR_MESSAGE, CUT_MESSAGE) == []
+    await poller.aclose()
+
+
+EXTENDED_MESSAGE = _tornado_message(
+    "extended", "CON", "2026-12-05T16:50:00-06:00", "261206T0010Z", "2026-12-06T00:10:00+00:00"
+)
+
+
+@pytest.mark.anyio
+async def test_an_older_message_that_is_over_renews_the_memory_of_an_ended_event(
+    data_dir: Path, feed: Feed
+) -> None:
+    # Ended on the cut message, then only a message sent before it is listed, over
+    # itself, with an hour and a half of the memory left: renewed, so the first
+    # message, listed after the day is out, still starts nothing.
+    clock = [datetime(2026, 12, 5, 23, 0, tzinfo=UTC)]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(config.load(data_dir), data_dir, client=client, clock=lambda: clock[0])
+
+    async def poll(when: datetime, *features: dict[str, Any]) -> list[tuple[str, str, str | None]]:
+        clock[0] = when
+        feed.queue(collection(*features))
+        return summary(await poller.poll_once())
+
+    assert await poll(datetime(2026, 12, 5, 23, 0, tzinfo=UTC), FAR_MESSAGE) == [
+        ("started", KEY, None)
+    ]
+    assert await poll(datetime(2026, 12, 5, 23, 30, tzinfo=UTC), FAR_MESSAGE, CUT_MESSAGE) == [
+        ("ended", KEY, "expired")
+    ]
+    assert poller.ended[KEY].until == datetime(2026, 12, 6, 23, 30, tzinfo=UTC)
+    assert await poll(datetime(2026, 12, 6, 22, 0, tzinfo=UTC), EXTENDED_MESSAGE) == []
+    assert poller.ended[KEY].until == datetime(2026, 12, 7, 22, 0, tzinfo=UTC)
+    assert poller.ended[KEY].item.message_id.endswith("cut.001.1")
+    assert await poll(datetime(2026, 12, 7, 0, 30, tzinfo=UTC), FAR_MESSAGE) == []
     await poller.aclose()
 
 

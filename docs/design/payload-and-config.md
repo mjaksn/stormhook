@@ -191,9 +191,10 @@ also carries a `local_date` in the location's time zone.
   that ended if that is newer than the message listed, and an older message not at all
   once the end time of the version that ended has passed. stormhook remembers what has
   ended for a day, or until its message expires if that is later, and for as long as
-  such an older message goes on being listed. A later message that is over is remembered
-  the same way for an event stormhook was not tracking, and for as long as it is listed,
-  so an older message cannot start an event its own later word has ended.
+  such an older message goes on being listed, in force or over itself. A later message
+  that is over is remembered the same way for an event stormhook was not tracking, and
+  for as long as it or an older message of the event is listed, so an older message
+  cannot start an event its own later word has ended.
 - An alert the feed lists but stormhook cannot read is left out and logged by error
   type, so one malformed alert cannot hide the others.
 - A message naming more than one live VTEC event (none had in a national snapshot on
