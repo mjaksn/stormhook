@@ -368,14 +368,16 @@ short sequence of responses drawn from a set of invented feature shapes and chec
 each poll, what must hold whatever the feed did; a random sample of the sequences also
 runs through the real poller, with fixed ones that restart while an ending waits, reach
 a memory that has lapsed, end as gone and come back, or are kept in force by another
-alert, so the walk cannot drift from it. A new alert rule gets a shape or a property
-there, not only a hand-built scenario. The delivery tests (`tests/test_delivery.py`)
-send to a stand-in receiver through `MockTransport` with an injected sleep, so retries
-take no time, and check the payload against the documented shape, that a delivery is
-in the state file before its first request, and that no target URL or exception text
-reaches the log. Async tests use anyio's pytest plugin, which
-comes with anyio; they check that the coordinates, the contact address and the API's URL
-never reach the log, on success or failure.
+alert, so the walk cannot drift from it. The same walk gives the poller a trigger on
+every event and checks that each item's deliveries come as whole runs of `started`,
+updates and `ended`. A new alert rule gets a shape or a property there, not only a
+hand-built scenario. The delivery tests (`tests/test_delivery.py`) send to a stand-in
+receiver through `MockTransport` with an injected sleep, so retries take no time, and
+check the payload against the documented shape, that a delivery is in the state file
+before its first request, and that no target URL or exception text reaches the log.
+Async tests use anyio's pytest plugin, which comes with anyio; they check that the
+coordinates, the contact address and the API's URL never reach the log, on success or
+failure.
 
 ## Secrets in code
 

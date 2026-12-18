@@ -616,3 +616,51 @@ async def test_a_sender_that_dies_stops_the_poller_with_its_own_error(
     with pytest.raises(LookupError):
         await poller.run()
     await poller.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("setting", "why"),
+    [("enabled = false", "is disabled"), ("expect_callback = true", "now expects a callback")],
+)
+async def test_a_saved_delivery_follows_the_trigger_as_it_is_now(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, setting: str, why: str
+) -> None:
+    settings = settings_with(
+        data_dir,
+        '\n[callbacks]\nbase_url = "http://192.0.2.10:5002"\n',
+        replace=('source = "nws.alerts"', f'source = "nws.alerts"\n{setting}'),
+    )
+    sender = Sender(settings, save=nothing, client=client_for(target))
+    sender.add([delivery()])
+    await drain(sender)
+    await sender.aclose()
+    assert target.requests == []
+    assert sender.failed == 0
+    assert f"Dropped delivery dlv_invented0000000000000: trigger tornado-warning {why}" in (
+        caplog.text
+    )
+
+
+@pytest.mark.anyio
+async def test_a_receiver_that_never_finishes_answering_is_a_failed_request(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def stall(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(5)
+        return httpx2.Response(204)
+
+    sleeps = Sleeps()
+    sender = Sender(
+        config.load(data_dir),
+        save=nothing,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(stall)),
+        sleep=sleeps,
+        deadline=0.05,
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    await sender.aclose()
+    assert sleeps.waits == list(BACKOFF_SECONDS)
+    assert sender.failed == 1
+    assert "failed (no answer in time) after 3 attempts" in caplog.text

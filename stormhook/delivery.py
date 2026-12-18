@@ -33,11 +33,18 @@ SCHEMA = "stormhook.delivery/1"
 BACKOFF_SECONDS = (30.0, 90.0)
 ATTEMPTS = len(BACKOFF_SECONDS) + 1
 TIMEOUT_SECONDS = 10.0
+# The whole request, beyond any one read, so a receiver that answers a byte at a time
+# cannot hold an item's later deliveries back for ever.
+DEADLINE_SECONDS = 20.0
 # Statuses worth asking again. Any other 4xx is a configuration error that a retry
 # will not fix: a 404 or 405 from Home Assistant is a wrong URL or method.
 RETRY_STATUSES = frozenset({408, 429})
 
 log = logging.getLogger("stormhook.delivery")
+
+# httpx2 logs every request's URL at INFO, and a target's URL is its key.
+for _name in ("httpx2", "httpcore2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 # A trigger's memory of what it has started: item id to the target it went to.
 Sent = dict[str, dict[str, str]]
@@ -205,6 +212,7 @@ class Sender:
         client: httpx2.AsyncClient | None = None,
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        deadline: float = DEADLINE_SECONDS,
     ) -> None:
         """Set up with nothing pending. ``save`` writes the pending list to disk."""
         self._settings = settings
@@ -213,6 +221,7 @@ class Sender:
         self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
         self._clock = clock
         self._sleep = sleep
+        self._deadline = deadline
         # Released to be sent, oldest first. Added deliveries wait in _staged until
         # wake() releases them, which the poller does only after saving them, so no
         # stray wake can send one before it is on disk.
@@ -288,12 +297,19 @@ class Sender:
         trigger = next(
             (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
         )
-        if trigger is None:
-            log.warning(
-                "Dropped delivery %s: trigger %s is no longer configured",
-                delivery.id,
-                delivery.trigger,
-            )
+        # Saved before a restart, perhaps under another configuration: what the trigger
+        # is now decides, so a disabled or held one sends nothing.
+        why = (
+            "is no longer configured"
+            if trigger is None
+            else "is disabled"
+            if not trigger.enabled
+            else "now expects a callback"
+            if trigger.expect_callback
+            else None
+        )
+        if trigger is None or why is not None:
+            log.warning("Dropped delivery %s: trigger %s %s", delivery.id, delivery.trigger, why)
             await self._done(delivery)
             return
         url = self._settings.target_url(delivery.target)
@@ -343,9 +359,12 @@ class Sender:
     ) -> tuple[str | None, bool]:
         """Make one request. Return what went wrong, if anything, and whether to retry."""
         try:
-            response = await self._client.post(
-                url, json=body(delivery, trigger_name, self._clock())
-            )
+            async with asyncio.timeout(self._deadline):
+                response = await self._client.post(
+                    url, json=body(delivery, trigger_name, self._clock())
+                )
+        except TimeoutError:
+            return "no answer in time", True
         except httpx2.TransportError as e:
             # Refused, timed out, reset: the request itself failed.
             return type(e).__name__, True

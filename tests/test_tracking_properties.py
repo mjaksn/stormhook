@@ -35,6 +35,7 @@ import httpx2
 import pytest
 
 from stormhook import config
+from stormhook.delivery import Delivery
 from stormhook.poller import AlertsPoller
 from stormhook.sources.nws_alerts import AlertItem, parse
 from stormhook.tracking import GIVE_UP_MISSES, REMEMBER_ENDED, Change, Ended, diff
@@ -932,9 +933,20 @@ LISTED_ELSEWHERE = [(SCHEDULES[2], ["first+extended", "first+late", "resumed"], 
 async def test_the_driver_polls_as_the_poller_does(
     tmp_path: Path, times: tuple[datetime, ...], names: list[str], restart_at: int | None
 ) -> None:
-    (tmp_path / config.CONFIG_FILE).write_text("", encoding="utf-8")
+    # One trigger on every event the shapes use, reporting everything, so what it
+    # queues follows every change the walk makes. Nothing is sent: the sender never
+    # runs, so what is pending is all it ever planned, in the order it was planned.
+    events = sorted({shape.event for shapes in BY_NAME.values() for shape in shapes})
+    (tmp_path / config.CONFIG_FILE).write_text(
+        '[[targets]]\nid = "receiver"\nname = "Receiver"\n\n'
+        '[[triggers]]\nid = "every-alert"\nname = "Every alert"\ntarget = "receiver"\n'
+        'report = ["started", "updated", "ended"]\nsource = "nws.alerts"\n'
+        f"events = {json.dumps(events)}\n",
+        encoding="utf-8",
+    )
     (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
     queue: list[dict[str, Any]] = []
+    planned: dict[str, Delivery] = {}
     clock = [times[0]]
 
     def answer(request: httpx2.Request) -> httpx2.Response:
@@ -969,5 +981,22 @@ async def test_the_driver_polls_as_the_poller_does(
                     poller.waiting,
                 )
             )
+            # Across restarts too, since the outbox and the trigger's memory are saved:
+            # each item's deliveries are whole runs of started, any updates, then
+            # ended, and the trigger has started exactly the items being tracked.
+            for d in poller.sender.pending:
+                planned.setdefault(d.id, d)
+            started: set[str] = set()
+            for d in planned.values():
+                key = d.item.id
+                if d.transition == "started":
+                    assert key not in started, (i, d.transition, key)
+                    started.add(key)
+                else:
+                    assert key in started, (i, d.transition, key)
+                    if d.transition == "ended":
+                        started.remove(key)
+            assert started == set(poller.items)
+            assert set(poller.sent.get("every-alert", {})) == set(poller.items)
     finally:
         await poller.aclose()

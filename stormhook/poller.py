@@ -139,7 +139,7 @@ class AlertsPoller:
             )
 
     async def poll_once(self) -> list[Change]:
-        """Fetch once, record what changed and log what would fire.
+        """Fetch once, record what changed, and queue what the triggers report.
 
         A failed fetch raises :class:`FetchError` and changes nothing. Only good
         responses count towards an alert ending; :func:`stormhook.tracking.diff` has
