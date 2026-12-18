@@ -195,18 +195,21 @@ Two collisions to keep straight:
   even an error status may come from a proxy that passed the request on) is held while
   the feed has not just listed its alert, and dropped with what follows it, its `ended`
   included, once the alert is over: a cancelled alert is otherwise still tracked for one
-  more poll. One that may have arrived is sent again before its `ended`. If the save
-  before a request fails too, a restart may then drop a `started` that did arrive.
+  more poll. The same goes for one waiting between attempts when its alert's `ended` is
+  queued. One that may have arrived is sent again before its `ended`. If the save before
+  a request fails too, a restart may then drop a `started` that did arrive.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it
-  started it at, and, if it reports both `started` and `ended`, with `"end_reason":
-  "trigger_changed"` when it stops reporting an alert still in force: pointed at another
-  target, disabled, removed, made to expect a callback, or no longer watching the event.
-  A removed trigger's name and what it reported are remembered for this. An alert
-  updated into an event the trigger does not watch is, for now, let go quietly. It still
-  sends `updated` and `ended` after a `started` that failed, since hearing about the
-  alert matters more than the order.
+  started it at, and with `"end_reason": "trigger_changed"` when it stops reporting an
+  alert still in force: pointed at another target, disabled, removed, made to expect a
+  callback, no longer watching the event, or the alert updated into an event it does not
+  watch. That early end goes only where the trigger reported both `started` and `ended`
+  when it started the alert, so a receiver that hears only ends never takes one for the
+  all-clear. A removed trigger's name and what it reported are remembered for this. A
+  saved `started` or `updated` goes only where the trigger reports the alert now. It
+  still sends `updated` and `ended` after a `started` that failed, since hearing about
+  the alert matters more than the order.
 - **A trigger that expects a callback starts nothing until callbacks are built.** Sent
   without one, the receiving automation would skip its confirmation and a failure would
   go unreported. stormhook warns at start, naming each such trigger. An alert a trigger

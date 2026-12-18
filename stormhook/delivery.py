@@ -61,13 +61,24 @@ _UNSENT = (
 )
 
 
+class Opened(BaseModel):
+    """One alert a trigger has started, and where."""
+
+    target: str
+    # Whether the trigger reported both ``started`` and ``ended`` when it started the
+    # alert: its target heard the start and waits for the end. Only then does it get
+    # the trigger's own early end, which to a receiver that hears only ends would be
+    # an all-clear for a live warning.
+    expects_end: bool
+
+
 class Started(BaseModel):
     """What one trigger has started, kept so it can be ended even after it is removed."""
 
     name: str
     report: list[Transition]
-    # Item id to the id of the target its ``started`` went to.
-    items: dict[str, str] = Field(default_factory=dict)
+    # By item id.
+    items: dict[str, Opened] = Field(default_factory=dict)
 
 
 Sent = dict[str, Started]
@@ -175,11 +186,12 @@ def plan(
     silent until the next alert. It ends for an item, at the target it started it
     at, when the item ends, and with ``trigger_changed`` when the trigger stops
     reporting the item while it is in force: pointed at another target, disabled,
-    removed, held, or no longer watching the event. So no ``ended`` goes out with no
+    removed, held, no longer watching the event, or the alert updated into an event
+    it does not watch. That early end goes only to a target that heard the start
+    and was set to hear the end when it did. So no ``ended`` goes out with no
     ``started`` before it, and no target is left with a ``started`` that never ends.
-    An item updated into an event the trigger does not watch is let go quietly,
-    since neither the alert nor the trigger has ended. Only the transitions a
-    trigger reports are delivered; its memory follows the others too.
+    Only the transitions a trigger reports are delivered; its memory follows the
+    others too.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -210,11 +222,6 @@ def plan(
                 )
             )
 
-    def stands_down(report: Iterable[Transition]) -> bool:
-        # A trigger's own early end goes only where a start went before it: to a
-        # receiver that hears only ends, it would be an all-clear for a live warning.
-        return {"started", "ended"} <= set(report)
-
     # A trigger that no longer delivers ends what it started, so its targets can
     # stand down. What it reports is as configured, or as remembered if it is gone.
     for key, memo in sent.items():
@@ -223,80 +230,104 @@ def plan(
         gone = configured.get(key)
         name = memo.name if gone is None else gone.name
         report = memo.report if gone is None else gone.report
-        for item_id, target in memo.items.items():
+        for item_id, was in memo.items.items():
             if item_id in ended:
                 change = ended[item_id]
-                add(key, name, "ended" in report, target, "ended", change.item, change.end_reason)
+                add(
+                    key,
+                    name,
+                    "ended" in report,
+                    was.target,
+                    "ended",
+                    change.item,
+                    change.end_reason,
+                )
             elif item_id in tracked:
                 add(
                     key,
                     name,
-                    stands_down(report),
-                    target,
+                    was.expects_end,
+                    was.target,
                     "ended",
                     tracked[item_id],
                     "trigger_changed",
                 )
 
+    def say(
+        trigger: NwsAlertsTrigger,
+        transition: Transition,
+        item: AlertItem,
+        target: str,
+        reason: DeliveryEndReason | None = None,
+    ) -> None:
+        add(
+            trigger.id,
+            trigger.name,
+            transition in trigger.report,
+            target,
+            transition,
+            item,
+            reason,
+        )
+
+    def start(trigger: NwsAlertsTrigger, item: AlertItem, mine: dict[str, Opened]) -> None:
+        mine[item.id] = Opened(
+            target=trigger.target, expects_end={"started", "ended"} <= set(trigger.report)
+        )
+        say(trigger, "started", item, trigger.target)
+
+    def stop(trigger: NwsAlertsTrigger, item: AlertItem, opened: Opened) -> None:
+        # The trigger's own end, while the alert is still in force.
+        add(
+            trigger.id,
+            trigger.name,
+            opened.expects_end,
+            opened.target,
+            "ended",
+            item,
+            "trigger_changed",
+        )
+
+    touched = {c.item.id for c in changes}
     for trigger in active:
         before = sent.get(trigger.id)
         mine = dict(before.items) if before else {}
-        touched = {c.item.id for c in changes}
-
-        def say(
-            trigger: NwsAlertsTrigger,
-            transition: Transition,
-            item: AlertItem,
-            target: str,
-            reason: DeliveryEndReason | None = None,
-        ) -> None:
-            add(
-                trigger.id,
-                trigger.name,
-                stands_down(trigger.report)
-                if reason == "trigger_changed"
-                else transition in trigger.report,
-                target,
-                transition,
-                item,
-                reason,
-            )
-
         for change in changes:
             item = change.item
-            old = mine.get(item.id)
+            opened = mine.get(item.id)
             if change.transition == "ended":
-                if mine.pop(item.id, None) is not None and old is not None:
-                    say(trigger, "ended", item, old, change.end_reason)
+                if opened is not None:
+                    del mine[item.id]
+                    say(trigger, "ended", item, opened.target, change.end_reason)
+            elif opened is None:
+                if _matches(trigger, item):
+                    start(trigger, item, mine)
             elif not _matches(trigger, item):
-                # Updated into an event this trigger does not watch: it lets go of
-                # the item quietly, since the alert itself has not ended.
-                mine.pop(item.id, None)
-            elif old == trigger.target:
-                say(trigger, "updated", item, old)
+                # No longer watched: its events were edited, or the alert was updated
+                # into another event. Either way its target hears it stand down.
+                del mine[item.id]
+                stop(trigger, item, opened)
+            elif opened.target == trigger.target:
+                say(trigger, "updated", item, opened.target)
             else:
-                if old is not None:
-                    say(trigger, "ended", item, old, "trigger_changed")
-                mine[item.id] = trigger.target
-                say(trigger, "started", item, trigger.target)
+                stop(trigger, item, opened)
+                start(trigger, item, mine)
         # Items in force with no change this poll: one this trigger has not started
         # (a new, re-enabled or retargeted trigger, or one whose events now include
         # it), or one it started that it no longer watches or sends elsewhere.
         for item in tracked.values():
             if item.id in touched:
                 continue
-            old = mine.get(item.id)
-            if old is None:
+            opened = mine.get(item.id)
+            if opened is None:
                 if _matches(trigger, item):
-                    mine[item.id] = trigger.target
-                    say(trigger, "started", item, trigger.target)
+                    start(trigger, item, mine)
             elif not _matches(trigger, item):
                 del mine[item.id]
-                say(trigger, "ended", item, old, "trigger_changed")
-            elif old != trigger.target:
-                say(trigger, "ended", item, old, "trigger_changed")
-                mine[item.id] = trigger.target
-                say(trigger, "started", item, trigger.target)
+                stop(trigger, item, opened)
+            elif opened.target != trigger.target:
+                stop(trigger, item, opened)
+                start(trigger, item, mine)
         # Anything it remembers that is no longer tracked has ended without an
         # ``ended`` it could send, as when the state was emptied.
         for key in [k for k in mine if k not in tracked]:
@@ -448,8 +479,9 @@ class Sender:
             (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
         )
         # Saved before a restart, perhaps under another configuration: what the trigger
-        # is now decides, so a disabled, removed or held one starts and updates nothing.
-        # An ``ended`` still goes, so the target it started at can stand down.
+        # is now decides, so one disabled, removed, held, pointed elsewhere or no longer
+        # watching the event starts and updates nothing. An ``ended`` still goes, so
+        # the target it started at can stand down.
         why = (
             None
             if delivery.transition == "ended"
@@ -459,6 +491,10 @@ class Sender:
             if not trigger.enabled
             else "now expects a callback"
             if trigger.expect_callback
+            else f"now sends to target {trigger.target}"
+            if trigger.target != delivery.target
+            else f"no longer watches {delivery.item.event}"
+            if not (isinstance(trigger, NwsAlertsTrigger) and _matches(trigger, delivery.item))
             else None
         )
         if why is not None:
@@ -494,6 +530,8 @@ class Sender:
         # gets one more however many were counted before it.
         waits = iter(BACKOFF_SECONDS)
         while True:
+            if await self._overtaken(delivery):
+                return
             # On disk before the request, so a restart knows it may have arrived.
             delivery = self._replace(delivery, attempts=delivery.attempts + 1, in_flight=True)
             await self._save()
@@ -553,6 +591,33 @@ class Sender:
         # An error status is no proof the receiver missed it: a proxy in front of it
         # can answer 502 or 504 after passing the request on.
         return f"HTTP {status}", status >= 500 or status in RETRY_STATUSES, False
+
+    async def _overtaken(self, delivery: Delivery) -> bool:
+        """Drop a start known not to have arrived whose end is already queued.
+
+        Say its target was down when it was first tried, and the alert was cancelled
+        during the wait. Sent now, the start would be an alarm for weather that is
+        over, its end following at once. So it goes, with what is queued for it up
+        to that end, as :meth:`settle` does for what has not been released.
+        """
+        if not delivery.unannounced:
+            return False
+        lane = [d for d in self._pending if d.lane == delivery.lane]
+        end = next((i for i, d in enumerate(lane) if d.transition == "ended"), None)
+        if end is None:
+            return False
+        dropped = {d.id for d in lane[: end + 1]}
+        self._pending = [d for d in self._pending if d.id not in dropped]
+        log.warning(
+            "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended before"
+            " its start could be sent",
+            len(dropped),
+            delivery.trigger,
+            delivery.item.id,
+            delivery.target,
+        )
+        await self._save()
+        return True
 
     def _replace(self, delivery: Delivery, **update: Any) -> Delivery:
         updated = delivery.model_copy(update=update)

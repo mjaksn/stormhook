@@ -19,6 +19,7 @@ from stormhook.delivery import (
     BACKOFF_SECONDS,
     SCHEMA,
     Delivery,
+    Opened,
     Sender,
     Sent,
     Started,
@@ -182,8 +183,15 @@ ALL: list[Transition] = ["started", "updated", "ended"]
 
 
 def memory(items: dict[str, str], *, report: list[Transition] = ALL) -> Sent:
-    """Return what the tornado trigger remembers having started."""
-    return {"tornado-warning": Started(name="Tornado warning", report=report, items=items)}
+    """Return what the tornado trigger remembers starting, reporting ``report``."""
+    expects_end = {"started", "ended"} <= set(report)
+    return {
+        "tornado-warning": Started(
+            name="Tornado warning",
+            report=report,
+            items={k: Opened(target=v, expects_end=expects_end) for k, v in items.items()},
+        )
+    }
 
 
 # Planning
@@ -312,6 +320,9 @@ def test_a_removed_trigger_ends_what_it_started_as_it_was_configured(
 ) -> None:
     item = alert()
     sent = memory({item.id: "ha-tornado"}, report=report)
+    # An alert that really ended meanwhile gets its end only if it reported ends.
+    real, _ = plan([Change("ended", item, "expired")], {}, sent, [])
+    assert [d.end_reason for d in real] == (["expired"] if "ended" in report else [])
     deliveries, sent = plan([], {item.id: item}, sent, [])
     assert sent == {}
     if not told:
@@ -328,30 +339,52 @@ def test_a_removed_trigger_ends_what_it_started_as_it_was_configured(
     assert ended.trigger_name == "Tornado warning"
 
 
-def test_a_trigger_that_reports_only_ends_gives_no_all_clear_when_retargeted(
-    data_dir: Path,
+@pytest.mark.parametrize(
+    "now",
+    [
+        'target = "ha-other"\nreport = ["ended"]',
+        'target = "ha-other"\nreport = ["started", "ended"]',
+    ],
+)
+def test_a_target_that_heard_only_ends_gets_no_all_clear_when_the_trigger_moves(
+    data_dir: Path, now: str
 ) -> None:
     item = alert()
+    # Started while it reported only ends; whatever it reports now, the old target
+    # never heard a start, so an early end there would read as the all-clear.
     triggers = settings_with(
-        data_dir,
-        replace=(
-            'target = "ha-tornado"\nreport = ["started", "updated", "ended"]',
-            'target = "ha-other"\nreport = ["ended"]',
-        ),
+        data_dir, replace=('target = "ha-tornado"\nreport = ["started", "updated", "ended"]', now)
     ).config.triggers
-    deliveries, sent = plan([], {item.id: item}, memory({item.id: "ha-tornado"}), triggers)
-    assert deliveries == []
+    sent = memory({item.id: "ha-tornado"}, report=["ended"])
+    deliveries, sent = plan([], {item.id: item}, sent, triggers)
+    assert all(d.target == "ha-other" for d in deliveries)
     ended, _ = plan([Change("ended", item, "expired")], {}, sent, triggers)
     assert kinds(ended) == [("tornado-warning", "ha-other", "ended", item.id)]
 
 
-def test_an_item_updated_into_an_unwatched_event_is_let_go_quietly(data_dir: Path) -> None:
+def test_an_item_updated_into_an_unwatched_event_is_ended_by_the_trigger(
+    data_dir: Path,
+) -> None:
     triggers = config.load(data_dir).config.triggers
     item = alert()
     other = alert("002", TOR.replace("NEW", "CON"), event="Severe Thunderstorm Warning")
     sent = memory({item.id: "ha-tornado"})
     deliveries, sent = plan([Change("updated", other)], {other.id: other}, sent, triggers)
-    assert deliveries == []
+    assert kinds(deliveries) == [("tornado-warning", "ha-tornado", "ended", item.id)]
+    assert deliveries[0].end_reason == "trigger_changed"
+    assert sent == {}
+
+
+def test_events_edited_while_the_alert_updates_still_end_it(data_dir: Path) -> None:
+    item = alert()
+    update = alert("002", TOR.replace("NEW", "CON"))
+    triggers = settings_with(
+        data_dir, replace=('events = ["Tornado Warning"]', 'events = ["Flood Warning"]')
+    ).config.triggers
+    sent = memory({item.id: "ha-tornado"})
+    deliveries, sent = plan([Change("updated", update)], {item.id: update}, sent, triggers)
+    assert kinds(deliveries) == [("tornado-warning", "ha-tornado", "ended", item.id)]
+    assert deliveries[0].end_reason == "trigger_changed"
     assert sent == {}
 
 
@@ -610,7 +643,7 @@ async def test_a_delivery_is_on_disk_before_it_is_first_sent(
         "tornado-warning": {
             "name": "Tornado warning",
             "report": ["started", "updated", "ended"],
-            "items": {"KOUN.TO.W.0042.2026": "ha-tornado"},
+            "items": {"KOUN.TO.W.0042.2026": {"target": "ha-tornado", "expects_end": True}},
         }
     }
     # Target ids only: no URL reaches the state file.
@@ -1079,3 +1112,71 @@ async def test_a_trigger_disabled_while_down_still_ends_an_alert_that_ended(
         ("started", None),
         ("ended", "expired"),
     ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "change",
+    [
+        ('target = "ha-tornado"', 'target = "ha-other"'),
+        ('events = ["Tornado Warning"]', 'events = ["Flood Warning"]'),
+    ],
+)
+async def test_a_saved_start_does_not_go_where_its_trigger_no_longer_reports_it(
+    data_dir: Path, target: Target, change: tuple[str, str]
+) -> None:
+    # No ends reported, so no early end will settle the saved start either.
+    settings_with(data_dir, replace=('["started", "updated", "ended"]', '["started", "updated"]'))
+    await saved_start(data_dir)
+    text = (data_dir / config.CONFIG_FILE).read_text(encoding="utf-8")
+    (data_dir / config.CONFIG_FILE).write_text(text.replace(*change), encoding="utf-8")
+    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert all(r.url.host != "ha.example.invalid" for r in target.requests)
+
+
+class Gate:
+    """A wait that lasts until the test opens it."""
+
+    def __init__(self) -> None:
+        """Start closed, and not yet waited on."""
+        self.waiting = asyncio.Event()
+        self.open = asyncio.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        self.waiting.set()
+        await self.open.wait()
+
+
+@pytest.mark.anyio
+async def test_a_start_still_waiting_to_be_retried_goes_with_the_alert(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    target.refuse()
+    gate = Gate()
+    poller = poller_for(
+        data_dir,
+        answering(collection(feature([TOR])), collection(), collection()),
+        target,
+        sleep=gate,
+    )
+    sending = asyncio.create_task(poller.sender.run())
+    await poller.poll_once()
+    await asyncio.wait_for(gate.waiting.wait(), 5)
+    # Cancelled while the start waits to be tried again: gone after two responses.
+    await poller.poll_once()
+    await poller.poll_once()
+    assert [d.transition for d in poller.sender.pending] == ["started", "ended"]
+    gate.open.set()
+    for _ in range(500):
+        if poller.sender.idle:
+            break
+        await asyncio.sleep(0.01)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    await poller.aclose()
+    # Only the first, refused try: no late alarm, and no end for a start never heard.
+    assert len(target.requests) == 1
+    assert "Dropped 2 delivery(ies) for trigger tornado-warning" in caplog.text
