@@ -365,8 +365,9 @@ class Sender:
         self._pending: list[Delivery] = []
         self._staged: list[Delivery] = []
         self._held: set[tuple[str, str, str]] = set()
-        # The items in force as of the last good poll, by id: see settle.
-        self._tracked: dict[str, AlertItem] = {}
+        # The items in force as of the last good poll, by id, or None before the
+        # first: see settle.
+        self._tracked: dict[str, AlertItem] | None = None
         self._busy: set[tuple[str, str, str]] = set()
         self._lanes: set[asyncio.Task[None]] = set()
         self._wake = asyncio.Event()
@@ -406,7 +407,7 @@ class Sender:
         than sent late, followed at once by its end: an alarm for weather that is
         over. Return what was dropped.
         """
-        self._tracked = dict(tracked)
+        self._tracked = now = dict(tracked)
         listed = set(listed)
         lanes: dict[tuple[str, str, str], list[Delivery]] = {}
         for d in self._staged:
@@ -423,7 +424,7 @@ class Sender:
                         group = []
                 elif d.unannounced:
                     group = [d.id]
-            if group and lane[1] not in self._tracked:
+            if group and lane[1] not in now:
                 drop.update(group)
             elif group and lane[1] not in listed:
                 self._held.add(lane)
@@ -482,9 +483,10 @@ class Sender:
         trigger = next(
             (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
         )
-        # Overtaken first: a start dropped alone as obsolete would leave its end to
-        # go to a target that never heard the start.
-        if await self._overtaken(delivery) or await self._obsolete(delivery, trigger):
+        # Whether any try so far, in this run or before a restart, may have arrived.
+        # A later try that was refused does not undo that.
+        reached = delivery.in_flight
+        if await self._stale(delivery, trigger, reached):
             return
         name = trigger.name if trigger else delivery.trigger_name or delivery.trigger
         url = self._settings.target_url(delivery.target)
@@ -514,13 +516,14 @@ class Sender:
         # The limit is checked after each try, so a delivery a restart interrupted
         # gets one more however many were counted before it.
         waits = iter(BACKOFF_SECONDS)
-        # Whether any try so far, in this run or before a restart, may have arrived.
-        # A later try that was refused does not undo that.
-        reached = delivery.in_flight
         while True:
             # On disk before the request, so a restart knows it may have arrived.
             delivery = self._replace(delivery, attempts=delivery.attempts + 1, in_flight=True)
             await self._save()
+            # Again just before the request: a poll may have planned the alert's end,
+            # or seen it change, during the save.
+            if await self._stale(delivery, trigger, reached):
+                return
             outcome, retry, unsent = await self._attempt(url, delivery, name)
             reached = reached or not unsent
             if outcome is None:
@@ -551,8 +554,16 @@ class Sender:
                 await self._save()
             await self._sleep(next(waits, BACKOFF_SECONDS[-1]))
             # The alert may have ended or changed during the wait.
-            if await self._overtaken(delivery) or await self._obsolete(delivery, trigger):
+            if await self._stale(delivery, trigger, reached):
                 return
+
+    async def _stale(self, delivery: Delivery, trigger: object, reached: bool) -> bool:
+        """Drop ``delivery`` if it is overtaken or obsolete, and say so.
+
+        Overtaken first: a start dropped alone as obsolete would leave its end to go
+        to a target that never heard the start.
+        """
+        return await self._overtaken(delivery, reached) or await self._obsolete(delivery, trigger)
 
     async def _obsolete(self, delivery: Delivery, trigger: object) -> bool:
         """Drop a start or update the trigger no longer reports there, and say so.
@@ -565,7 +576,7 @@ class Sender:
         goes, so the target it started at can stand down.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
-        item = self._tracked.get(delivery.item.id, delivery.item)
+        item = (self._tracked or {}).get(delivery.item.id, delivery.item)
         why = (
             None
             if delivery.transition == "ended"
@@ -619,22 +630,26 @@ class Sender:
         # can answer 502 or 504 after passing the request on.
         return f"HTTP {status}", status >= 500 or status in RETRY_STATUSES, False
 
-    async def _overtaken(self, delivery: Delivery) -> bool:
-        """Drop a start known not to have arrived whose end is already queued.
+    async def _overtaken(self, delivery: Delivery, reached: bool) -> bool:
+        """Drop a start known not to have arrived once its alert is over.
 
         Say its target was down when it was first tried, and the alert was cancelled
         during the wait. Sent now, the start would be an alarm for weather that is
-        over, its end following at once. So it goes, with what is queued for it up
-        to that end, as :meth:`settle` does for what has not been released.
+        over. So it goes, with what is queued for it up to its end, released or not,
+        as :meth:`settle` does for what has not been released. ``reached`` says
+        whether any try may have arrived, which the saved mark cannot once it is set
+        for the next.
         """
-        if not delivery.unannounced:
+        if delivery.transition != "started" or reached:
             return False
-        lane = [d for d in self._pending if d.lane == delivery.lane]
+        # Released ones first: whatever is still staged was queued after them.
+        lane = [d for d in self._pending + self._staged if d.lane == delivery.lane]
         end = next((i for i, d in enumerate(lane) if d.transition == "ended"), None)
         if end is None:
             return False
         dropped = {d.id for d in lane[: end + 1]}
         self._pending = [d for d in self._pending if d.id not in dropped]
+        self._staged = [d for d in self._staged if d.id not in dropped]
         log.warning(
             "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended before"
             " its start could be sent",

@@ -1271,3 +1271,84 @@ async def test_a_start_waiting_to_be_retried_goes_with_an_alert_it_stops_watchin
     # Only the first, refused try: no end for a start the target never heard.
     assert len(target.requests) == 1
     assert dropped in caplog.text
+
+
+async def refused_start_waiting(
+    data_dir: Path, target: Target, gate: Gate, *, report: str | None = None
+) -> tuple[AlertsPoller, asyncio.Task[None]]:
+    """Poll once with the first try refused, and leave the start waiting on ``gate``.
+
+    The next two responses leave the alert out, so the second of them ends it.
+    """
+    if report is not None:
+        settings_with(data_dir, replace=('["started", "updated", "ended"]', report))
+    target.refuse()
+    poller = poller_for(
+        data_dir,
+        answering(collection(feature([TOR])), collection(), collection()),
+        target,
+        sleep=gate,
+    )
+    sending = asyncio.create_task(poller.sender.run())
+    await poller.poll_once()
+    await asyncio.wait_for(gate.waiting.wait(), 5)
+    await poller.poll_once()
+    return poller, sending
+
+
+async def stop(poller: AlertsPoller, sending: asyncio.Task[None]) -> None:
+    for _ in range(500):
+        if poller.sender.idle:
+            break
+        await asyncio.sleep(0.01)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_start_whose_wait_ends_while_its_end_is_being_saved_goes_with_it(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    gate = Gate()
+    poller, sending = await refused_start_waiting(data_dir, target, gate)
+    saving = poller._save
+
+    async def save_once_the_lane_has_run() -> None:
+        # The end is planned and not yet released: the wait ends now.
+        gate.open.set()
+        for _ in range(500):
+            if not poller.sender._busy:
+                break
+            await asyncio.sleep(0.01)
+        await saving()
+
+    poller._save = save_once_the_lane_has_run  # type: ignore[method-assign]
+    await poller.poll_once()
+    await stop(poller, sending)
+    assert len(target.requests) == 1
+    assert "Dropped 2 delivery(ies) for trigger tornado-warning" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_start_whose_end_is_planned_while_it_is_saved_goes_with_it(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    gate = Gate()
+    poller, sending = await refused_start_waiting(data_dir, target, gate)
+    saving = poller.sender._save
+
+    async def poll_during_the_save() -> None:
+        # The save that marks the second try in flight: the alert ends meanwhile.
+        if gate.open.is_set() and not polled:
+            polled.append(True)
+            await poller.poll_once()
+        await saving()
+
+    polled: list[bool] = []
+    poller.sender._save = poll_during_the_save
+    gate.open.set()
+    await stop(poller, sending)
+    assert polled
+    assert len(target.requests) == 1
+    assert "Dropped 2 delivery(ies) for trigger tornado-warning" in caplog.text
