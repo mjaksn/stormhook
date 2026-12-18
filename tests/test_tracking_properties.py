@@ -995,6 +995,7 @@ async def test_the_driver_polls_as_the_poller_does(
                     if d.transition == "ended":
                         started.remove(key)
             assert started == set(poller.items)
-            assert set(poller.sent.get("every-alert", {})) == set(poller.items)
+            memo = poller.sent.get("every-alert")
+            assert set(memo.items if memo else {}) == set(poller.items)
     finally:
         await poller.aclose()

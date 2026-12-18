@@ -128,12 +128,9 @@ class AlertsPoller:
         # What each trigger has started, by item id: see stormhook.delivery.plan.
         self.sent: Sent = {}
         self.items, self.ended, self.waiting, outbox, self.sent = self._load()
-        # Held until the first good poll, which judges the alerts by a clock that can
-        # be trusted: see _settle.
+        # Not sent before the first good poll, which judges the alerts by a clock that
+        # can be trusted and settles what is held: see Sender.settle.
         self.sender.add(outbox)
-        self._restored: set[tuple[str, str]] | None = {
-            d.lane for d in outbox if d.transition == "started"
-        }
         for trigger in held(settings.config.triggers):
             log.warning(
                 "Trigger %s expects a callback, which stormhook cannot take yet;"
@@ -240,7 +237,7 @@ class AlertsPoller:
             self._unsaved = True
         self.sent = sent
         self.sender.add(deliveries)
-        self._settle()
+        self._settle(set(current) | listed)
         self._report(deliveries, result.changes)
         if self._unsaved:
             await self._save()
@@ -357,30 +354,20 @@ class AlertsPoller:
         self._judged = now
         return now
 
-    def _settle(self) -> None:
-        """Drop what a restart saved for alerts that came and went unannounced.
-
-        Run once, at the first good poll after the start. A saved ``started`` that never
-        went out, for an alert that has since ended, would reach the receiver late,
-        followed at once by its end: an alarm for weather that is over. So its whole
-        trigger and item is dropped, that ``ended`` included. An alert still in force
-        keeps its late ``started``; one whose ``started`` did go out keeps the rest.
-        """
-        if self._restored is None:
-            return
-        stale = {lane for lane in self._restored if lane[1] not in self.items}
-        self._restored = None
-        dropped = self.sender.drop(stale)
+    def _settle(self, listed: set[str]) -> None:
+        """Drop what is queued for alerts that came and went unannounced; log it."""
+        dropped = self.sender.settle(self.items, listed)
         if dropped:
             self._unsaved = True
-        for trigger, item in sorted(stale):
-            count = sum(1 for d in dropped if d.lane == (trigger, item))
+        for trigger, item, target in sorted({d.lane for d in dropped}):
+            count = sum(1 for d in dropped if d.lane == (trigger, item, target))
             log.warning(
-                "Dropped %d saved delivery(ies) for trigger %s, %s: the alert ended"
+                "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended"
                 " before its start could be sent",
                 count,
                 trigger,
                 item,
+                target,
             )
 
     def _report(self, deliveries: list[Delivery], changes: list[Change]) -> None:
@@ -562,7 +549,7 @@ class AlertsPoller:
             "waiting": {k: v.model_dump(mode="json") for k, v in self.waiting.items()},
             # Target ids, never URLs: a URL is looked up when a request is made.
             "outbox": [d.model_dump(mode="json") for d in self.sender.pending],
-            "sent": self.sent,
+            "sent": _SENT.dump_python(self.sent, mode="json"),
         }
         return json.dumps(state, indent=2) + "\n"
 

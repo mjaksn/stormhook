@@ -19,6 +19,8 @@ from stormhook.delivery import (
     SCHEMA,
     Delivery,
     Sender,
+    Sent,
+    Started,
     body,
     plan,
 )
@@ -175,6 +177,13 @@ async def nothing() -> None:
     return None
 
 
+def memory(items: dict[str, str], *, reports_ended: bool = True) -> Sent:
+    """Return what the tornado trigger remembers having started."""
+    return {
+        "tornado-warning": Started(name="Tornado warning", reports_ended=reports_ended, items=items)
+    }
+
+
 # Planning
 
 
@@ -223,44 +232,101 @@ def test_a_new_trigger_catches_up_with_an_alert_already_in_force(data_dir: Path)
     # Tracked from before the trigger existed, and nothing changed this poll.
     deliveries, sent = plan([], {item.id: item}, {}, triggers)
     assert kinds(deliveries) == [("tornado-warning", "ha-tornado", "started", item.id)]
-    assert sent == {"tornado-warning": {item.id: "ha-tornado"}}
+    assert sent == memory({item.id: "ha-tornado"})
     # Once only.
     assert plan([], {item.id: item}, sent, triggers) == ([], sent)
 
 
-def test_a_retargeted_trigger_starts_again_at_its_new_target(data_dir: Path) -> None:
+def test_a_retargeted_trigger_ends_at_its_old_target_and_starts_at_its_new(
+    data_dir: Path,
+) -> None:
     item = alert()
-    sent = {"tornado-warning": {item.id: "ha-tornado"}}
+    sent = memory({item.id: "ha-tornado"})
     triggers = settings_with(
         data_dir, replace=('target = "ha-tornado"', 'target = "ha-other"')
     ).config.triggers
     deliveries, sent = plan([], {item.id: item}, sent, triggers)
-    assert kinds(deliveries) == [("tornado-warning", "ha-other", "started", item.id)]
+    assert kinds(deliveries) == [
+        ("tornado-warning", "ha-tornado", "ended", item.id),
+        ("tornado-warning", "ha-other", "started", item.id),
+    ]
+    assert deliveries[0].end_reason == "trigger_changed"
     ended, _ = plan([Change("ended", item, "gone")], {}, sent, triggers)
     assert kinds(ended) == [("tornado-warning", "ha-other", "ended", item.id)]
 
 
+def test_an_alert_that_ended_after_a_retarget_ends_where_it_started(data_dir: Path) -> None:
+    item = alert()
+    triggers = settings_with(
+        data_dir, replace=('target = "ha-tornado"', 'target = "ha-other"')
+    ).config.triggers
+    ended, sent = plan(
+        [Change("ended", item, "expired")], {}, memory({item.id: "ha-tornado"}), triggers
+    )
+    assert kinds(ended) == [("tornado-warning", "ha-tornado", "ended", item.id)]
+    assert ended[0].end_reason == "expired"
+    assert sent == {}
+
+
+def test_a_trigger_no_longer_watching_the_event_ends_the_alert(data_dir: Path) -> None:
+    item = alert()
+    triggers = settings_with(
+        data_dir, replace=('events = ["Tornado Warning"]', 'events = ["Flood Warning"]')
+    ).config.triggers
+    deliveries, sent = plan([], {item.id: item}, memory({item.id: "ha-tornado"}), triggers)
+    assert kinds(deliveries) == [("tornado-warning", "ha-tornado", "ended", item.id)]
+    assert deliveries[0].end_reason == "trigger_changed"
+    assert sent == {}
+
+
 @pytest.mark.parametrize("setting", ["enabled = false", "expect_callback = true"])
-def test_a_disabled_or_held_trigger_delivers_nothing_and_forgets(
+def test_a_disabled_or_held_trigger_ends_what_it_started_and_then_forgets(
     data_dir: Path, setting: str
 ) -> None:
-    item = alert()
+    item, other = alert(), alert("002", TOR.replace("0042", "0043"))
     triggers = settings_with(
         data_dir,
         # A trigger may expect a callback only once the receiver can reach stormhook.
         '\n[callbacks]\nbase_url = "http://192.0.2.10:5002"\n',
         replace=('source = "nws.alerts"', f'source = "nws.alerts"\n{setting}'),
     ).config.triggers
-    sent = {"tornado-warning": {item.id: "ha-tornado"}}
-    assert plan([Change("ended", item, "gone")], {}, sent, triggers) == ([], {})
+    sent = memory({item.id: "ha-tornado", other.id: "ha-tornado"})
+    # One still in force, one that ended this poll: each gets its own reason.
+    deliveries, sent = plan([Change("ended", other, "gone")], {item.id: item}, sent, triggers)
+    assert sorted((d.item.id, d.transition, d.end_reason) for d in deliveries) == [
+        (item.id, "ended", "trigger_changed"),
+        (other.id, "ended", "gone"),
+    ]
+    assert sent == {}
     assert plan([Change("started", item)], {item.id: item}, {}, triggers) == ([], {})
+
+
+@pytest.mark.parametrize("reports_ended", [True, False])
+def test_a_removed_trigger_ends_what_it_started_as_it_was_configured(
+    data_dir: Path, reports_ended: bool
+) -> None:
+    item = alert()
+    sent = memory({item.id: "ha-tornado"}, reports_ended=reports_ended)
+    deliveries, sent = plan([], {item.id: item}, sent, [])
+    assert sent == {}
+    if not reports_ended:
+        # A receiver that never heard an end could take one for a new alarm.
+        assert deliveries == []
+        return
+    (ended,) = deliveries
+    assert (ended.target, ended.transition, ended.end_reason) == (
+        "ha-tornado",
+        "ended",
+        "trigger_changed",
+    )
+    assert ended.trigger_name == "Tornado warning"
 
 
 def test_an_item_updated_into_an_unwatched_event_is_let_go_quietly(data_dir: Path) -> None:
     triggers = config.load(data_dir).config.triggers
     item = alert()
     other = alert("002", TOR.replace("NEW", "CON"), event="Severe Thunderstorm Warning")
-    sent = {"tornado-warning": {item.id: "ha-tornado"}}
+    sent = memory({item.id: "ha-tornado"})
     deliveries, sent = plan([Change("updated", other)], {other.id: other}, sent, triggers)
     assert deliveries == []
     assert sent == {}
@@ -268,7 +334,7 @@ def test_an_item_updated_into_an_unwatched_event_is_let_go_quietly(data_dir: Pat
 
 def test_memory_of_an_item_no_longer_tracked_is_dropped(data_dir: Path) -> None:
     triggers = config.load(data_dir).config.triggers
-    sent = {"tornado-warning": {"KOUN.TO.W.0001.2026": "ha-tornado"}}
+    sent = memory({"KOUN.TO.W.0001.2026": "ha-tornado"})
     assert plan([], {}, sent, triggers) == ([], {})
 
 
@@ -324,10 +390,10 @@ def test_an_ended_payload_says_why() -> None:
 async def test_a_delivery_is_posted_as_json_and_then_forgotten(
     data_dir: Path, target: Target
 ) -> None:
-    saves: list[int] = []
+    saves: list[list[bool]] = []
 
     async def save() -> None:
-        saves.append(len(sender.pending))
+        saves.append([d.in_flight for d in sender.pending])
 
     sender = Sender(config.load(data_dir), save=save, client=client_for(target), clock=lambda: NOW)
     sender.add([delivery()])
@@ -340,7 +406,8 @@ async def test_a_delivery_is_posted_as_json_and_then_forgotten(
     assert CONTACT not in json.dumps(dict(request.headers))
     assert target.bodies[0]["delivery"]["attempt"] == 1
     assert sender.pending == []
-    assert saves == [0]
+    # Marked in flight on disk before the request, and forgotten once answered.
+    assert saves == [[True], []]
     assert sender.failed == 0
 
 
@@ -478,8 +545,7 @@ def poller_for(
         client=httpx2.AsyncClient(transport=httpx2.MockTransport(feed)),
         delivery_client=client_for(target),
         clock=lambda: now,
-        sleep=Sleeps(),
-        **kw,
+        **({"sleep": Sleeps()} | kw),
     )
 
 
@@ -517,7 +583,13 @@ async def test_a_delivery_is_on_disk_before_it_is_first_sent(
     assert on_disk == [[sent_id]]
     saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
     assert saved["outbox"] == []
-    assert saved["sent"] == {"tornado-warning": {"KOUN.TO.W.0042.2026": "ha-tornado"}}
+    assert saved["sent"] == {
+        "tornado-warning": {
+            "name": "Tornado warning",
+            "reports_ended": True,
+            "items": {"KOUN.TO.W.0042.2026": "ha-tornado"},
+        }
+    }
     # Target ids only: no URL reaches the state file.
     assert HOOK_ID not in (data_dir / STATE_FILE).read_text(encoding="utf-8")
 
@@ -721,7 +793,7 @@ async def test_an_alert_that_came_and_went_unannounced_is_not_sent_late(
     await poller.aclose()
     assert target.requests == []
     assert (
-        "Dropped 2 saved delivery(ies) for trigger tornado-warning, KOUN.TO.W.0042.2026"
+        "Dropped 2 delivery(ies) for trigger tornado-warning, KOUN.TO.W.0042.2026 to target"
         in caplog.text
     )
     saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
@@ -751,3 +823,210 @@ async def test_an_announced_alert_still_gets_its_update_and_end_after_a_restart(
     await drain(again.sender)
     await again.aclose()
     assert [b["transition"] for b in target.bodies] == ["started", "updated", "ended"]
+
+
+@pytest.mark.anyio
+async def test_an_alert_cancelled_while_stormhook_was_down_is_not_announced_late(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    await saved_start(data_dir)
+    # Not over by its own time, but no longer listed: cancelled. One response leaving
+    # it out does not end it, so it is still tracked after the first poll.
+    poller = poller_for(data_dir, answering(collection(), collection()), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    assert target.requests == []
+    assert [d.transition for d in poller.sender.pending] == ["started"]
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert target.requests == []
+    assert "Dropped 2 delivery(ies) for trigger tornado-warning" in caplog.text
+    saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert saved["outbox"] == []
+
+
+@pytest.mark.anyio
+async def test_a_held_start_goes_out_once_the_alert_is_listed_again(
+    data_dir: Path, target: Target
+) -> None:
+    pending = await saved_start(data_dir)
+    # Left out of one response, a copy briefly behind, and then listed again.
+    poller = poller_for(data_dir, answering(collection(), collection(feature([TOR]))), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    assert target.requests == []
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [b["delivery"]["id"] for b in target.bodies] == [pending.id]
+
+
+@pytest.mark.anyio
+async def test_a_start_that_arrived_before_a_failed_save_still_gets_its_end(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await first.poll_once()
+    saving = first.sender._save
+    calls = [0]
+
+    async def failing_after_the_first() -> None:
+        # The save before the request works; the one after the answer does not.
+        calls[0] += 1
+        if calls[0] == 1:
+            await saving()
+
+    first.sender._save = failing_after_the_first
+    await drain(first.sender)
+    await first.aclose()
+    (started,) = target.bodies
+    saved = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert [d["in_flight"] for d in saved["outbox"]] == [True]
+    # The alert ends while stormhook is down. It may have heard the start, so the
+    # start goes again with its own id, and the end follows it.
+    again = poller_for(data_dir, answering(collection()), target, now=LATER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["delivery"]["id"]) for b in target.bodies[1:]] == [
+        ("started", started["delivery"]["id"]),
+        ("ended", target.bodies[2]["delivery"]["id"]),
+    ]
+
+
+class Stuck:
+    """A wait that never ends, as when stormhook stops between attempts."""
+
+    def __init__(self) -> None:
+        """Not yet waiting."""
+        self.waiting = asyncio.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        self.waiting.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("failure", "resent"),
+    [(httpx2.ConnectError, False), (httpx2.ReadTimeout, True)],
+)
+async def test_only_a_request_known_not_to_have_arrived_counts_as_unsent(
+    data_dir: Path, target: Target, failure: type[httpx2.TransportError], resent: bool
+) -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise failure("invented", request=request)
+
+    target.answers.append(fail)
+    stuck = Stuck()
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), target, sleep=stuck)
+    sending = asyncio.create_task(first.sender.run())
+    await first.poll_once()
+    await asyncio.wait_for(stuck.waiting.wait(), 5)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    await first.aclose()
+    # Ended while stormhook was down. A start that cannot have arrived is dropped
+    # with its end; one that may have is sent again, and then its end.
+    again = poller_for(data_dir, answering(collection()), target, now=LATER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    later = [b["transition"] for b in target.bodies[1:]]
+    assert later == (["started", "ended"] if resent else [])
+
+
+@pytest.mark.anyio
+async def test_a_trigger_retargeted_while_down_drops_its_unsent_start_and_starts_anew(
+    data_dir: Path, target: Target
+) -> None:
+    await saved_start(data_dir)
+    settings_with(data_dir, replace=('target = "ha-tornado"', 'target = "ha-other"'))
+    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # The old target never heard of it, so it hears nothing; the new one starts.
+    assert [
+        (r.url.host, b["transition"]) for r, b in zip(target.requests, target.bodies, strict=True)
+    ] == [("other.example.invalid", "started")]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_retargeted_while_down_ends_at_the_old_target(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    settings_with(data_dir, replace=('target = "ha-tornado"', 'target = "ha-other"'))
+    again = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    got = [
+        (r.url.host, b["transition"], b["item"].get("end_reason"))
+        for r, b in zip(target.requests, target.bodies, strict=True)
+    ]
+    assert got[0] == ("ha.example.invalid", "started", None)
+    assert sorted(got[1:]) == [
+        ("ha.example.invalid", "ended", "trigger_changed"),
+        ("other.example.invalid", "started", None),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_removed_trigger_tells_its_target_by_the_name_it_had(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    (data_dir / config.CONFIG_FILE).write_text(
+        CONFIG_TOML.split("[[triggers]]")[0], encoding="utf-8"
+    )
+    again = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    ended = target.bodies[-1]
+    assert (ended["transition"], ended["item"]["end_reason"]) == ("ended", "trigger_changed")
+    assert ended["trigger"] == {"id": "tornado-warning", "name": "Tornado warning"}
+
+
+@pytest.mark.anyio
+async def test_an_old_target_that_does_not_answer_holds_up_no_new_start(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    settings_with(data_dir, replace=('target = "ha-tornado"', 'target = "ha-other"'))
+
+    def old_is_down(request: httpx2.Request) -> None:
+        if request.url.host == "ha.example.invalid":
+            raise httpx2.ConnectError("invented", request=request)
+
+    target.on_request = old_is_down
+    stuck = Stuck()
+    again = poller_for(data_dir, answering(collection(feature([TOR]))), target, sleep=stuck)
+    sending = asyncio.create_task(again.sender.run())
+    await again.poll_once()
+    await asyncio.wait_for(stuck.waiting.wait(), 5)
+    for _ in range(500):
+        if any(r.url.host == "other.example.invalid" for r in target.requests):
+            break
+        await asyncio.sleep(0.01)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    await again.aclose()
+    # The old target's end waits out its retries; the new target's start does not.
+    assert [
+        b["transition"]
+        for r, b in zip(target.requests, target.bodies, strict=True)
+        if r.url.host == "other.example.invalid"
+    ] == ["started"]
