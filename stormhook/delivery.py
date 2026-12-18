@@ -482,7 +482,9 @@ class Sender:
         trigger = next(
             (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
         )
-        if await self._obsolete(delivery, trigger):
+        # Overtaken first: a start dropped alone as obsolete would leave its end to
+        # go to a target that never heard the start.
+        if await self._overtaken(delivery) or await self._obsolete(delivery, trigger):
             return
         name = trigger.name if trigger else delivery.trigger_name or delivery.trigger
         url = self._settings.target_url(delivery.target)
@@ -516,8 +518,6 @@ class Sender:
         # A later try that was refused does not undo that.
         reached = delivery.in_flight
         while True:
-            if await self._overtaken(delivery):
-                return
             # On disk before the request, so a restart knows it may have arrived.
             delivery = self._replace(delivery, attempts=delivery.attempts + 1, in_flight=True)
             await self._save()
@@ -550,7 +550,8 @@ class Sender:
                 delivery = self._replace(delivery, in_flight=False)
                 await self._save()
             await self._sleep(next(waits, BACKOFF_SECONDS[-1]))
-            if await self._obsolete(delivery, trigger):
+            # The alert may have ended or changed during the wait.
+            if await self._overtaken(delivery) or await self._obsolete(delivery, trigger):
                 return
 
     async def _obsolete(self, delivery: Delivery, trigger: object) -> bool:

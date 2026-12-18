@@ -1233,3 +1233,41 @@ async def test_a_saved_update_does_not_go_once_its_trigger_stops_reporting_updat
     await again.aclose()
     assert [b["transition"] for b in target.bodies] == ["started"]
     assert "trigger tornado-warning no longer reports updated" in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("report", "dropped"),
+    [
+        # Its early end is queued, and goes with it.
+        ('["started", "updated", "ended"]', "Dropped 2 delivery(ies) for trigger tornado-warning"),
+        # No end is reported, so the start goes on its own.
+        ('["started", "updated"]', "trigger tornado-warning does not watch Severe"),
+    ],
+)
+async def test_a_start_waiting_to_be_retried_goes_with_an_alert_it_stops_watching(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, report: str, dropped: str
+) -> None:
+    settings_with(data_dir, replace=('["started", "updated", "ended"]', report))
+    target.refuse()
+    gate = Gate()
+    moved = feature([TOR.replace("NEW", "CON")], event="Severe Thunderstorm Warning", message="002")
+    poller = poller_for(
+        data_dir, answering(collection(feature([TOR])), collection(moved)), target, sleep=gate
+    )
+    sending = asyncio.create_task(poller.sender.run())
+    await poller.poll_once()
+    await asyncio.wait_for(gate.waiting.wait(), 5)
+    # Updated into an event the trigger does not watch while the start waits.
+    await poller.poll_once()
+    gate.open.set()
+    for _ in range(500):
+        if poller.sender.idle:
+            break
+        await asyncio.sleep(0.01)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    await poller.aclose()
+    # Only the first, refused try: no end for a start the target never heard.
+    assert len(target.requests) == 1
+    assert dropped in caplog.text
