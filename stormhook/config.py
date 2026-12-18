@@ -194,8 +194,7 @@ class SpcProbabilityTrigger(_Trigger):
     """Fires when one hazard's SPC probability for a day reaches ``at_least_percent``.
 
     With ``require_conditional_intensity`` it also needs the point to be inside a
-    conditional intensity group (CIG1 or higher), which replaced the old hatched
-    "significant" area.
+    conditional intensity group (CIG1 or higher), drawn as hatching on SPC's maps.
     """
 
     source: Literal["spc.outlook"]

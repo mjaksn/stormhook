@@ -227,14 +227,16 @@ also carries a `local_date` in the location's time zone.
 - `category.level` is the familiar 1 to 5 ladder (TSTM is 0), not SPC's internal DN
   value, which a receiver should never need.
 - For the probabilistic products, `id` starts with the hazard instead
-  (`tornado/2026-12-05T12:00Z`), and `category` and `previous_category` are replaced
-  by `"probability": { "percent": 15, "conditional_intensity": "CIG1" }` and
-  `previous_probability`. `conditional_intensity` is `null` outside every
-  conditional intensity group, the areas that replaced SPC's old hatching.
+  (`tornado/2026-12-05T12:00Z`), and `category` is replaced by
+  `"probability": { "percent": 15, "conditional_intensity": "CIG1" }`. There is no
+  `previous_category` counterpart; a receiver that wants the change keeps its own
+  history. `conditional_intensity` is `null` outside every conditional intensity
+  group, the hatched areas on SPC's maps.
 - Only Days 1 and 2 have tornado, wind and hail probabilities; Day 3 has only a
   combined severe probability. "Tomorrow" sits in the Day 3 file for about an hour
   after local midnight, until the Day 2 outlook is issued, so for that hour a
-  probability trigger on tomorrow has nothing to read and its state carries over.
+  probability trigger on tomorrow has nothing to read. Its state holds: nothing starts
+  or ends until the Day 2 outlook arrives.
 - `previous_category` is `null` the first time the period is seen.
 
 ### `item` for `spc.md`
@@ -527,9 +529,11 @@ A probability trigger's condition holds while the hazard's probability at the po
 is at least `at_least_percent`. Any whole percent is accepted, since SPC's levels
 differ by hazard (tornado 2, 5, 10, 15, 30, 45, 60; wind and hail from 5). With
 `require_conditional_intensity` it also needs the point inside a conditional
-intensity group, CIG1 or higher, the areas that replaced SPC's hatched "significant"
-area. `day = "day_after_tomorrow"` is refused for these products, because SPC publishes
-no single-hazard probability for Day 3.
+intensity group, CIG1 or higher, which SPC's maps draw as hatching. It is a yes or no
+rather than a minimum group, because only CIG1 has been seen in live data so far.
+`day = "day_after_tomorrow"` is refused for these products, because SPC publishes no
+single-hazard probability for Day 3, and there is no trigger on Day 3's combined
+probability: the categorical trigger already covers that day.
 
 A mesoscale discussion trigger starts when a discussion's area covers the point and
 ends when the discussion expires. `min_watch_probability_percent` is optional; with
@@ -542,7 +546,7 @@ that will hold the password hash.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04, and recorded in `AGENTS.md`:
+Settled by the author on 2026-12-04 and 2026-12-05, and recorded in `AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
    trigger choosing which it reports, in place of two kinds of trigger.
@@ -558,6 +562,12 @@ Settled by the author on 2026-12-04, and recorded in `AGENTS.md`:
 8. **Mesoscale discussion triggers** start when a discussion covers the point, end
    when it expires, and can require a minimum watch probability.
 9. **Probability triggers** for tornado, wind and hail, at a minimum percent, with an
-   optional requirement for the conditional intensity area that replaced hatching.
+   optional yes or no requirement for a conditional intensity group (the hatched
+   area), and none on Day 3's combined probability.
 10. **The data directory** is `--data-dir`: a `/data` volume in the image, the current
     directory otherwise.
+11. **No previous probability in the payload**, unlike the categorical outlook's
+    `previous_category`.
+12. **A probability trigger on tomorrow holds its state** while tomorrow is only in the
+    Day 3 file, until the Day 2 outlook covers it, usually about an hour after local
+    midnight.
