@@ -396,9 +396,10 @@ delays or retries inside it.
   `started` that may have arrived is sent again with its own id before its `ended`. The
   same hold covers a `started` a trigger sends to catch up, and without any restart, a
   `started` refused at every try before any of it was sent is dropped with its `ended`
-  if that `ended` is queued while it waits to be tried again. If the save before a
-  request fails as well, the file still says it was never tried, and a restart may then
-  drop a `started` that arrived.
+  if that `ended` is queued while it waits to be tried again, and for a trigger that
+  reports no `ended`, with what follows it if the alert is over by then. If the save
+  before a request fails as well, the file still says it was never tried, and a restart
+  may then drop a `started` that arrived.
 - **`/health`** counts the deliveries that failed since the start, in
   `failed_deliveries`. A failed delivery does not change its status: the service itself
   is still working.

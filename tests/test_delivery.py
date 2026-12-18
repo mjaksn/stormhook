@@ -1352,3 +1352,17 @@ async def test_a_start_whose_end_is_planned_while_it_is_saved_goes_with_it(
     assert polled
     assert len(target.requests) == 1
     assert "Dropped 2 delivery(ies) for trigger tornado-warning" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_start_waiting_for_a_trigger_that_reports_no_end_goes_with_its_alert(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    gate = Gate()
+    poller, sending = await refused_start_waiting(data_dir, target, gate, report='["started"]')
+    await poller.poll_once()  # Gone from a second response: over, with no end to send.
+    assert poller.items == {}
+    gate.open.set()
+    await stop(poller, sending)
+    assert len(target.requests) == 1
+    assert "Dropped 1 delivery(ies) for trigger tornado-warning" in caplog.text

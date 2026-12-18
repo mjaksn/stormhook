@@ -635,10 +635,11 @@ class Sender:
 
         Say its target was down when it was first tried, and the alert was cancelled
         during the wait. Sent now, the start would be an alarm for weather that is
-        over. So it goes, with what is queued for it up to its end, released or not,
-        as :meth:`settle` does for what has not been released. ``reached`` says
-        whether any try may have arrived, which the saved mark cannot once it is set
-        for the next.
+        over. So it goes, with what is queued for it up to its end, as :meth:`settle`
+        does for what has not been released. Over means its ``ended`` is queued,
+        released or not, or, for a trigger that reports none, that the alert is no
+        longer tracked. ``reached`` says whether any try may have arrived, which the
+        saved mark cannot once it is set for the next.
         """
         if delivery.transition != "started" or reached:
             return False
@@ -646,7 +647,9 @@ class Sender:
         lane = [d for d in self._pending + self._staged if d.lane == delivery.lane]
         end = next((i for i, d in enumerate(lane) if d.transition == "ended"), None)
         if end is None:
-            return False
+            if self._tracked is None or delivery.item.id in self._tracked:
+                return False
+            end = len(lane) - 1
         dropped = {d.id for d in lane[: end + 1]}
         self._pending = [d for d in self._pending if d.id not in dropped]
         self._staged = [d for d in self._staged if d.id not in dropped]

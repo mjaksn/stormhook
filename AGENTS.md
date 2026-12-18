@@ -196,8 +196,9 @@ Two collisions to keep straight:
   while the feed has not just listed its alert, and dropped with what follows it, its
   `ended` included, once the alert is over: a cancelled alert is otherwise still tracked
   for one more poll. The same goes for one waiting between attempts when its alert's
-  `ended` is queued. One that may have arrived is sent again before its `ended`. If the
-  save before a request fails too, a restart may then drop a `started` that did arrive.
+  `ended` is queued, or when its alert is over and the trigger reports no `ended`. One
+  that may have arrived is sent again before its `ended`. If the save before a request
+  fails too, a restart may then drop a `started` that did arrive.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it
