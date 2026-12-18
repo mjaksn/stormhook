@@ -389,15 +389,16 @@ delays or retries inside it.
   second response leaves it out. Once the alert is over it is dropped with everything
   after it to that target, its `ended` included, so the receiver does not get an alarm
   for weather that is over; once the alert is listed it is sent. Known means never
-  tried, or refused before any of the request was sent: the delivery is marked in flight
-  in the state file before each request, and the mark is cleared only then. An error
-  status does not clear it, since a proxy in front of the receiver can answer 502 or 504
-  after passing the request on. A `started` that may have arrived is sent again with its
-  own id before its `ended`. The same hold covers a `started` a trigger sends to catch
-  up, and without any restart, a `started` refused before any of it was sent is dropped
-  with its `ended` if that `ended` is queued while it waits to be tried again. If the
-  save before a request fails as well, the file still says it was never tried, and a
-  restart may then drop a `started` that arrived.
+  tried, or refused at every try before any of the request was sent: the delivery is
+  marked in flight in the state file before each request, and the mark is cleared only
+  while every try so far was refused that way. An error status does not clear it, since
+  a proxy in front of the receiver can answer 502 or 504 after passing the request on. A
+  `started` that may have arrived is sent again with its own id before its `ended`. The
+  same hold covers a `started` a trigger sends to catch up, and without any restart, a
+  `started` refused at every try before any of it was sent is dropped with its `ended`
+  if that `ended` is queued while it waits to be tried again. If the save before a
+  request fails as well, the file still says it was never tried, and a restart may then
+  drop a `started` that arrived.
 - **`/health`** counts the deliveries that failed since the start, in
   `failed_deliveries`. A failed delivery does not change its status: the service itself
   is still working.

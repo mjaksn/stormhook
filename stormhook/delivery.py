@@ -102,8 +102,8 @@ class Delivery(BaseModel):
 
     ``target`` is the target's id. ``attempts`` counts the requests made so far,
     across restarts as far as the state file was saved. ``in_flight`` is saved before
-    each request and cleared only when one is known not to have arrived, so a delivery
-    that has it may have reached its receiver.
+    each request and cleared only while every request so far is known not to have
+    arrived, so a delivery that has it may have reached its receiver.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -529,6 +529,9 @@ class Sender:
         # The limit is checked after each try, so a delivery a restart interrupted
         # gets one more however many were counted before it.
         waits = iter(BACKOFF_SECONDS)
+        # Whether any try so far, in this run or before a restart, may have arrived.
+        # A later try that was refused does not undo that.
+        reached = delivery.in_flight
         while True:
             if await self._overtaken(delivery):
                 return
@@ -536,6 +539,7 @@ class Sender:
             delivery = self._replace(delivery, attempts=delivery.attempts + 1, in_flight=True)
             await self._save()
             outcome, retry, unsent = await self._attempt(url, delivery, name)
+            reached = reached or not unsent
             if outcome is None:
                 log.info(
                     "Delivered %s: trigger %s reported %s to target %s, %s",
@@ -559,7 +563,7 @@ class Sender:
                 self.failed += 1
                 await self._done(delivery)
                 return
-            if unsent:
+            if not reached:
                 delivery = self._replace(delivery, in_flight=False)
                 await self._save()
             await self._sleep(next(waits, BACKOFF_SECONDS[-1]))

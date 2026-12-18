@@ -190,14 +190,14 @@ Two collisions to keep straight:
   attempts, at once and then after 30 and 90 seconds. Deliveries for one trigger, alert
   and target go in order, and each such set at its own pace, so a target that does not
   answer holds up no other. After a restart, saved deliveries wait for the first good
-  poll. A `started` known not to have reached its receiver (never tried, or refused
-  before any of it was sent; the mark that tells is saved before each request, since
-  even an error status may come from a proxy that passed the request on) is held while
-  the feed has not just listed its alert, and dropped with what follows it, its `ended`
-  included, once the alert is over: a cancelled alert is otherwise still tracked for one
-  more poll. The same goes for one waiting between attempts when its alert's `ended` is
-  queued. One that may have arrived is sent again before its `ended`. If the save before
-  a request fails too, a restart may then drop a `started` that did arrive.
+  poll. A `started` known not to have reached its receiver (never tried, or refused at
+  every try before any of it was sent; the mark that tells is saved before each request,
+  since even an error status may come from a proxy that passed the request on) is held
+  while the feed has not just listed its alert, and dropped with what follows it, its
+  `ended` included, once the alert is over: a cancelled alert is otherwise still tracked
+  for one more poll. The same goes for one waiting between attempts when its alert's
+  `ended` is queued. One that may have arrived is sent again before its `ended`. If the
+  save before a request fails too, a restart may then drop a `started` that did arrive.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it

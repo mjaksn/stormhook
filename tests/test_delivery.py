@@ -952,35 +952,51 @@ async def test_a_start_that_arrived_before_a_failed_save_still_gets_its_end(
 
 
 class Stuck:
-    """A wait that never ends, as when stormhook stops between attempts."""
+    """A wait that never ends, as when stormhook stops between attempts.
 
-    def __init__(self) -> None:
+    The first ``passes`` waits end at once.
+    """
+
+    def __init__(self, passes: int = 0) -> None:
         """Not yet waiting."""
         self.waiting = asyncio.Event()
+        self.passes = passes
 
     async def __call__(self, seconds: float) -> None:
+        if self.passes:
+            self.passes -= 1
+            return
         self.waiting.set()
         await asyncio.Event().wait()
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("failure", "resent"),
-    [("refused", False), ("read timeout", True), ("503", True)],
+    ("failures", "resent"),
+    [
+        (["refused"], False),
+        (["read timeout"], True),
+        (["503"], True),
+        # The first may have arrived, so the second being refused does not undo that.
+        (["503", "refused"], True),
+    ],
 )
 async def test_only_a_request_known_not_to_have_arrived_counts_as_unsent(
-    data_dir: Path, target: Target, failure: str, resent: bool
+    data_dir: Path, target: Target, failures: list[str], resent: bool
 ) -> None:
-    def fail(request: httpx2.Request) -> httpx2.Response:
-        if failure == "refused":
-            raise httpx2.ConnectError("invented", request=request)
-        if failure == "read timeout":
-            raise httpx2.ReadTimeout("invented", request=request)
-        # A proxy may say this after passing the request on.
-        return httpx2.Response(503)
+    def failing(failure: str) -> Callable[[httpx2.Request], httpx2.Response]:
+        def fail(request: httpx2.Request) -> httpx2.Response:
+            if failure == "refused":
+                raise httpx2.ConnectError("invented", request=request)
+            if failure == "read timeout":
+                raise httpx2.ReadTimeout("invented", request=request)
+            # A proxy may say this after passing the request on.
+            return httpx2.Response(503)
 
-    target.answers.append(fail)
-    stuck = Stuck()
+        return fail
+
+    target.answers.extend(failing(f) for f in failures)
+    stuck = Stuck(passes=len(failures) - 1)
     first = poller_for(data_dir, answering(collection(feature([TOR]))), target, sleep=stuck)
     sending = asyncio.create_task(first.sender.run())
     await first.poll_once()
@@ -994,7 +1010,7 @@ async def test_only_a_request_known_not_to_have_arrived_counts_as_unsent(
     await again.poll_once()
     await drain(again.sender)
     await again.aclose()
-    later = [b["transition"] for b in target.bodies[1:]]
+    later = [b["transition"] for b in target.bodies[len(failures) :]]
     assert later == (["started", "ended"] if resent else [])
 
 
