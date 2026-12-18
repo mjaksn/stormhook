@@ -352,7 +352,7 @@ class Poll:
 # on those and the state; most sequences reach the same state by many paths. Nothing
 # here changes what either returns.
 _parsed: dict[object, Any] = {}
-_polled: dict[object, "Poll"] = {}
+_polled: dict[object, Poll] = {}
 
 
 def step(state: State, shapes: tuple[Shape, ...], now: datetime, *, flip: bool = False) -> Poll:
