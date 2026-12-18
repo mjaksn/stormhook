@@ -1,6 +1,7 @@
 """Command line entry point: `stormhook` or `python -m stormhook`."""
 
 import argparse
+import contextlib
 import logging
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ import uvicorn
 
 from stormhook import __version__, config
 from stormhook.app import create_app
+from stormhook.poller import AlertsPoller
 
 # Not 5001, which readerboard uses and which is likely to be on the same Pi.
 DEFAULT_PORT = 5002
@@ -28,7 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Describe the command line."""
     parser = argparse.ArgumentParser(
         prog="stormhook",
-        description="Serve stormhook's HTTP interface.",
+        description="Watch NWS alerts for the configured point and serve stormhook's HTTP "
+        "interface.",
     )
     parser.add_argument("--version", action="version", version=f"stormhook {__version__}")
     parser.add_argument(
@@ -44,8 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=_directory,
         default=Path(),
         help=(
-            f"directory holding {config.CONFIG_FILE} and {config.SECRETS_FILE}, which need "
-            "not exist yet (default: the current directory; the container uses /data)"
+            f"directory holding {config.CONFIG_FILE}, {config.SECRETS_FILE} and the alert "
+            "state, none of which need exist yet (default: the current directory; the "
+            "container uses /data)"
         ),
     )
     return parser
@@ -69,11 +73,45 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
     try:
-        load_settings(args.data_dir)
+        settings = load_settings(args.data_dir)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
         sys.exit(f"stormhook: {e}")
-    uvicorn.run(create_app(), host=args.host, port=args.port)
+    stopped = False
+
+    def stop() -> None:
+        nonlocal stopped
+        stopped = True
+        server.should_exit = True
+
+    needs_polling = any(
+        isinstance(t, config.NwsAlertsTrigger) and t.enabled for t in settings.config.triggers
+    )
+    app = create_app(
+        make_poller(settings, args.data_dir), on_stop=stop, needs_polling=needs_polling
+    )
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
+    # uvicorn.run catches this after its graceful shutdown; Server.run does not.
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
+    if stopped:
+        # An error exit, so a restart policy (Docker's included) starts it again.
+        sys.exit("stormhook: NWS alerts polling stopped; exiting so it can be restarted")
+    if not server.started:
+        # As uvicorn.run checks: a server that never served must not end as if it had.
+        # uvicorn exits on its own for the failures known; this is the backstop.
+        sys.exit("stormhook: the server did not start")
+
+
+def make_poller(settings: config.Settings, directory: Path) -> AlertsPoller | None:
+    """Build the alerts poller, or say why there is none.
+
+    No source is polled without both a location and a contact address.
+    """
+    if settings.secrets.location is None or settings.secrets.contact is None:
+        log.warning("Not polling NWS alerts until a location and a contact address are set")
+        return None
+    return AlertsPoller(settings, directory)
 
 
 if __name__ == "__main__":

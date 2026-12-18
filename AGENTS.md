@@ -11,10 +11,15 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`. At start it loads
-`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses
-to run if either is invalid, and logs what is missing; nothing else uses them yet,
-so no source is read and no target is called.
+**Status: early.** The service runs and answers `GET /health`, with a 503 while the
+alerts are stale or while a trigger watches alerts that cannot be polled; if alert
+polling ever stops, that answers 503 and the process exits with an error. At start it
+loads `config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`),
+refuses to run if either is invalid, and logs what is missing. Once a location and a
+contact address are set it polls NWS alerts for the point, waiting 30 seconds after each
+request (`stormhook/poller.py`), tracks each alert across its updates, and logs the
+transitions each `nws.alerts` trigger would report. No target is called yet, and no
+other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what
 is to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -95,7 +100,17 @@ Two collisions to keep straight:
 - **The configuration lives in a data directory**, `--data-dir`: `/data` in the image,
   a volume owned by the service user, and the current directory when run locally. A
   directory that does not exist, or a file that is invalid or unreadable, stops
-  stormhook at start rather than letting it run as an empty first run.
+  stormhook at start rather than letting it run as an empty first run. The same
+  directory holds `nws-alerts.json`, the alerts already seen, written owner-only
+  because the alerts name the counties around the location, and `nws-alerts.point`,
+  the point they were kept for, owner-only like `secrets.toml`. The coordinates are
+  never in the state file: a hash of them would sit beside the county names, which
+  narrow a search for the point enough to recover it. When the location changes the
+  state is emptied and the new point recorded. A point file that cannot be read is
+  not taken as a change: the state is kept, and a move made at the same time shows
+  only as the old point's alerts ending.
+- **The HTTP client is `httpx2`**, for polling now and for deliveries later: async,
+  with per-request timeouts and a mock transport for tests.
 - **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
   hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
   no dependence on NOAA's ArcGIS point query service.
@@ -250,12 +265,21 @@ anything needing cffi (argon2, cryptography) and shapely.
 FastAPI 0.165 requires `opentelemetry-api` outright, not as an extra. That is why it
 is in the runtime lock with nothing in the code using it.
 
+The HTTP client is `httpx2`, which trusts the system's certificate store through
+`truststore`; the image's `ca-certificates` package is what it reads. httpx2 logs
+every request's URL at INFO, and the alerts URL holds the location, so
+`stormhook/poller.py` raises its loggers to WARNING. Its exceptions quote the URL
+too: log their type, never their text.
+
 ## Environment
 
 - Python 3.12 or later. The image runs 3.15 (`python:3.15.1-slim`, pinned by
   digest); CI tests 3.12, 3.13, 3.14 and 3.15 on Ubuntu and Windows.
 - The service listens on port 5002, not readerboard's 5001, because both are meant
   to run on the same Raspberry Pi.
+- Every subpackage must be named in `packages` under `[tool.setuptools]` in
+  `pyproject.toml`. The editable install the tests use finds one that is missing, so
+  every test passes; only the image, built from a real wheel, fails to start.
 
 Set up a checkout exactly as CI does, so a missing pin fails here rather than there:
 
@@ -271,40 +295,55 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
-All were last run on 2026-12-04 (Run on 3.14 only), and the tests and mypy also on
-Linux in the 3.15.1 image.
+The tests, lint, format and type check were last run on 2026-12-17, and the tests and
+mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 51 passed on Linux; 50 passed and 1 skipped on Windows (a POSIX file mode check) |
+| Test | `pytest` | 314 passed on Linux; 308 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
-| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration read from the current directory; `--data-dir` names another |
-| Image | `docker build -t stormhook .` then `docker run --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700) |
-| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), about two minutes; it started, answered `/health` and ran as `stormhook` |
+| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and alert state in the current directory; `--data-dir` names another |
+| Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
+| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
 CI runs the same, and adds Python 3.13, which was not run locally: lint, the test
 matrix on Ubuntu and Windows and the image probe, all summarised by one job named `gate`, which is
 the only check the ruleset on `main` should require.
 
 Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
-propose bumps for the four direct runtime dependencies only (UNVERIFIED until its first
+propose bumps for the five direct runtime dependencies only (UNVERIFIED until its first
 run here). The dev tools and every transitive pin move by hand, and a Dependabot bump
-needs `scripts/lock_hashes.py` run in the same pull request.
+needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins
+`httpcore2` exactly, so a bump of one moves both pins in the same pull request.
 
 ## Testing
 
-Tests live in `tests/`. pytest runs with warnings as errors. One test checks that
-the version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version`
-agree, since nothing else keeps them in step. The HTTP tests use FastAPI's
-`TestClient`, which takes `httpx2`. The configuration tests write their own files
-into `tmp_path` from invented values (example.com hosts, made-up webhook ids, a public
-place rather than a home) and check, among the rules, that no secret reaches an error
-message, a `repr` or `config.toml`. The start-up tests run `python -m stormhook` as a
-subprocess only where it exits before serving (a bad `--data-dir`, an invalid file),
-and call `load_settings` directly for the rest, checking that the log names what is
-missing and never a value.
+Tests live in `tests/`. pytest runs with warnings as errors. One test checks that the
+version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version` agree,
+since nothing else keeps them in step. The HTTP tests use FastAPI's `TestClient`, which
+takes `httpx2`. The configuration tests write their own files into `tmp_path` from
+invented values (example.com hosts, made-up webhook ids, a public place rather than a
+home) and check, among the rules, that no secret reaches an error message, a `repr` or
+`config.toml`. The start-up tests run `python -m stormhook` as a subprocess only where
+it exits before serving (a bad `--data-dir`, an invalid file), and call `load_settings`
+and `make_poller` directly, checking that the log names what is missing and never a
+value. The exit paths after that (polling stopped, Ctrl-C, a server that never started,
+what the application is told about triggers) run `main` in the test process with a
+stand-in for `uvicorn.Server`; one runs it through the real uvicorn server with an
+application whose start-up fails, to check that the process ends with an error. The
+alerts tests never touch the network: NWS responses are built in the test from invented
+values in the shape of a live one, served by httpx2's `MockTransport`, with an injected
+clock. The tracking property tests (`tests/test_tracking_properties.py`) walk every
+short sequence of responses drawn from a set of invented feature shapes and check, after
+each poll, what must hold whatever the feed did; a random sample of the sequences also
+runs through the real poller, with fixed ones that restart while an ending waits, reach
+a memory that has lapsed, end as gone and come back, or are kept in force by another
+alert, so the walk cannot drift from it. A new alert rule gets a shape or a property
+there, not only a hand-built scenario. Async tests use anyio's pytest plugin, which
+comes with anyio; they check that the coordinates, the contact address and the API's URL
+never reach the log, on success or failure.
 
 ## Secrets in code
 

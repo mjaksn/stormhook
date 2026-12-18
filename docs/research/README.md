@@ -21,10 +21,14 @@ generic User-Agent and a public test location in Norman, Oklahoma.
   a zone query silently drops both.
 - A warning's identity is its VTEC office, phenomena, significance and event number,
   plus the year. Not the message `id`, and not `messageType` or `references`, which
-  disagree with the VTEC action often enough to be useless as the link.
+  disagree with the VTEC action often enough to be useless as the link. The re-check
+  on 2026-12-06 found `references` and `expiredReferences` good for one narrower
+  thing, the year an event was first issued, which is all stormhook takes from them.
 - A warning **ends by disappearing** from the active feed. Cancel, expiry and upgrade
-  messages exist but were not seen in it. Products without VTEC (Special Weather
-  Statements) are keyed by message `id` and end at `expires`.
+  messages exist but were not seen in it in this round; a re-check on 2026-12-06 found
+  a few listed, one of them older than live messages of its own event, so they are
+  still not what ends a warning. Products without VTEC (Special Weather Statements)
+  are keyed by message `id` and end at `expires`.
 - Conditional requests do not work for alerts (always 200), so every poll costs a full
   body. They do work for forecasts.
 - A User-Agent is required (none gets 403). A contact email in it is recommended, not

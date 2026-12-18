@@ -414,3 +414,17 @@ def test_an_unreadable_file_is_a_config_error(tmp_path: Path) -> None:
     error = error_for(tmp_path)
     assert error.file == config.SECRETS_FILE
     assert "could not be read" in str(error)
+
+
+def test_a_contact_address_must_be_ascii(tmp_path: Path) -> None:
+    text = SECRETS_TOML.replace('email = "someone@example.com"', 'email = "josé@example.com"', 1)
+    error = str(error_for(write(tmp_path, secrets_text=text)))
+    assert "contact.email" in error
+    assert "ASCII" in error
+
+
+# TOML escapes, so the file itself stays plain text.
+@pytest.mark.parametrize("bad", [r"someone@example.com\n", r"some\u0000one@example.com"])
+def test_a_contact_address_with_a_control_character_is_refused(tmp_path: Path, bad: str) -> None:
+    text = SECRETS_TOML.replace('email = "someone@example.com"', f'email = "{bad}"', 1)
+    assert "contact.email" in str(error_for(write(tmp_path, secrets_text=text)))

@@ -4,8 +4,9 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service currently loads and checks its
-configuration at start, answers a health check, and does nothing else. `AGENTS.md`
+**Status: early development.** The service loads and checks its configuration at
+start, answers a health check, and polls NWS alerts for the configured point, logging
+what each alert trigger would report; it calls no target yet. `AGENTS.md`
 records the design decisions so far, and `docs/research/` records what the data
 sources and Home Assistant actually do.
 
@@ -22,11 +23,33 @@ or in a container, with the configuration in a volume:
 
 ```
 docker build -t stormhook .
-docker run --publish 5002:5002 --volume stormhook-data:/data stormhook
+docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
 The configuration is two files in the data directory: `config.toml`, which holds
 nothing secret, and `secrets.toml`, which holds the location, webhook URLs and email
-credentials. Neither has to exist for a first run.
+credentials. Neither has to exist for a first run. The same directory holds
+`nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
+them again, and `nws-alerts.point`, the location it was kept for. Changing the
+location empties the alert state, and stormhook starts tracking afresh. The one
+exception is a start at which `nws-alerts.point` cannot be read: the state is kept,
+so after a move made at the same time the old location's alerts are reported ended.
 
-`GET /health` answers `{"status": "ok", "version": "..."}`.
+`GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
+alerts has succeeded for longer than `staleness.nws_alerts_minutes` (3 to 10080), it
+answers 503 with `"status": "stale"`, so Docker marks the container unhealthy. If an
+enabled trigger watches NWS alerts but they cannot be polled, because the location or
+the contact address is not set, it answers 503 with `"status": "not polling"`. If
+alert polling ever stops, it answers 503 with `"status": "polling stopped"` and
+stormhook exits with an error, which is what the restart policy above acts on; Docker
+does not restart a container for failing its health check alone. stormhook also exits
+with an error if the server never starts.
+
+Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
+NTP first syncs, so once the system clock is more than five minutes from the time the
+NWS API gives, stormhook uses the API's time instead and logs a warning, and it trusts
+the system clock again only once the two agree within a minute. The time alerts are
+judged by never steps back by five minutes or less, so trading one clock for the other
+cannot put an alert that has just ended back in force; a larger step back, a clock put
+right, is followed. Both hold while stormhook runs; a restart starts from the system
+clock again.

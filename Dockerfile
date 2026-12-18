@@ -49,8 +49,8 @@ LABEL org.opencontainers.image.title="stormhook" \
 
 # A fixed UID and GID, above the range Debian hands to system accounts, so a
 # bind-mounted state directory can be given a matching owner on the host.
-# /data holds config.toml and secrets.toml, so it is the service user's alone;
-# a new named volume takes its owner and mode from here.
+# /data holds config.toml, secrets.toml and the alert state, so it is the service
+# user's alone; a new named volume takes its owner and mode from here.
 RUN groupadd --gid 10001 stormhook \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin stormhook \
     && install --directory --owner stormhook --group stormhook --mode 0700 /data
@@ -65,7 +65,10 @@ ENV PATH="/opt/stormhook/venv/bin:$PATH" \
 EXPOSE 5002
 
 # urllib rather than curl, because the interpreter is already here and curl
-# is not. This proves the process is up and answering, nothing more.
+# is not. It fails on the 503 /health gives while alerts are stale, once
+# polling has stopped, or while a trigger needs alerts that are not being
+# polled (no location or contact address), as well as when the process is not
+# answering.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5002/health', timeout=4)"]
 

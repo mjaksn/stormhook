@@ -16,10 +16,7 @@ Nothing in this module may put a secret into an exception, a ``repr`` or a log l
 
 from __future__ import annotations
 
-import contextlib
-import os
 import re
-import secrets as _random
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -39,6 +36,8 @@ from pydantic import (
     model_validator,
 )
 
+from stormhook.storage import write_atomic
+
 CONFIG_FILE = "config.toml"
 SECRETS_FILE = "secrets.toml"
 
@@ -48,7 +47,10 @@ Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Transition = Literal["started", "updated", "ended"]
 
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Whole string, with no whitespace and no control character. The contact address goes
+# in an HTTP header, where a line break or a NUL would stop every request; whitespace
+# is no part of an address, and is refused as a likely mistake.
+_EMAIL = re.compile(r"[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+")
 
 
 class ConfigError(Exception):
@@ -83,7 +85,7 @@ def _check_http_url(value: str, *, allow_path: bool) -> str:
 
 
 def _check_email(value: str) -> str:
-    if not _EMAIL.match(value):
+    if not _EMAIL.fullmatch(value):
         raise ValueError("must be an email address")
     return value
 
@@ -123,13 +125,24 @@ class Units(_Model):
     length: Literal["in", "mm"] = "in"
 
 
+# The shortest limit for NWS alerts. Two failed fetches in a row put up to 165
+# seconds between good ones (three waits of 30 seconds, each followed by a fetch of
+# up to 25), which is a couple of dropped requests and not a stale source. A wait
+# counts from the end of the request, so saving the state after a good one does not
+# add to it while the save takes less than the wait.
+NWS_ALERTS_MINUTES_MIN = 3
+# The longest limit for any source: a week. Far past any use, and an integer too
+# large for a float would pass and then fail every staleness check.
+STALENESS_MINUTES_MAX = 7 * 24 * 60
+
+
 class Staleness(_Model):
     """How long each source may go without a successful fetch before it is reported."""
 
-    nws_alerts_minutes: int = Field(default=10, ge=1)
-    nws_forecast_minutes: int = Field(default=180, ge=1)
-    spc_outlook_minutes: int = Field(default=120, ge=1)
-    spc_md_minutes: int = Field(default=30, ge=1)
+    nws_alerts_minutes: int = Field(default=10, ge=NWS_ALERTS_MINUTES_MIN, le=STALENESS_MINUTES_MAX)
+    nws_forecast_minutes: int = Field(default=180, ge=1, le=STALENESS_MINUTES_MAX)
+    spc_outlook_minutes: int = Field(default=120, ge=1, le=STALENESS_MINUTES_MAX)
+    spc_md_minutes: int = Field(default=30, ge=1, le=STALENESS_MINUTES_MAX)
 
 
 class Target(_Model):
@@ -156,7 +169,10 @@ class _Trigger(_Model):
 
 
 class NwsAlertsTrigger(_Trigger):
-    """Fires on NWS alerts covering the location whose event is one of ``events``."""
+    """Fires on NWS alerts covering the location whose event is one of ``events``.
+
+    The names are NWS event names, such as "Tornado Warning", matched ignoring case.
+    """
 
     source: Literal["nws.alerts"]
     events: list[Name] = Field(min_length=1)
@@ -282,6 +298,10 @@ class Contact(_Model):
     @field_validator("email")
     @classmethod
     def _address(cls, value: str) -> str:
+        # It travels in an HTTP header, which carries ASCII only; anything else would
+        # stop every request before it was sent.
+        if not value.isascii():
+            raise ValueError("must be plain ASCII, since it is sent in an HTTP header")
         return _check_email(value)
 
 
@@ -377,8 +397,8 @@ def save(directory: Path, settings: Settings) -> None:
     secrets = settings.secrets.model_copy(
         update={"targets": {k: v for k, v in settings.secrets.targets.items() if k in known}}
     )
-    _write(directory / SECRETS_FILE, _dump(secrets), private=True)
-    _write(directory / CONFIG_FILE, _dump(settings.config), private=False)
+    write_atomic(directory / SECRETS_FILE, _dump(secrets), private=True)
+    write_atomic(directory / CONFIG_FILE, _dump(settings.config), private=False)
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -430,20 +450,3 @@ def _plain(value: Any) -> Any:
     if isinstance(value, list):
         return [_plain(v) for v in value]
     return value
-
-
-def _write(path: Path, text: str, *, private: bool) -> None:
-    # The temporary file is created owner-only from the start when it is private, so
-    # a secret is never readable by anyone else, even between creating and renaming.
-    temp = path.with_name(f".{path.name}.{_random.token_hex(8)}.tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if private else 0o644)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            temp.unlink()
-        raise

@@ -1,0 +1,457 @@
+"""Polling NWS alerts for the configured point and reporting what would fire.
+
+Nothing is delivered yet: a transition a trigger would report is logged, naming the
+trigger, its target and the alert, and never the location or any target's URL.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx2
+from pydantic import ValidationError
+
+from stormhook.config import NwsAlertsTrigger, Settings
+from stormhook.sources import nws_alerts
+from stormhook.sources.nws_alerts import AlertItem, FetchError
+from stormhook.storage import write_atomic
+from stormhook.tracking import Change, Ended, diff
+
+STATE_FILE = "nws-alerts.json"
+# The point the state was kept for, beside it. Owner-only like secrets.toml, which
+# holds the same coordinates; the state file itself never does.
+POINT_FILE = "nws-alerts.point"
+STATE_VERSION = 1
+# The API's own advice: alerts no more often than every 30 seconds.
+POLL_SECONDS = 30.0
+TIMEOUT_SECONDS = 20.0
+# The whole request, beyond any one read; longer than a read's own timeout so a
+# plain stall is reported as that, and shorter than the interval.
+DEADLINE_SECONDS = 25.0
+# How far the wall clock may be from the API's before the API's is used instead. The
+# alerts are cached for seconds, so a Date this old is never the cache's doing.
+CLOCK_TOLERANCE = timedelta(minutes=5)
+# How close the two must come before the system clock is trusted again.
+CLOCK_AGREES = timedelta(minutes=1)
+
+log = logging.getLogger("stormhook.nws_alerts")
+
+# httpx2 logs every request's URL at INFO, and this URL holds the location.
+for _name in ("httpx2", "httpcore2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _parse_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("a time without a zone")
+    return parsed
+
+
+class AlertsPoller:
+    """Keeps the alerts at the point, and the triggers' view of them, up to date."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        data_dir: Path,
+        *,
+        client: httpx2.AsyncClient | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+        monotonic: Callable[[], float] = time.monotonic,
+        interval: float = POLL_SECONDS,
+    ) -> None:
+        """Set up from loaded settings, which must hold a location and a contact."""
+        location, contact = settings.secrets.location, settings.secrets.contact
+        if location is None or contact is None:
+            raise ValueError("polling needs a location and a contact address")
+        self._settings = settings
+        self._latitude, self._longitude = location.latitude, location.longitude
+        self._contact = contact.email
+        self._state_path = data_dir / STATE_FILE
+        self._point_path = data_dir / POINT_FILE
+        self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
+        self._clock = clock
+        self._monotonic = monotonic
+        self._interval = interval
+        # When alerts were last known fresh: the start, then each good fetch. On the
+        # monotonic clock, since the wall clock steps when NTP first syncs, and a
+        # Raspberry Pi has no clock of its own to start from.
+        self._fresh_at = monotonic()
+        # When the last request ended, which the wait before the next counts from.
+        self._answered = self._fresh_at
+        self._clock_off = False
+        # The time alerts were last judged by: it does not step back by a little.
+        self._judged: datetime | None = None
+        self._failures = 0
+        self._last_reason: str | None = None
+        self._stale = False
+        self._unsaved = False
+        self._save_warned = False
+        self._skipped: list[str] = []
+        self._extra: list[str] = []
+        self.missing: dict[str, int] = {}
+        self.returning: set[str] = set()
+        self.last_success: datetime | None = None
+        self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
+        self._point_recorded = True
+        self._point_warned = False
+        self.items: dict[str, AlertItem] = {}
+        self.ended: dict[str, Ended] = {}
+        self.waiting: dict[str, AlertItem] = {}
+        self.items, self.ended, self.waiting = self._load()
+
+    async def poll_once(self) -> list[Change]:
+        """Fetch once, record what changed and log what would fire.
+
+        A failed fetch raises :class:`FetchError` and changes nothing. Only good
+        responses count towards an alert ending; :func:`stormhook.tracking.diff` has
+        the rule.
+
+        Alerts are judged by the wall clock, unless it is more than
+        :data:`CLOCK_TOLERANCE` from the time the API gives, as a Raspberry Pi's is
+        until NTP first syncs; then by the API's, until the two agree within
+        :data:`CLOCK_AGREES`. The time judged by never steps back by
+        :data:`CLOCK_TOLERANCE` or less. Both are kept only while the poller runs.
+        """
+        served: list[datetime] = []
+        try:
+            body = await nws_alerts.fetch(
+                self._client,
+                latitude=self._latitude,
+                longitude=self._longitude,
+                contact=self._contact,
+                deadline=DEADLINE_SECONDS,
+                served=served,
+            )
+        finally:
+            self._answered = self._monotonic()
+        now = self._now(served[0] if served else None)
+        skipped: list[str] = []
+        extra: list[str] = []
+        listing: list[str] = []
+        over: dict[str, AlertItem] = {}
+        current = nws_alerts.parse(
+            body,
+            now=now,
+            # Recently ended alerts too, so an update naming one keeps its identity
+            # across New Year and meets the hold-back for alerts that have ended. Only
+            # those still remembered: tracking has forgotten the rest, and a version
+            # parse still counted would keep a message that nothing then holds back.
+            known={
+                **{k: e.item for k, e in self.ended.items() if e.until > now},
+                **self.items,
+            },
+            skipped=skipped,
+            extra=extra,
+            over=over,
+            listing=listing,
+        )
+        # Each once per new pattern, not every 30 seconds while it lasts, and not
+        # again because the feed listed the same things in another order.
+        skipped.sort()
+        extra.sort()
+        if skipped and skipped != self._skipped:
+            log.warning(
+                "Left out %d alert(s) that could not be read (%s)",
+                len(skipped),
+                ", ".join(sorted(set(skipped))),
+            )
+        if extra and extra != self._extra:
+            log.warning(
+                "Left out %d further VTEC event(s) listed inside other alerts (%s)",
+                len(extra),
+                ", ".join(extra),
+            )
+        self._skipped, self._extra = skipped, extra
+        # A tracked event another alert lists with an end still to come is still in
+        # force, so it cannot end, whatever older message of its own is also listed.
+        listed = set(self.items).intersection(listing)
+        result = diff(
+            self.items,
+            current,
+            now=now,
+            missing=self.missing,
+            complete=not skipped,
+            listed=listed,
+            ended=self.ended,
+            returning=self.returning,
+            over=over,
+            waiting=self.waiting,
+        )
+        for key in sorted(result.returning - self.returning):
+            log.info(
+                "Holding back %s: it has ended, and is listed with the same or an older message",
+                key,
+            )
+        # Marked before reporting, so a failure from here on still leaves the change
+        # to be saved by a later poll rather than lost from the file. What has ended
+        # counts too: a renewed memory that was never saved would lapse at a restart.
+        # So does a later message an end is waiting on, which a restart would forget.
+        if result.changes or result.ended != self.ended or result.waiting != self.waiting:
+            self._unsaved = True
+        self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
+        self.returning, self.waiting = result.returning, result.waiting
+        self.last_success = now
+        self._fresh_at = self._monotonic()
+        for change in result.changes:
+            self._report(change)
+        if self._unsaved:
+            try:
+                # The text is taken here, the write and its fsyncs happen off the
+                # event loop, so a slow SD card cannot stall /health.
+                await asyncio.to_thread(self._write, self._state_text())
+                self._unsaved = False
+                self._save_warned = False
+            except OSError as e:
+                # Reporting goes on, and the save is retried on every poll until it
+                # succeeds; until then a restart would report these changes again.
+                if not self._save_warned:
+                    log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
+                self._save_warned = True
+        if not self._point_recorded and not self._unsaved:
+            # Recorded only once the state for this point is on disk, so the point
+            # file never names this point beside state kept for another one.
+            try:
+                await asyncio.to_thread(self._record_point)
+            except OSError as e:
+                self._point_failed(e)
+        return result.changes
+
+    @property
+    def stale(self) -> bool:
+        """Whether no fetch has succeeded for longer than the configured limit.
+
+        Worked out when asked, not when a poll ends, so a poll that never returns
+        (a fetch or a write that hangs) still turns stale. Measured on the monotonic
+        clock, so a step of the wall clock neither fakes staleness nor hides it.
+        """
+        limit = 60.0 * self._settings.config.staleness.nws_alerts_minutes
+        return self._monotonic() - self._fresh_at > limit
+
+    async def run(self) -> None:
+        """Poll until cancelled. No single failure stops the loop.
+
+        Each request is made the interval after the last one ended, so the time a good
+        poll spends saving its state does not widen the gap between requests.
+        """
+        while True:
+            try:
+                await self.poll_once()
+            except FetchError as e:
+                self._failed(f"Could not fetch NWS alerts: {e}")
+            except Exception as e:
+                # Polling must outlive a bug as well as an odd response. The type
+                # only: the text of an unexpected exception could quote anything.
+                self._failed(f"Polling NWS alerts failed ({type(e).__name__})")
+            else:
+                self._succeeded()
+            self._check_staleness()
+            waited = self._monotonic() - self._answered
+            await asyncio.sleep(max(0.0, self._interval - waited))
+
+    async def aclose(self) -> None:
+        """Release the HTTP client."""
+        await self._client.aclose()
+
+    def _now(self, api: datetime | None) -> datetime:
+        wall = self._clock()
+        off = abs(api - wall) if api is not None else None
+        # Trusted again only once the two agree well within the tolerance, so a clock
+        # near it is not trusted and distrusted by turns as latency varies.
+        if off is not None and off > CLOCK_TOLERANCE and not self._clock_off:
+            log.warning(
+                "The system clock is %d minutes off the NWS API's; judging alerts by"
+                " the API's time",
+                round(off.total_seconds() / 60),
+            )
+            self._clock_off = True
+        elif off is not None and off <= CLOCK_AGREES and self._clock_off:
+            log.info("The system clock agrees with the NWS API again")
+            self._clock_off = False
+        now = api if api is not None and self._clock_off else wall
+        # Nor does the time step back by a little when one clock is traded for the
+        # other: an alert ended a minute ago would be in force again, and start again.
+        # A larger step back is a clock put right, and is followed.
+        last = self._judged
+        if last is not None and timedelta(0) < last - now <= CLOCK_TOLERANCE:
+            now = last
+        self._judged = now
+        return now
+
+    def _report(self, change: Change) -> None:
+        item = change.item
+        for trigger in self._settings.config.triggers:
+            if (
+                isinstance(trigger, NwsAlertsTrigger)
+                and trigger.enabled
+                and change.transition in trigger.report
+                and item.event.casefold() in {e.casefold() for e in trigger.events}
+            ):
+                log.info(
+                    "Trigger %s would report %s to target %s: %s %s%s",
+                    trigger.id,
+                    change.transition,
+                    trigger.target,
+                    item.event,
+                    item.id,
+                    f" ({change.end_reason})" if change.end_reason else "",
+                )
+
+    def _failed(self, message: str) -> None:
+        self._failures += 1
+        # Once per cause: a run of the same failure is one line, but a new cause
+        # during it is not hidden behind the first.
+        if message != self._last_reason:
+            log.warning("%s", message)
+        self._last_reason = message
+
+    def _succeeded(self) -> None:
+        if self._failures:
+            # Not "fetched": a failure counted here may have come after a good fetch.
+            log.info(
+                "Polling NWS alerts works again after %d failed attempt%s",
+                self._failures,
+                "" if self._failures == 1 else "s",
+            )
+        self._failures = 0
+        self._last_reason = None
+
+    def _check_staleness(self) -> None:
+        stale = self.stale
+        if stale and not self._stale:
+            log.warning(
+                "NWS alerts are stale: no successful fetch for over %d minutes",
+                self._settings.config.staleness.nws_alerts_minutes,
+            )
+        elif self._stale and not stale:
+            log.info("NWS alerts are current again")
+        self._stale = stale
+
+    def _same_point(self) -> bool:
+        recorded = None
+        try:
+            recorded = self._point_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            # Unreadable or undecodable is not a move: keep the state rather than
+            # report every alert in force as started again, or fail to start. The
+            # cost is a move made while the file cannot be read, which is not seen:
+            # the alerts tracked for the old point then end here, as expired or gone.
+            log.warning(
+                "Could not read %s (%s); keeping the NWS alert state",
+                POINT_FILE,
+                type(e).__name__,
+            )
+            # Rewritten from the configured point after the next save, so a later
+            # change of location is noticed.
+            self._point_recorded = False
+            return True
+        if recorded == self._point:
+            return True
+        # Another point, or none recorded: alerts tracked for it would otherwise end
+        # as gone here. Empty the state first and record the point after, so a crash
+        # between the two only clears it again at the next start. If either write
+        # fails, polls retry it: the point is recorded only after a state save.
+        self._point_recorded = False
+        try:
+            if self._state_path.exists():
+                log.warning(
+                    "%s %s; tracking NWS alerts from nothing",
+                    STATE_FILE,
+                    "has no recorded location"
+                    if recorded is None
+                    else "was kept for another location",
+                )
+                self._write(self._state_text())
+            self._record_point()
+        except OSError as e:
+            self._unsaved = self._state_path.exists()
+            self._point_failed(e)
+        return False
+
+    def _record_point(self) -> None:
+        write_atomic(self._point_path, self._point + "\n", private=True)
+        self._point_recorded = True
+        self._point_warned = False
+
+    def _point_failed(self, error: OSError) -> None:
+        if not self._point_warned:
+            log.warning(
+                "Could not record the location for %s (%s)", STATE_FILE, type(error).__name__
+            )
+        self._point_warned = True
+
+    def _load(self) -> tuple[dict[str, AlertItem], dict[str, Ended], dict[str, AlertItem]]:
+        if not self._same_point():
+            return {}, {}, {}
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}, {}, {}
+        except (OSError, ValueError, RecursionError) as e:
+            # RecursionError for JSON nested deeper than the decoder will go.
+            data = e
+        try:
+            if isinstance(data, Exception):
+                raise data
+            if data.get("version") != STATE_VERSION:
+                raise ValueError("unknown version")
+            items = {k: AlertItem.model_validate(v) for k, v in data["items"].items()}
+            return (
+                items,
+                {
+                    k: Ended(AlertItem.model_validate(v["item"]), _parse_time(v["until"]))
+                    for k, v in data.get("ended", {}).items()
+                },
+                # Only for items still tracked: it is what their end is waiting on.
+                {
+                    k: AlertItem.model_validate(v)
+                    for k, v in data.get("waiting", {}).items()
+                    if k in items
+                },
+            )
+        except (
+            OSError,
+            ValueError,
+            RecursionError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            ValidationError,
+        ) as e:
+            # Starting empty means alerts in force now will be reported as started
+            # again, which is better than not reporting them at all.
+            log.warning(
+                "Could not read %s (%s); tracking NWS alerts from nothing",
+                STATE_FILE,
+                type(e).__name__,
+            )
+            return {}, {}, {}
+
+    def _state_text(self) -> str:
+        state = {
+            "version": STATE_VERSION,
+            "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
+            "ended": {
+                k: {"item": v.item.model_dump(mode="json"), "until": v.until.isoformat()}
+                for k, v in self.ended.items()
+            },
+            "waiting": {k: v.model_dump(mode="json") for k, v in self.waiting.items()},
+        }
+        return json.dumps(state, indent=2) + "\n"
+
+    def _write(self, text: str) -> None:
+        # Private: the items name the counties around the location.
+        write_atomic(self._state_path, text, private=True)
