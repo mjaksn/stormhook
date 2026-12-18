@@ -300,8 +300,9 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
-The tests, lint, format and type check were last run on 2026-12-17, and the tests and
-mypy also on Linux in the 3.15.1 image; the rest on 2026-12-05 (Run on 3.14 only).
+The tests, lint, format and type check were last run on 2026-12-18, and the tests and
+mypy also on Linux in the 3.15.2 image. Both images were rebuilt on 3.15.2 that day and
+answered `/health`. The rest was last run on 2026-12-05 (Run on 3.14 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
@@ -317,11 +318,11 @@ CI runs the same, and adds Python 3.13, which was not run locally: lint, the tes
 matrix on Ubuntu and Windows and the image probe, all summarised by one job named `gate`, which is
 the only check the ruleset on `main` should require.
 
-Dependabot is expected to read `pyproject.toml` and not the `.lock` files, so to
-propose bumps for the five direct runtime dependencies only (UNVERIFIED until its first
-run here). The dev tools and every transitive pin move by hand, and a Dependabot bump
-needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins
-`httpcore2` exactly, so a bump of one moves both pins in the same pull request.
+Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
+the five direct runtime dependencies only; its first run here, in December 2026, did
+just that. The dev tools and every transitive pin move by hand, and a Dependabot bump
+needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins `httpcore2`
+exactly, so a bump of one moves both pins in the same pull request.
 
 ## Testing
 
