@@ -1213,3 +1213,23 @@ async def test_a_saved_start_follows_its_alert_into_an_event_the_trigger_does_no
     await poller.aclose()
     assert target.requests == []
     assert "trigger tornado-warning does not watch Severe Thunderstorm Warning" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_saved_update_does_not_go_once_its_trigger_stops_reporting_updates(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    update = feature([TOR.replace("NEW", "CON")], message="002")
+    first = poller_for(data_dir, answering(collection(feature([TOR])), collection(update)), target)
+    await first.poll_once()
+    await drain(first.sender)  # The start goes out.
+    await first.poll_once()  # The update is saved, and then stormhook stops.
+    await first.aclose()
+    assert [d.transition for d in first.sender.pending] == ["updated"]
+    settings_with(data_dir, replace=('["started", "updated", "ended"]', '["started", "ended"]'))
+    again = poller_for(data_dir, answering(collection(update)), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [b["transition"] for b in target.bodies] == ["started"]
+    assert "trigger tornado-warning no longer reports updated" in caplog.text

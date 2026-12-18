@@ -207,9 +207,9 @@ Two collisions to keep straight:
   watch. That early end goes only where the trigger reported both `started` and `ended`
   when it started the alert, so a receiver that hears only ends never takes one for the
   all-clear. A removed trigger's name and what it reported are remembered for this. A
-  saved `started` or `updated` goes only where the trigger reports the alert now. It
-  still sends `updated` and `ended` after a `started` that failed, since hearing about
-  the alert matters more than the order.
+  saved `started` or `updated` goes only where the trigger reports the alert, and that
+  transition, now. It still sends `updated` and `ended` after a `started` that failed,
+  since hearing about the alert matters more than the order.
 - **A trigger that expects a callback starts nothing until callbacks are built.** Sent
   without one, the receiving automation would skip its confirmation and a failure would
   go unreported. stormhook warns at start, naming each such trigger. An alert a trigger

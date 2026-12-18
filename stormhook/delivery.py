@@ -558,10 +558,10 @@ class Sender:
 
         Saved before a restart, perhaps under another configuration, or waiting to be
         tried again while the alert changed: what the trigger and the alert are now
-        decides. So a trigger disabled, removed, held, pointed elsewhere or not
-        watching the alert's event now starts and updates nothing; the payload is
-        still the one planned. An ``ended`` always goes, so the target it started at
-        can stand down.
+        decides. So a trigger disabled, removed, held, no longer reporting the
+        transition, pointed elsewhere or not watching the alert's event now starts and
+        updates nothing; the payload is still the one planned. An ``ended`` always
+        goes, so the target it started at can stand down.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = self._tracked.get(delivery.item.id, delivery.item)
@@ -576,6 +576,8 @@ class Sender:
             if not trigger.enabled
             else "now expects a callback"
             if trigger.expect_callback
+            else f"no longer reports {delivery.transition}"
+            if delivery.transition not in trigger.report
             else f"now sends to target {trigger.target}"
             if trigger.target != delivery.target
             else f"does not watch {item.event}"

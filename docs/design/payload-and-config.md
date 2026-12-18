@@ -374,8 +374,8 @@ delays or retries inside it.
   `started` and `ended` when it started the alert: a receiver that hears only ends would
   take one for the all-clear. stormhook remembers a removed trigger's name and what it
   reported for this. A saved `started` or `updated` is dropped once the trigger no
-  longer reports the alert to that target. A `started` that fails does not stop the
-  `updated` and `ended` after it.
+  longer reports the alert to that target, or no longer reports that transition. A
+  `started` that fails does not stop the `updated` and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
   nothing already delivered is sent again. A delivery is saved in `nws-alerts.json`
