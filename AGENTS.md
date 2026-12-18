@@ -267,8 +267,8 @@ pip install --dry-run --ignore-installed --only-binary :all: --target <scratch> 
 and the same with `aarch64` and `x86_64`. That rules out `uvicorn[standard]`,
 anything needing cffi (argon2, cryptography) and shapely.
 
-FastAPI 0.165 requires `opentelemetry-api` outright, not as an extra. That is why it
-is in the runtime lock with nothing in the code using it.
+FastAPI, from 0.165 on, requires `opentelemetry-api` outright, not as an extra. That
+is why it is in the runtime lock with nothing in the code using it.
 
 The HTTP client is `httpx2`, which trusts the system's certificate store through
 `truststore`; the image's `ca-certificates` package is what it reads. httpx2 logs
