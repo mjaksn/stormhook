@@ -32,7 +32,7 @@ dependencies = [
     "tomli-w>=1.2.0,<2",
     # Plain uvicorn, never the "standard" extra: its uvloop, httptools and
     # PyYAML publish no 32-bit arm wheel, and the image is built for arm/v7.
-    "uvicorn>=0.54.0,<0.56",
+    "uvicorn>=0.54.0,<0.57",
 ]
 
 [project.scripts]
