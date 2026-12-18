@@ -479,5 +479,6 @@ Settled by the author on 2026-12-04 and 2026-12-05, and recorded in `AGENTS.md`:
     directory otherwise.
 11. **No previous probability in the payload**, unlike the categorical outlook's
     `previous_category`.
-12. **A probability trigger on tomorrow holds its state** through the hour after local
-    midnight when tomorrow is only in the Day 3 file.
+12. **A probability trigger on tomorrow holds its state** while tomorrow is only in the
+    Day 3 file, until the Day 2 outlook covers it, usually about an hour after local
+    midnight.

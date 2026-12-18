@@ -91,8 +91,9 @@ Two collisions to keep straight:
   not a minimum group, until CIG2 and CIG3 have been seen in live data. SPC
   publishes no single-hazard probability for Day 3, so those are refused, and Day
   3's combined probability gets no trigger of its own. The payload carries no
-  previous probability. A trigger on tomorrow holds its state through the hour after
-  local midnight when tomorrow is only in the Day 3 file.
+  previous probability. A trigger on tomorrow holds its state while tomorrow is only
+  in the Day 3 file, until the Day 2 outlook covers it, usually about an hour after
+  local midnight.
 - **A mesoscale discussion trigger starts when a discussion covers the point and ends
   when it expires**, optionally only when it states a watch probability at least as
   high as the one set. A discussion that states none does not match that minimum.
