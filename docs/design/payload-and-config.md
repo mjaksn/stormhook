@@ -8,11 +8,11 @@ though of its settings only the location, the contact address, the targets, the
 (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`); and
 the payload around it with the delivery rules (`stormhook/delivery.py`), for triggers
 that expect no callback. Not built: the items for the other three sources, the callback
-and the failure email, so a trigger that expects a callback delivers nothing yet.
-This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
-into a concrete payload schema and configuration model. The decisions it rests on are
-listed at the end. Field names and examples are still open to change until the code that
-produces them lands.
+and the failure email, so a trigger that expects a callback starts nothing yet. This
+document turns the decisions in `AGENTS.md` and the findings in `docs/research/` into a
+concrete payload schema and configuration model. The decisions it rests on are listed at
+the end. Field names and examples are still open to change until the code that produces
+them lands.
 
 ## The model in one paragraph
 
@@ -369,11 +369,12 @@ delays or retries inside it.
   `ended` only for an alert it started, to the target it started it at. A trigger that
   stops reporting an alert still in force (pointed at another target, disabled, removed,
   made to expect a callback, or no longer watching the event) sends that target `ended`
-  with `"end_reason": "trigger_changed"`, if it reports `ended`, so the receiver can
-  stand down. stormhook remembers a removed trigger's name and whether it reports
-  `ended` for this. An alert updated into an event the trigger does not watch is let go
-  quietly, with nothing sent: neither the alert nor the trigger has ended. A `started`
-  that fails does not stop the `updated` and `ended` after it.
+  with `"end_reason": "trigger_changed"`, so the receiver can stand down, if it reports
+  both `started` and `ended`: a receiver that hears only ends would take one for the
+  all-clear. stormhook remembers a removed trigger's name and what it reported for this.
+  An alert updated into an event the trigger does not watch is, for now, let go quietly,
+  with nothing sent: neither the alert nor the trigger has ended. A `started` that fails
+  does not stop the `updated` and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
   nothing already delivered is sent again. A delivery is saved in `nws-alerts.json`
@@ -387,12 +388,13 @@ delays or retries inside it.
   second response leaves it out. Once the alert is over it is dropped with everything
   after it to that target, its `ended` included, so the receiver does not get an alarm
   for weather that is over; once the alert is listed it is sent. Known means never
-  tried, or refused or answered with an error status: the delivery is marked in flight
-  in the state file before each request, and the mark is cleared only then. A `started`
-  that may have arrived is sent again with its own id before its `ended`. The same hold
-  covers a `started` a trigger sends to catch up. If the save before a request fails as
-  well, the file still says it was never tried, and a restart may then drop a `started`
-  that arrived.
+  tried, or refused before any of the request was sent: the delivery is marked in flight
+  in the state file before each request, and the mark is cleared only then. An error
+  status does not clear it, since a proxy in front of the receiver can answer 502 or 504
+  after passing the request on. A `started` that may have arrived is sent again with its
+  own id before its `ended`. The same hold covers a `started` a trigger sends to catch
+  up. If the save before a request fails as well, the file still says it was never
+  tried, and a restart may then drop a `started` that arrived.
 - **`/health`** counts the deliveries that failed since the start, in
   `failed_deliveries`. A failed delivery does not change its status: the service itself
   is still working.
@@ -615,7 +617,7 @@ Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
 15. **A trigger catches up** with `started` for an alert in force when it is added,
     enabled or retargeted, and still sends `updated` and `ended` after a failed
     `started`.
-16. **A trigger that expects a callback delivers nothing** until callbacks are built.
+16. **A trigger that expects a callback starts nothing** until callbacks are built.
 17. **After a restart, saved deliveries wait for the first good poll.** A `started`
     known not to have arrived waits until its alert is listed, and is dropped with its
     `ended` if the alert is over first; one that may have arrived is sent again.

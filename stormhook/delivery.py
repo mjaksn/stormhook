@@ -65,7 +65,7 @@ class Started(BaseModel):
     """What one trigger has started, kept so it can be ended even after it is removed."""
 
     name: str
-    reports_ended: bool
+    report: list[Transition]
     # Item id to the id of the target its ``started`` went to.
     items: dict[str, str] = Field(default_factory=dict)
 
@@ -153,7 +153,7 @@ def _matches(trigger: NwsAlertsTrigger, item: AlertItem) -> bool:
 def held(triggers: Iterable[object]) -> list[NwsAlertsTrigger]:
     """Return the enabled alert triggers that expect a callback.
 
-    Nothing is delivered for them until callbacks are built: sent without one, the
+    They start nothing until callbacks are built: sent without one, the
     automation would skip its confirmation, and a failure would go unreported.
     """
     return [
@@ -210,6 +210,11 @@ def plan(
                 )
             )
 
+    def stands_down(report: Iterable[Transition]) -> bool:
+        # A trigger's own early end goes only where a start went before it: to a
+        # receiver that hears only ends, it would be an all-clear for a live warning.
+        return {"started", "ended"} <= set(report)
+
     # A trigger that no longer delivers ends what it started, so its targets can
     # stand down. What it reports is as configured, or as remembered if it is gone.
     for key, memo in sent.items():
@@ -217,13 +222,21 @@ def plan(
             continue
         gone = configured.get(key)
         name = memo.name if gone is None else gone.name
-        reports = memo.reports_ended if gone is None else "ended" in gone.report
+        report = memo.report if gone is None else gone.report
         for item_id, target in memo.items.items():
             if item_id in ended:
                 change = ended[item_id]
-                add(key, name, reports, target, "ended", change.item, change.end_reason)
+                add(key, name, "ended" in report, target, "ended", change.item, change.end_reason)
             elif item_id in tracked:
-                add(key, name, reports, target, "ended", tracked[item_id], "trigger_changed")
+                add(
+                    key,
+                    name,
+                    stands_down(report),
+                    target,
+                    "ended",
+                    tracked[item_id],
+                    "trigger_changed",
+                )
 
     for trigger in active:
         before = sent.get(trigger.id)
@@ -240,7 +253,9 @@ def plan(
             add(
                 trigger.id,
                 trigger.name,
-                transition in trigger.report,
+                stands_down(trigger.report)
+                if reason == "trigger_changed"
+                else transition in trigger.report,
                 target,
                 transition,
                 item,
@@ -287,9 +302,7 @@ def plan(
         for key in [k for k in mine if k not in tracked]:
             del mine[key]
         if mine:
-            memory[trigger.id] = Started(
-                name=trigger.name, reports_ended="ended" in trigger.report, items=mine
-            )
+            memory[trigger.id] = Started(name=trigger.name, report=list(trigger.report), items=mine)
     return out, memory
 
 
@@ -435,11 +448,11 @@ class Sender:
             (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
         )
         # Saved before a restart, perhaps under another configuration: what the trigger
-        # is now decides, so a disabled or held one sends nothing. Except the ``ended``
-        # that tells its target it has stopped reporting the alert.
+        # is now decides, so a disabled, removed or held one starts and updates nothing.
+        # An ``ended`` still goes, so the target it started at can stand down.
         why = (
             None
-            if delivery.end_reason == "trigger_changed"
+            if delivery.transition == "ended"
             else "is no longer configured"
             if trigger is None
             else "is disabled"
@@ -454,11 +467,12 @@ class Sender:
             return
         name = trigger.name if trigger else delivery.trigger_name or delivery.trigger
         url = self._settings.target_url(delivery.target)
-        if url is None and delivery.end_reason == "trigger_changed":
-            # Pointed elsewhere because its old target was removed: nobody to tell.
+        current = trigger is not None and trigger.target == delivery.target
+        if url is None and delivery.transition == "ended" and not current:
+            # An end for a target the trigger has left, which has since been removed
+            # itself: there is nobody to tell.
             log.info(
-                "Dropped delivery %s: target %s has no URL to tell that trigger %s"
-                " stopped reporting %s",
+                "Dropped delivery %s: target %s has no URL to tell that trigger %s is done with %s",
                 delivery.id,
                 delivery.target,
                 delivery.trigger,
@@ -536,8 +550,9 @@ class Sender:
         status = response.status_code
         if 200 <= status < 300:
             return None, False, False
-        # Answered, and refused: the receiver did not take it.
-        return f"HTTP {status}", status >= 500 or status in RETRY_STATUSES, True
+        # An error status is no proof the receiver missed it: a proxy in front of it
+        # can answer 502 or 504 after passing the request on.
+        return f"HTTP {status}", status >= 500 or status in RETRY_STATUSES, False
 
     def _replace(self, delivery: Delivery, **update: Any) -> Delivery:
         updated = delivery.model_copy(update=update)

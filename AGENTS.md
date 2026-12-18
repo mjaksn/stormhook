@@ -20,11 +20,11 @@ run if either is invalid, and logs what is missing. Once a location and a contac
 address are set it polls NWS alerts for the point, waiting 30 seconds after each request
 (`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
 an `nws.alerts` trigger reports to its target as the documented payload
-(`stormhook/delivery.py`). A trigger that expects a callback delivers nothing yet,
-because callbacks and the failure email are not built; what it would report is logged.
-No other source is read.
-The research round is recorded in `docs/research/`. The decisions below describe what
-is to be built, not behaviour that exists; the Commands section covers what does.
+(`stormhook/delivery.py`). A trigger that expects a callback starts nothing yet, because
+callbacks and the failure email are not built; what it would report is logged. No other
+source is read. The research round is recorded in `docs/research/`. The decisions below
+describe what is to be built, not behaviour that exists; the Commands section covers
+what does.
 
 ## The one action
 
@@ -190,25 +190,28 @@ Two collisions to keep straight:
   attempts, at once and then after 30 and 90 seconds. Deliveries for one trigger, alert
   and target go in order, and each such set at its own pace, so a target that does not
   answer holds up no other. After a restart, saved deliveries wait for the first good
-  poll. A `started` known not to have reached its receiver (never tried, refused before
-  any of it was sent, or answered with an error status; the mark that tells is saved
-  before each request) is held while the feed has not just listed its alert, and dropped
-  with what follows it, its `ended` included, once the alert is over: a cancelled alert
-  is otherwise still tracked for one more poll. One that may have arrived is sent again
-  before its `ended`. If the save before a request fails too, a restart may then drop a
-  `started` that did arrive.
+  poll. A `started` known not to have reached its receiver (never tried, or refused
+  before any of it was sent; the mark that tells is saved before each request, since
+  even an error status may come from a proxy that passed the request on) is held while
+  the feed has not just listed its alert, and dropped with what follows it, its `ended`
+  included, once the alert is over: a cancelled alert is otherwise still tracked for one
+  more poll. One that may have arrived is sent again before its `ended`. If the save
+  before a request fails too, a restart may then drop a `started` that did arrive.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it
-  started it at, and with `"end_reason": "trigger_changed"` when it stops reporting an
-  alert still in force: pointed at another target, disabled, removed, made to expect a
-  callback, or no longer watching the event. A removed trigger's name and whether it
-  reports `ended` are remembered for this. An alert updated into an event the trigger
-  does not watch is let go quietly. It still sends `updated` and `ended` after a
-  `started` that failed, since hearing about the alert matters more than the order.
-- **A trigger that expects a callback delivers nothing until callbacks are built.** Sent
+  started it at, and, if it reports both `started` and `ended`, with `"end_reason":
+  "trigger_changed"` when it stops reporting an alert still in force: pointed at another
+  target, disabled, removed, made to expect a callback, or no longer watching the event.
+  A removed trigger's name and what it reported are remembered for this. An alert
+  updated into an event the trigger does not watch is, for now, let go quietly. It still
+  sends `updated` and `ended` after a `started` that failed, since hearing about the
+  alert matters more than the order.
+- **A trigger that expects a callback starts nothing until callbacks are built.** Sent
   without one, the receiving automation would skip its confirmation and a failure would
-  go unreported. stormhook warns at start, naming each such trigger.
+  go unreported. stormhook warns at start, naming each such trigger. An alert a trigger
+  started before it was set to expect one still gets its `ended`, with `"end_reason":
+  "trigger_changed"`.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.

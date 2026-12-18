@@ -3,7 +3,7 @@
 Each transition a trigger reports is queued as a delivery, saved in the state file with
 the alerts, and then sent by :class:`stormhook.delivery.Sender`. What is queued is
 logged, naming the trigger, its target and the alert, and never the location or any
-target's URL. A trigger that expects a callback delivers nothing yet; what it would
+target's URL. A trigger that expects a callback starts nothing yet; what it would
 report is logged instead.
 """
 
@@ -134,7 +134,7 @@ class AlertsPoller:
         for trigger in held(settings.config.triggers):
             log.warning(
                 "Trigger %s expects a callback, which stormhook cannot take yet;"
-                " nothing is delivered for it",
+                " it starts nothing until then",
                 trigger.id,
             )
 
@@ -360,14 +360,16 @@ class AlertsPoller:
         if dropped:
             self._unsaved = True
         for trigger, item, target in sorted({d.lane for d in dropped}):
-            count = sum(1 for d in dropped if d.lane == (trigger, item, target))
+            lane = [d for d in dropped if d.lane == (trigger, item, target)]
+            changed = any(d.end_reason == "trigger_changed" for d in lane)
             log.warning(
-                "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended"
-                " before its start could be sent",
-                count,
+                "Dropped %d delivery(ies) for trigger %s, %s to target %s: %s before its"
+                " start could be sent",
+                len(lane),
                 trigger,
                 item,
                 target,
+                "the trigger stopped reporting it there" if changed else "it ended",
             )
 
     def _report(self, deliveries: list[Delivery], changes: list[Change]) -> None:

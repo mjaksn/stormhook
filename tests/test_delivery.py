@@ -13,6 +13,7 @@ from test_nws_alerts import CONTACT, NOW, TOR, collection, feature
 
 from stormhook import config
 from stormhook.app import create_app
+from stormhook.config import Transition
 from stormhook.delivery import (
     ATTEMPTS,
     BACKOFF_SECONDS,
@@ -177,11 +178,12 @@ async def nothing() -> None:
     return None
 
 
-def memory(items: dict[str, str], *, reports_ended: bool = True) -> Sent:
+ALL: list[Transition] = ["started", "updated", "ended"]
+
+
+def memory(items: dict[str, str], *, report: list[Transition] = ALL) -> Sent:
     """Return what the tornado trigger remembers having started."""
-    return {
-        "tornado-warning": Started(name="Tornado warning", reports_ended=reports_ended, items=items)
-    }
+    return {"tornado-warning": Started(name="Tornado warning", report=report, items=items)}
 
 
 # Planning
@@ -301,16 +303,20 @@ def test_a_disabled_or_held_trigger_ends_what_it_started_and_then_forgets(
     assert plan([Change("started", item)], {item.id: item}, {}, triggers) == ([], {})
 
 
-@pytest.mark.parametrize("reports_ended", [True, False])
+@pytest.mark.parametrize(
+    ("report", "told"),
+    [(ALL, True), (["started"], False), (["ended"], False)],
+)
 def test_a_removed_trigger_ends_what_it_started_as_it_was_configured(
-    data_dir: Path, reports_ended: bool
+    data_dir: Path, report: list[Transition], told: bool
 ) -> None:
     item = alert()
-    sent = memory({item.id: "ha-tornado"}, reports_ended=reports_ended)
+    sent = memory({item.id: "ha-tornado"}, report=report)
     deliveries, sent = plan([], {item.id: item}, sent, [])
     assert sent == {}
-    if not reports_ended:
-        # A receiver that never heard an end could take one for a new alarm.
+    if not told:
+        # One that heard no end could take it for a new alarm, and one that heard
+        # only ends for the all-clear on a warning still in force.
         assert deliveries == []
         return
     (ended,) = deliveries
@@ -320,6 +326,23 @@ def test_a_removed_trigger_ends_what_it_started_as_it_was_configured(
         "trigger_changed",
     )
     assert ended.trigger_name == "Tornado warning"
+
+
+def test_a_trigger_that_reports_only_ends_gives_no_all_clear_when_retargeted(
+    data_dir: Path,
+) -> None:
+    item = alert()
+    triggers = settings_with(
+        data_dir,
+        replace=(
+            'target = "ha-tornado"\nreport = ["started", "updated", "ended"]',
+            'target = "ha-other"\nreport = ["ended"]',
+        ),
+    ).config.triggers
+    deliveries, sent = plan([], {item.id: item}, memory({item.id: "ha-tornado"}), triggers)
+    assert deliveries == []
+    ended, _ = plan([Change("ended", item, "expired")], {}, sent, triggers)
+    assert kinds(ended) == [("tornado-warning", "ha-other", "ended", item.id)]
 
 
 def test_an_item_updated_into_an_unwatched_event_is_let_go_quietly(data_dir: Path) -> None:
@@ -586,7 +609,7 @@ async def test_a_delivery_is_on_disk_before_it_is_first_sent(
     assert saved["sent"] == {
         "tornado-warning": {
             "name": "Tornado warning",
-            "reports_ended": True,
+            "report": ["started", "updated", "ended"],
             "items": {"KOUN.TO.W.0042.2026": "ha-tornado"},
         }
     }
@@ -910,13 +933,18 @@ class Stuck:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("failure", "resent"),
-    [(httpx2.ConnectError, False), (httpx2.ReadTimeout, True)],
+    [("refused", False), ("read timeout", True), ("503", True)],
 )
 async def test_only_a_request_known_not_to_have_arrived_counts_as_unsent(
-    data_dir: Path, target: Target, failure: type[httpx2.TransportError], resent: bool
+    data_dir: Path, target: Target, failure: str, resent: bool
 ) -> None:
     def fail(request: httpx2.Request) -> httpx2.Response:
-        raise failure("invented", request=request)
+        if failure == "refused":
+            raise httpx2.ConnectError("invented", request=request)
+        if failure == "read timeout":
+            raise httpx2.ReadTimeout("invented", request=request)
+        # A proxy may say this after passing the request on.
+        return httpx2.Response(503)
 
     target.answers.append(fail)
     stuck = Stuck()
@@ -1030,3 +1058,24 @@ async def test_an_old_target_that_does_not_answer_holds_up_no_new_start(
         for r, b in zip(target.requests, target.bodies, strict=True)
         if r.url.host == "other.example.invalid"
     ] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_disabled_while_down_still_ends_an_alert_that_ended(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    settings_with(
+        data_dir, replace=('source = "nws.alerts"', 'source = "nws.alerts"\nenabled = false')
+    )
+    again = poller_for(data_dir, answering(collection()), target, now=LATER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "expired"),
+    ]
