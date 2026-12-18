@@ -182,7 +182,7 @@ async def fetch(
         raise FetchError(f"HTTP {response.status_code}")
     try:
         body = response.json()
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         # RecursionError for JSON nested deeper than the decoder will go.
         raise FetchError("the response was not JSON") from None
     if not (
@@ -201,7 +201,7 @@ def _http_date(value: str | None) -> datetime | None:
         return None
     try:
         parsed = email.utils.parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError, OverflowError):
+    except TypeError, ValueError, IndexError, OverflowError:
         # OverflowError for a field too large for the C library.
         return None
     # "-0000" says the zone is unknown, which is no use for checking a clock. A time in

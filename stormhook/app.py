@@ -13,7 +13,7 @@ from stormhook.poller import AlertsPoller
 log = logging.getLogger("stormhook.nws_alerts")
 
 
-def _report_end(task: "asyncio.Task[None]") -> None:
+def _report_end(task: asyncio.Task[None]) -> None:
     # Polling is meant to run until shutdown cancels it. Ending any other way is the
     # quiet failure that matters most, so it is logged at once. The type only: the
     # text of an unexpected exception could quote anything.
@@ -47,7 +47,7 @@ def create_app(
     shutting_down = False
     started = False
 
-    def ended(task: "asyncio.Task[None]") -> None:
+    def ended(task: asyncio.Task[None]) -> None:
         # Only the lifespan's own cancel at shutdown is a clean end; anything else,
         # a stray cancellation included, is polling having stopped.
         if shutting_down:

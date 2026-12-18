@@ -278,8 +278,8 @@ too: log their type, never their text.
 
 ## Environment
 
-- Python 3.12 or later. The image runs 3.15 (`python:3.15.2-slim`, pinned by
-  digest); CI tests 3.12, 3.13, 3.14 and 3.15 on Ubuntu and Windows.
+- Python 3.14 or later. The image runs 3.15 (`python:3.15.2-slim`, pinned by digest); CI
+  tests 3.14 and 3.15 on Ubuntu and Windows.
 - The service listens on port 5002, not readerboard's 5001, because both are meant
   to run on the same Raspberry Pi.
 - Every subpackage must be named in `packages` under `[tool.setuptools]` in
@@ -299,10 +299,11 @@ python -m venv .venv
 
 ## Commands
 
-Every command here was run in this checkout on Python 3.12.10 and 3.14.0 on Windows.
-The tests, lint, format and type check were last run on 2026-12-18, and the tests and
-mypy also on Linux in the 3.15.2 image. Both images were rebuilt on 3.15.2 that day and
-answered `/health`. The rest was last run on 2026-12-05 (Run on 3.14 only).
+Every command here was run in this checkout on Windows. The tests, lint, format and type
+check were last run on 2026-12-18 on Python 3.14.5, and the tests and mypy also on Linux
+in the 3.15.2 image. Both images were rebuilt on 3.15.2 that day and answered `/health`.
+The rest was last run on 2026-12-05, then on Python 3.12.10 and 3.14.0 (Run on 3.14.0
+only).
 
 | Task | Command | Result |
 | --- | --- | --- |
@@ -314,9 +315,9 @@ answered `/health`. The rest was last run on 2026-12-05 (Run on 3.14 only).
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
-CI runs the same, and adds Python 3.13, which was not run locally: lint, the test
-matrix on Ubuntu and Windows and the image probe, all summarised by one job named `gate`, which is
-the only check the ruleset on `main` should require.
+CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lint, the
+test matrix on Ubuntu and Windows and the image probe, all summarised by one job named
+`gate`, which is the only check the ruleset on `main` should require.
 
 Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
 the five direct runtime dependencies only; its first run here, in December 2026, did
