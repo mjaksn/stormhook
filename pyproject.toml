@@ -26,7 +26,7 @@ classifiers = [
 # versions and their hashes, and that is what the image and CI install. These
 # ranges are what a build from source would see.
 dependencies = [
-    "fastapi>=0.165.0,<0.166",
+    "fastapi>=0.165.0,<0.168",
     "httpx2>=2.16.2,<3",
     "pydantic>=2.14.4,<3",
     "tomli-w>=1.2.0,<2",
