@@ -365,6 +365,8 @@ class Sender:
         self._pending: list[Delivery] = []
         self._staged: list[Delivery] = []
         self._held: set[tuple[str, str, str]] = set()
+        # The items in force as of the last good poll, by id: see settle.
+        self._tracked: dict[str, AlertItem] = {}
         self._busy: set[tuple[str, str, str]] = set()
         self._lanes: set[asyncio.Task[None]] = set()
         self._wake = asyncio.Event()
@@ -389,11 +391,12 @@ class Sender:
         """Queue deliveries. They go out only after the next :meth:`wake`."""
         self._staged.extend(deliveries)
 
-    def settle(self, tracked: Iterable[str], listed: Iterable[str]) -> list[Delivery]:
+    def settle(self, tracked: Mapping[str, AlertItem], listed: Iterable[str]) -> list[Delivery]:
         """Decide what is queued for an item the feed has not just shown in force.
 
         Called at each good poll, before :meth:`wake`. ``tracked`` holds the items in
-        force and ``listed`` those this response itself shows in force. A queued
+        force, as they stand now, and ``listed`` the ids of those this response itself
+        shows in force. A queued
         ``started`` known not to have reached its receiver, saved before a restart or
         planned by a trigger catching up, is for an alert that may already be over:
         cancelled while stormhook was down, say, and so still tracked until two
@@ -403,7 +406,8 @@ class Sender:
         than sent late, followed at once by its end: an alarm for weather that is
         over. Return what was dropped.
         """
-        tracked, listed = set(tracked), set(listed)
+        self._tracked = dict(tracked)
+        listed = set(listed)
         lanes: dict[tuple[str, str, str], list[Delivery]] = {}
         for d in self._staged:
             lanes.setdefault(d.lane, []).append(d)
@@ -419,7 +423,7 @@ class Sender:
                         group = []
                 elif d.unannounced:
                     group = [d.id]
-            if group and lane[1] not in tracked:
+            if group and lane[1] not in self._tracked:
                 drop.update(group)
             elif group and lane[1] not in listed:
                 self._held.add(lane)
@@ -478,28 +482,7 @@ class Sender:
         trigger = next(
             (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
         )
-        # Saved before a restart, perhaps under another configuration: what the trigger
-        # is now decides, so one disabled, removed, held, pointed elsewhere or no longer
-        # watching the event starts and updates nothing. An ``ended`` still goes, so
-        # the target it started at can stand down.
-        why = (
-            None
-            if delivery.transition == "ended"
-            else "is no longer configured"
-            if trigger is None
-            else "is disabled"
-            if not trigger.enabled
-            else "now expects a callback"
-            if trigger.expect_callback
-            else f"now sends to target {trigger.target}"
-            if trigger.target != delivery.target
-            else f"no longer watches {delivery.item.event}"
-            if not (isinstance(trigger, NwsAlertsTrigger) and _matches(trigger, delivery.item))
-            else None
-        )
-        if why is not None:
-            log.warning("Dropped delivery %s: trigger %s %s", delivery.id, delivery.trigger, why)
-            await self._done(delivery)
+        if await self._obsolete(delivery, trigger):
             return
         name = trigger.name if trigger else delivery.trigger_name or delivery.trigger
         url = self._settings.target_url(delivery.target)
@@ -567,6 +550,43 @@ class Sender:
                 delivery = self._replace(delivery, in_flight=False)
                 await self._save()
             await self._sleep(next(waits, BACKOFF_SECONDS[-1]))
+            if await self._obsolete(delivery, trigger):
+                return
+
+    async def _obsolete(self, delivery: Delivery, trigger: object) -> bool:
+        """Drop a start or update the trigger no longer reports there, and say so.
+
+        Saved before a restart, perhaps under another configuration, or waiting to be
+        tried again while the alert changed: what the trigger and the alert are now
+        decides. So a trigger disabled, removed, held, pointed elsewhere or not
+        watching the alert's event now starts and updates nothing; the payload is
+        still the one planned. An ``ended`` always goes, so the target it started at
+        can stand down.
+        """
+        # The alert as tracked now, or as planned once it is no longer tracked.
+        item = self._tracked.get(delivery.item.id, delivery.item)
+        why = (
+            None
+            if delivery.transition == "ended"
+            else "is no longer configured"
+            if trigger is None
+            else "now reads another source"
+            if not isinstance(trigger, NwsAlertsTrigger)
+            else "is disabled"
+            if not trigger.enabled
+            else "now expects a callback"
+            if trigger.expect_callback
+            else f"now sends to target {trigger.target}"
+            if trigger.target != delivery.target
+            else f"does not watch {item.event}"
+            if not _matches(trigger, item)
+            else None
+        )
+        if why is None:
+            return False
+        log.warning("Dropped delivery %s: trigger %s %s", delivery.id, delivery.trigger, why)
+        await self._done(delivery)
+        return True
 
     async def _attempt(
         self, url: str, delivery: Delivery, trigger_name: str

@@ -1196,3 +1196,20 @@ async def test_a_start_still_waiting_to_be_retried_goes_with_the_alert(
     # Only the first, refused try: no late alarm, and no end for a start never heard.
     assert len(target.requests) == 1
     assert "Dropped 2 delivery(ies) for trigger tornado-warning" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_saved_start_follows_its_alert_into_an_event_the_trigger_does_not_watch(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    # No ends reported, so no early end will settle the saved start either.
+    settings_with(data_dir, replace=('["started", "updated", "ended"]', '["started", "updated"]'))
+    await saved_start(data_dir)
+    # Updated while stormhook was down, into an event the trigger does not watch.
+    moved = feature([TOR.replace("NEW", "CON")], event="Severe Thunderstorm Warning", message="002")
+    poller = poller_for(data_dir, answering(collection(moved)), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert target.requests == []
+    assert "trigger tornado-warning does not watch Severe Thunderstorm Warning" in caplog.text
