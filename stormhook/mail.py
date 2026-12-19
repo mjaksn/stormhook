@@ -225,7 +225,8 @@ class Mailer:
         self._server = server
         self._account = account
         self._send = send
-        self._clock = clock
+        # Stamps each email's Date; the poller replaces it with the time it trusts.
+        self.clock = clock
         self._sleep = sleep
         self._gather = gather
         self._events: list[Event] = []
@@ -257,7 +258,7 @@ class Mailer:
 
     async def _deliver(self, batch: list[Event]) -> None:
         try:
-            message = compose(batch, self._account, now=self._clock())
+            message = compose(batch, self._account, now=self.clock())
         except Exception as e:
             # A bug here must not end the mailer, nor with it the polling it runs beside.
             self.failed += 1

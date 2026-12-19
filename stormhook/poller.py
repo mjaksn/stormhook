@@ -105,6 +105,13 @@ class AlertsPoller:
         self._interval = interval
         self.mailer = mailer
         self.watch_seconds = WATCH_SECONDS
+        # What the trusted time is ahead of the system clock: the API's lead while the
+        # system clock is off, else nothing. Kept so the failure email, which is sent
+        # when no answer is coming, still tells the time by the clock the alerts are
+        # judged by.
+        self._offset = timedelta(0)
+        if mailer is not None:
+            mailer.clock = self.trusted_now
         self._timer: asyncio.TimerHandle | None = None
         # The last good fetch before the alerts went stale, for the all-clear.
         self._stale_after: datetime | None = None
@@ -359,6 +366,14 @@ class AlertsPoller:
                     log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
                 self._save_warned = True
 
+    def trusted_now(self) -> datetime:
+        """Return the time now by the clock the alerts are judged by.
+
+        The system clock, or while it is off the NWS API's time as of the last answer,
+        carried forward on the system clock.
+        """
+        return self._clock() + self._offset
+
     def _now(self, api: datetime | None) -> datetime:
         wall = self._clock()
         off = abs(api - wall) if api is not None else None
@@ -375,6 +390,8 @@ class AlertsPoller:
             log.info("The system clock agrees with the NWS API again")
             self._clock_off = False
         now = api if api is not None and self._clock_off else wall
+        if api is not None:
+            self._offset = api - wall if self._clock_off else timedelta(0)
         # Nor does the time step back by a little when one clock is traded for the
         # other: an alert ended a minute ago would be in force again, and start again.
         # A larger step back is a clock put right, and is followed.
@@ -456,11 +473,11 @@ class AlertsPoller:
         event = None
         if stale and not self._stale:
             log.warning("NWS alerts are stale: no successful fetch for over %d minutes", minutes)
-            event = mail.stale("NWS alerts", minutes, at=self._clock())
+            event = mail.stale("NWS alerts", minutes, at=self.trusted_now())
             self._stale_after = self.last_success
         elif self._stale and not stale:
             log.info("NWS alerts are current again")
-            event = mail.current("NWS alerts", at=self._clock(), last=self._stale_after)
+            event = mail.current("NWS alerts", at=self.trusted_now(), last=self._stale_after)
         self._stale = stale
         if event is not None and self.mailer is not None:
             self.mailer.report(event)

@@ -1,4 +1,5 @@
 import asyncio
+import email.utils
 import logging
 import smtplib
 import socket
@@ -680,4 +681,47 @@ def test_a_test_email_without_email_set_up_says_what_is_missing(data_dir: Path) 
         cli.main(["--data-dir", str(data_dir), "--test-email"])
     assert stopped.value.code == (
         "stormhook: email is not set up; it needs [email] in both config.toml and secrets.toml"
+    )
+
+
+@pytest.mark.anyio
+async def test_email_times_follow_the_api_while_the_system_clock_is_off(
+    data_dir: Path,
+) -> None:
+    # A Pi that booted without NTP: its clock five hours behind the API's.
+    elapsed = [0.0]
+    behind = timedelta(hours=5)
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        date = email.utils.format_datetime(NOW + timedelta(seconds=elapsed[0]), usegmt=True)
+        return httpx2.Response(200, json=collection(), headers={"Date": date})
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        raise httpx2.ConnectError("refused", request=request)
+
+    def stop(request: httpx2.Request) -> httpx2.Response:
+        raise asyncio.CancelledError
+
+    answers = [answer, refuse, refuse, answer, stop]
+    recorder = Recorder()
+    poller = AlertsPoller(
+        config.load(data_dir),
+        data_dir,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(lambda r: answers.pop(0)(r))),
+        monotonic=lambda: elapsed[0],
+        clock=lambda: NOW - behind + timedelta(seconds=elapsed[0]),
+        interval=0,
+        mailer=recorder,
+    )
+    assert recorder.clock == poller.trusted_now
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    stale, back = recorder.reported
+    assert stale.at == NOW + timedelta(minutes=18)
+    assert back.at == NOW + timedelta(minutes=24)
+    assert back.detail.endswith(
+        "The last successful fetch before that was at 2026-12-05 23:06 UTC, 18 minutes earlier."
     )
