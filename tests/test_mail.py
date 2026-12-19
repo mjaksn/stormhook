@@ -991,3 +991,50 @@ def test_a_deadline_passed_while_connecting_ends_the_try(
             deadline=0.1,
         )
     assert smtp_stub.data == ""
+
+
+@pytest.mark.anyio
+async def test_an_undated_answer_keeps_the_api_time_while_the_system_clock_is_off(
+    data_dir: Path,
+) -> None:
+    # Five hours behind, found so by a dated answer; then an answer with no Date. The
+    # fetch it records is on the API's clock too, so the all-clear's gap is the real one.
+    elapsed = [0.0]
+    behind = timedelta(hours=5)
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        date = email.utils.format_datetime(NOW + timedelta(seconds=elapsed[0]), usegmt=True)
+        return httpx2.Response(200, json=collection(), headers={"Date": date})
+
+    def undated(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        return httpx2.Response(200, json=collection())
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        raise httpx2.ConnectError("refused", request=request)
+
+    def stop(request: httpx2.Request) -> httpx2.Response:
+        raise asyncio.CancelledError
+
+    answers = [answer, undated, refuse, refuse, answer, stop]
+    recorder = Recorder()
+    poller = AlertsPoller(
+        config.load(data_dir),
+        data_dir,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(lambda r: answers.pop(0)(r))),
+        monotonic=lambda: elapsed[0],
+        clock=lambda: NOW - behind + timedelta(seconds=elapsed[0]),
+        interval=0,
+        mailer=recorder,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    stale, back = recorder.reported
+    assert stale.at == NOW + timedelta(minutes=24)
+    assert back.at == NOW + timedelta(minutes=30)
+    assert back.detail.endswith(
+        "The last successful fetch before that was at 2026-12-05 23:12 UTC, 18 minutes earlier."
+    )

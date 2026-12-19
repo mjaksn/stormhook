@@ -393,9 +393,13 @@ class AlertsPoller:
         elif off is not None and off <= CLOCK_AGREES and self._clock_off:
             log.info("The system clock agrees with the NWS API again")
             self._clock_off = False
-        now = api if api is not None and self._clock_off else wall
         if api is not None:
             self._anchor = (api, self._monotonic()) if self._clock_off else None
+            now = api if self._clock_off else wall
+        else:
+            # No Date to check by: while the system clock is known to be off, the API's
+            # last time carried forward, not the clock it was found to be off from.
+            now = self.trusted_now()
         # Nor does the time step back by a little when one clock is traded for the
         # other: an alert ended a minute ago would be in force again, and start again.
         # A larger step back is a clock put right, and is followed.
