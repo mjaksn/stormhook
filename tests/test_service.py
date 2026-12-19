@@ -149,37 +149,67 @@ async def test_a_poller_joins_the_service_it_is_given(data_dir: Path) -> None:
     await service.aclose()
 
 
-def test_the_first_start_also_times_the_sources_no_poller_reads(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def records_file(data_dir: Path) -> None:
+    """Save callback records: one for the alerts, three for a source with no poller."""
     record = {
-        "delivery": "dlv_invented1111111111111",
         "trigger": "freeze",
         "trigger_name": "Freeze",
         "transition": "started",
         "item": "min_temperature/2026-12-06",
         "target": "ha-tornado",
-        "state": "waiting",
         "expires_at": "2026-12-05T23:00:30Z",
         "source": "nws.forecast",
     }
-    # One kept for the alerts' outbox too, which only the alerts' own call may time.
-    alerts_record = record | {"delivery": "dlv_invented0000000000000", "source": "nws.alerts"}
-    (data_dir / CALLBACKS_FILE).write_text(
-        json.dumps({"records": [alerts_record, record]}), encoding="utf-8"
-    )
-    service = service_in(data_dir)
-    service.sources.append(cast(Source, Stand("alerts", [], source="nws.alerts")))
+    records = [
+        record
+        | {"delivery": "dlv_invented0000000000000", "state": "waiting", "source": "nws.alerts"},
+        record | {"delivery": "dlv_invented1111111111111", "state": "waiting"},
+        record | {"delivery": "dlv_invented2222222222222", "state": "sending"},
+        record | {"delivery": "dlv_invented3333333333333", "state": "confirmed"},
+    ]
+    (data_dir / CALLBACKS_FILE).write_text(json.dumps({"records": records}), encoding="utf-8")
+
+
+def recording(
+    service: Service, monkeypatch: pytest.MonkeyPatch, fail: str = ""
+) -> list[tuple[str, list[str]]]:
     calls: list[tuple[str, list[str]]] = []
 
     def start(pending: Iterable[str], *, source: str = "") -> None:
         calls.append((source, list(pending)))
+        if source == fail:
+            raise RuntimeError("a bug")
 
     monkeypatch.setattr(service.callbacks, "start", start)
+    return calls
+
+
+def test_the_first_start_also_times_the_sources_no_poller_reads(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records_file(data_dir)
+    service = service_in(data_dir)
+    service.sources.append(cast(Source, Stand("alerts", [], source="nws.alerts")))
+    calls = recording(service, monkeypatch)
     service.start_callbacks("nws.alerts", ["dlv_invented0000000000000"])
     service.start_callbacks("nws.alerts", [])
+    # The alerts' record is the alerts' own call's alone. Of the other source's, what
+    # is still being sent or confirmed is passed as in its outbox, which start leaves
+    # as it is: that outbox may still hold the deliveries.
     assert calls == [
         ("nws.alerts", ["dlv_invented0000000000000"]),
-        ("nws.forecast", []),
+        ("nws.forecast", ["dlv_invented2222222222222", "dlv_invented3333333333333"]),
         ("nws.alerts", []),
     ]
+
+
+def test_sources_no_poller_reads_are_timed_even_if_the_polled_one_fails(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records_file(data_dir)
+    service = service_in(data_dir)
+    service.sources.append(cast(Source, Stand("alerts", [], source="nws.alerts")))
+    calls = recording(service, monkeypatch, fail="nws.alerts")
+    with pytest.raises(RuntimeError, match="a bug"):
+        service.start_callbacks("nws.alerts", [])
+    assert [source for source, _ in calls] == ["nws.alerts", "nws.forecast"]

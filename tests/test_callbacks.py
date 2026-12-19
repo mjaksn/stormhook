@@ -1148,10 +1148,14 @@ async def test_a_restart_times_each_sources_callbacks_at_its_own_first_poll(
 async def test_records_kept_for_a_source_with_no_poller_are_timed_at_the_first_poll(
     data_dir: Path, target: Target
 ) -> None:
-    write_records(data_dir, NOW - timedelta(minutes=5), ids=(DLV, OTHER))
+    sending, confirmed = "dlv_invented2222222222222", "dlv_invented3333333333333"
+    write_records(data_dir, NOW - timedelta(minutes=5), ids=(DLV, OTHER, sending, confirmed))
     path = data_dir / CALLBACKS_FILE
     saved = json.loads(path.read_text(encoding="utf-8"))
-    saved["records"][1]["source"] = SECOND
+    for record in saved["records"][1:]:
+        record["source"] = SECOND
+    saved["records"][2]["state"] = "sending"
+    saved["records"][3]["state"] = "confirmed"
     path.write_text(json.dumps(saved), encoding="utf-8")
     poller = poller_for(data_dir, answering(collection()), target)
     await poller.poll_once()
@@ -1159,7 +1163,14 @@ async def test_records_kept_for_a_source_with_no_poller_are_timed_at_the_first_p
     await settle(lambda: poller.callbacks.missed == 2)
     # A callback for it is late: taken, and the record let go, not kept confirmed.
     assert await poller.callbacks.receive(token(data_dir, OTHER), "succeeded", None)
-    assert [r.delivery for r in poller.callbacks.records] == [DLV]
+    # What its outbox may still send is left for its poller: a callback for the one
+    # being sent confirms it, and the confirmed one stays.
+    assert await poller.callbacks.receive(token(data_dir, sending), "succeeded", None)
+    assert {r.delivery: r.state for r in poller.callbacks.records} == {
+        DLV: "missed",
+        sending: "confirmed",
+        confirmed: "confirmed",
+    }
     await poller.aclose()
 
 

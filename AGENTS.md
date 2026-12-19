@@ -375,7 +375,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 499 passed on Linux; 489 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 500 passed on Linux; 490 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -432,12 +432,12 @@ fraction of a second and an injected wall clock, check that no token, reason or 
 reaches the log, and send one request of each kind through the real uvicorn server to
 check that its access log holds no token; with a second source's outbox beside the
 alerts', they check that each source's callbacks are timed and let go only by its own
-polls and saves, and that the first poll times those of a source no poller reads. The
-service tests (`tests/test_service.py`) run stand-in sources, to check that one ending
-stops the others with its error and that closing reaches every source even when one
-fails. Async tests use anyio's pytest plugin, which comes with anyio; they check that
-the coordinates, the contact address and the API's URL never reach the log, on success
-or failure.
+polls and saves, and that the first poll times those of a source no poller reads,
+leaving any its outbox may still send. The service tests (`tests/test_service.py`) run
+stand-in sources, to check that one ending stops the others with its error and that
+closing reaches every source even when one fails. Async tests use anyio's pytest plugin,
+which comes with anyio; they check that the coordinates, the contact address and the
+API's URL never reach the log, on success or failure.
 
 ## Secrets in code
 

@@ -113,16 +113,31 @@ class Service:
         ``pending`` is the ids in its outbox: see
         :meth:`stormhook.callbacks.Callbacks.start`. The first call also times the
         records kept for a source that has no poller this run, such as one no trigger
-        reads any more, as if its outbox were empty, since nothing will send them now:
-        otherwise their misses would never be reported and they would never be dropped.
+        reads any more, even if timing ``source``'s own fails: otherwise their misses
+        would never be reported and they would never be dropped. Its outbox is not
+        read, so only what was answered or reported is timed. A record still being
+        sent, or confirmed, is left as it is for that source's own poller, since its
+        delivery may still be in that outbox: dropped now, a confirmation would let a
+        later run send the delivery again.
         """
-        self.callbacks.start(pending, source=source)
-        if self._unpolled_started:
-            return
-        self._unpolled_started = True
+        try:
+            self.callbacks.start(pending, source=source)
+        finally:
+            if not self._unpolled_started:
+                self._unpolled_started = True
+                self._start_unpolled()
+
+    def _start_unpolled(self) -> None:
         polled = {s.source for s in self.sources}
-        for other in sorted({r.source for r in self.callbacks.records} - polled):
-            self.callbacks.start([], source=other)
+        records = self.callbacks.records
+        for other in sorted({r.source for r in records} - polled):
+            # Passed as still in the outbox, which start() leaves untouched.
+            held = [
+                r.delivery
+                for r in records
+                if r.source == other and r.state in {"sending", "confirmed"}
+            ]
+            self.callbacks.start(held, source=other)
 
     async def run(self) -> None:
         """Run every source, and the failure email if set up, until cancelled.
