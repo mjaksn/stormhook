@@ -125,14 +125,24 @@ def delivery_failed(sent: About, outcome: str, *, at: datetime) -> Event:
     )
 
 
-def callback_missed(sent: About, *, at: datetime) -> Event:
-    """Report a delivery whose callback did not come within the timeout."""
+def callback_missed(sent: About, *, at: datetime, answered: bool = True) -> Event:
+    """Report a delivery whose callback did not come within the timeout.
+
+    ``answered`` is False when stormhook stopped while a try was under way and lost
+    track of whether the receiver answered it.
+    """
+    heard = (
+        "The receiver answered"
+        if answered
+        else "stormhook stopped while this was being sent, so it is not known whether"
+        " the receiver answered"
+    )
     return Event(
         at,
         f"no callback for trigger {sent.trigger}",
         # The callback itself may be what was lost.
-        f"{sent.describe()} The receiver answered, but no callback came in time, so it"
-        " is not confirmed that the automation finished successfully.",
+        f"{sent.describe()} {heard}, but no callback came in time, so it is not"
+        " confirmed that the automation finished successfully.",
     )
 
 

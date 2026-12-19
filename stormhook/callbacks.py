@@ -47,7 +47,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from stormhook import mail
 from stormhook.storage import write_atomic
@@ -128,7 +128,11 @@ class Record(BaseModel):
     target: str
     state: State
     # The latest try's: when the timeout ends, then when a late callback stops counting.
-    expires_at: datetime
+    # With its zone, since a time without one cannot be compared with the clock.
+    expires_at: AwareDatetime
+    # False when stormhook stopped while a try was under way and then lost the outbox
+    # that would have sent it again, so it is not known whether the receiver answered.
+    answered: bool = True
 
     def about(self) -> mail.About:
         """Name the delivery for the failure email."""
@@ -203,34 +207,44 @@ class Callbacks:
 
         Called once, by a clock that can be trusted: the poller calls it at its first
         good poll, before anything is sent. A delivery still in the outbox is tried
-        again with the same token, so its record waits for that, however old and in
-        whatever state: the outbox is saved last, so a stop between the two saves may
-        have left it waiting or failed. One that is not in the outbox was answered, or
-        may have been, before the restart: its timeout runs
-        from its last try, and if that passed while stormhook was down, the failure
-        email goes now. A record past the late window is dropped, after that email if
-        it never went.
+        again with the same token, so its record goes back to ``sending``, however old
+        and whatever state a stop between its save and the outbox's left it in, and a
+        callback before the next try stops that try. One that is not in the outbox was
+        answered before the restart: its timeout runs from its last try, and if that
+        passed while stormhook was down, the failure email goes now. A record past the
+        late window is dropped, after that email if it never went.
+
+        A ``sending`` record whose delivery is not in the outbox means the outbox was
+        lost (a changed location, or a state file that could not be read), since a
+        record leaves ``sending`` before its delivery leaves the outbox. Its callback
+        is still taken, and a miss is reported as not known to have been answered.
         """
         pending = set(pending)
         now = self.event_clock()
         mono = self._monotonic()
         for record in list(self._records.values()):
             if record.delivery in pending:
+                if record.state != "confirmed":
+                    record.state = "sending"
                 continue
             deadline = mono + (record.expires_at - now).total_seconds()
             self._deadline[record.delivery] = deadline
             if record.state == "confirmed":
                 self._remove(record.delivery)
-            elif mono > deadline + LATE_WINDOW.total_seconds():
-                if record.state in {"sending", "waiting"}:
+                continue
+            if record.state == "sending":
+                record.state = "waiting"
+                record.answered = False
+            if mono > deadline + LATE_WINDOW.total_seconds():
+                if record.state == "waiting":
                     # Missed while stormhook was down, too long ago to take a late
                     # callback, but the miss is still reported.
-                    record.state = "waiting"
                     self._expire(record.delivery)
                 self._remove(record.delivery)
-            elif record.state in {"sending", "waiting"}:
-                record.state = "waiting"
+            elif record.state == "waiting":
                 self._time(record.delivery, max(0.0, deadline - mono))
+            else:
+                self._time_drop(record.delivery, deadline - mono)
         self._save_soon()
 
     def stop(self) -> None:
@@ -288,7 +302,11 @@ class Callbacks:
             return
         if record is not None:
             record.state = "failed"
-            self._cancel(delivery)
+            mono = self._monotonic()
+            # One kept for the outbox at a restart has no deadline until it is tried.
+            left = (record.expires_at - self.event_clock()).total_seconds()
+            deadline = self._deadline.setdefault(delivery, mono + left)
+            self._time_drop(delivery, deadline - mono)
             await self._save()
         self._raise(mail.delivery_failed(about, outcome, at=self.event_clock()))
 
@@ -338,6 +356,9 @@ class Callbacks:
         return True
 
     def _find(self, token: str) -> Record | None:
+        if not token.isascii():
+            # Never one of ours, and compare_digest refuses to compare it.
+            return None
         found = None
         # Every record is compared, in constant time, so the time taken says nothing
         # about which token was close.
@@ -362,6 +383,20 @@ class Callbacks:
         loop = asyncio.get_running_loop()
         self._timers[delivery] = loop.call_later(seconds, self._expire, delivery)
 
+    def _time_drop(self, delivery: str, seconds: float) -> None:
+        """Forget a missed or failed record once the late window after ``seconds`` ends."""
+        self._cancel(delivery)
+        loop = asyncio.get_running_loop()
+        late = max(0.0, seconds + LATE_WINDOW.total_seconds())
+        self._timers[delivery] = loop.call_later(late, self._drop_late, delivery)
+
+    def _drop_late(self, delivery: str) -> None:
+        self._timers.pop(delivery, None)
+        record = self._records.get(delivery)
+        if record is not None and record.state in {"missed", "failed"}:
+            self._remove(delivery)
+            self._save_soon()
+
     def _cancel(self, delivery: str) -> None:
         timer = self._timers.pop(delivery, None)
         if timer is not None:
@@ -382,7 +417,12 @@ class Callbacks:
             record.target,
             record.item,
         )
-        self._raise(mail.callback_missed(record.about(), at=self.event_clock()))
+        self._raise(
+            mail.callback_missed(record.about(), at=self.event_clock(), answered=record.answered)
+        )
+        deadline = self._deadline.get(delivery)
+        if deadline is not None:
+            self._time_drop(delivery, deadline - self._monotonic())
         self._save_soon()
 
     def _raise(self, event: mail.Event) -> None:

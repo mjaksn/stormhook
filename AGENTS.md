@@ -150,7 +150,9 @@ Two collisions to keep straight:
     a target URL: never logged, and uvicorn's access log shows its path as
     `/callbacks/[redacted]`.
   - Every delivery the trigger makes expects one, its started, updated and ended
-    transitions alike.
+    transitions alike, while the trigger is enabled and reports to that target. The
+    `ended` it sends when it is disabled or pointed elsewhere expects none, since the
+    receiver's automation may be off too.
   - **A callback means the automation ran and, as far as it can tell, everything in it
     succeeded.** It is sent last, after the automation has checked the results it can
     check, such as the response of a third-party notification service it relied on. An
@@ -371,7 +373,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 472 passed on Linux; 462 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 480 passed on Linux; 470 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

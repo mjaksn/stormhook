@@ -310,7 +310,11 @@ async def test_an_unknown_token_is_404_whatever_the_body(data_dir: Path) -> None
     poller = poller_for(data_dir, answering(), Target())
     await answered(poller.callbacks)
     async with asgi(poller) as client:
-        for path in (f"/callbacks/{token(data_dir, OTHER)}", "/callbacks/cb_guess"):
+        for path in (
+            f"/callbacks/{token(data_dir, OTHER)}",
+            "/callbacks/cb_guess",
+            "/callbacks/%C3%A9",
+        ):
             assert (await client.post(path, content=b"not json")).status_code == 404
     await poller.aclose()
 
@@ -598,6 +602,35 @@ async def test_a_trigger_no_longer_expecting_a_callback_after_a_restart_forgets_
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "change",
+    [
+        ('source = "nws.alerts"', 'source = "nws.alerts"\nenabled = false'),
+        ('target = "ha-tornado"', 'target = "ha-other"'),
+    ],
+    ids=["disabled", "retargeted"],
+)
+async def test_the_end_a_trigger_sends_when_it_stops_reporting_there_expects_no_callback(
+    data_dir: Path, target: Target, change: tuple[str, str]
+) -> None:
+    text = CONFIG_TOML.replace(*EXPECT).replace(*change)
+    (data_dir / config.CONFIG_FILE).write_text(text + CALLBACKS, encoding="utf-8")
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, timeout=0.05, report=reported.append)
+    sender = Sender(
+        config.load(data_dir), save=nothing, client=client_for(target), callbacks=callbacks
+    )
+    sender.add([delivery(transition="ended", end_reason="trigger_changed")])
+    await drain(sender)
+    await asyncio.sleep(0.2)
+    await callbacks.aclose()
+    (sent,) = target.bodies
+    assert sent["delivery"]["callback"] is None
+    assert callbacks.records == []
+    assert reported == []
+
+
+@pytest.mark.anyio
 async def test_a_dropped_delivery_forgets_its_callback(data_dir: Path, target: Target) -> None:
     # Tried before a restart, then dropped as obsolete: its record goes with it.
     callbacks = callbacks_in(data_dir)
@@ -690,11 +723,11 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
         # Confirmed, and the outbox still holds it, however long stormhook was down:
         # kept, so the sender does not send it again.
         ("confirmed", True, 25, ["confirmed"], []),
-        # To be sent again, which renews the record: kept until then, whatever state a
-        # stop between the record's save and the outbox's left it in.
+        # To be sent again, which renews the record: kept until then as tries under
+        # way, whatever state a stop between its save and the outbox's left it in.
         ("sending", True, 25, ["sending"], []),
-        ("waiting", True, 1, ["waiting"], []),
-        ("failed", True, 25, ["failed"], []),
+        ("waiting", True, 1, ["sending"], []),
+        ("failed", True, 25, ["sending"], []),
         # Missed while down, too long ago to take late: still emailed once.
         ("waiting", False, 25, [], ["no callback for trigger tornado-warning"]),
         # Already emailed as missed, and the late window is over.
@@ -728,6 +761,73 @@ async def test_a_restart_keeps_what_the_outbox_needs_and_drops_what_is_done_with
     assert [r.state for r in after.records] == left
     assert states(data_dir) == left
     assert [e.title for e in reported] == emailed
+
+
+@pytest.mark.anyio
+async def test_a_callback_after_a_restart_stops_the_resend_whatever_was_saved(
+    data_dir: Path, target: Target
+) -> None:
+    # Answered and saved as waiting, then stopped before the outbox let it go.
+    before = callbacks_in(data_dir)
+    await answered(before)
+    await before.aclose()
+    after = callbacks_in(data_dir)
+    after.start([DLV])
+    assert await after.receive(token(data_dir), "succeeded", None)
+    sender = Sender(expecting(data_dir), save=nothing, client=client_for(target), callbacks=after)
+    sender.add([delivery(in_flight=True, attempts=1)])
+    await drain(sender)
+    await after.aclose()
+    assert target.requests == []
+    assert after.records == []
+
+
+@pytest.mark.anyio
+async def test_a_try_whose_outbox_was_lost_is_not_said_to_have_been_answered(
+    data_dir: Path,
+) -> None:
+    # Under way at a stop, and the outbox gone at the start: a changed location, say.
+    before = callbacks_in(data_dir)
+    await before.sending(DLV, ABOUT, NOW)
+    await before.aclose()
+    reported: list[mail.Event] = []
+    after = callbacks_in(
+        data_dir, report=reported.append, clock=lambda: NOW + timedelta(minutes=10)
+    )
+    after.start([])
+    await settle(lambda: after.missed == 1)
+    await after.aclose()
+    (event,) = reported
+    assert "it is not known whether the receiver answered" in event.detail
+    assert "The receiver answered" not in event.detail
+
+
+@pytest.mark.anyio
+async def test_a_missed_callback_is_forgotten_once_its_late_window_ends(data_dir: Path) -> None:
+    mono = [0.0]
+    callbacks = callbacks_in(data_dir, timeout=0.05, monotonic=lambda: mono[0])
+    await answered(callbacks)
+    # A day later by the monotonic clock when the miss is noticed: nothing more to take.
+    mono[0] = 24 * 3600.0 + 1
+    await settle(lambda: callbacks.missed == 1 and callbacks.records == [])
+    await callbacks.aclose()
+    assert states(data_dir) == []
+
+
+@pytest.mark.anyio
+async def test_a_failure_before_any_try_after_a_restart_still_closes_its_late_window(
+    data_dir: Path,
+) -> None:
+    # Kept for the outbox at a restart a day later, then failed before it was tried.
+    before = callbacks_in(data_dir)
+    await before.sending(DLV, ABOUT, NOW)
+    await before.aclose()
+    after = callbacks_in(data_dir, clock=lambda: NOW + timedelta(hours=25))
+    after.start([DLV])
+    await after.gave_up(DLV, ABOUT, "the target has no URL")
+    await settle(lambda: after.records == [])
+    assert not after.known(token(data_dir))
+    await after.aclose()
 
 
 @pytest.mark.anyio
@@ -803,6 +903,36 @@ async def test_an_unreadable_callbacks_file_starts_empty_and_says_so(
     assert callbacks.records == []
     assert "callbacks.json is not valid (JSONDecodeError)" in caplog.text
     await callbacks.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_time_without_a_zone_makes_the_callbacks_file_invalid(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_records(data_dir, (NOW + timedelta(hours=1)).replace(tzinfo=None))
+    callbacks = callbacks_in(data_dir)
+    assert callbacks.records == []
+    assert "callbacks.json is not valid (ValidationError)" in caplog.text
+    await callbacks.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_fault_timing_the_old_callbacks_does_not_hold_deliveries_back(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+
+    def broken(pending: object) -> None:
+        raise RuntimeError("a bug")
+
+    poller.callbacks.start = broken  # type: ignore[method-assign]
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert len(target.bodies) == 1
+    assert "Could not time the callbacks due from before the restart (RuntimeError)" in (
+        caplog.text
+    )
 
 
 @pytest.mark.anyio

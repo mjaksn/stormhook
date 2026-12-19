@@ -276,9 +276,16 @@ class AlertsPoller:
         self.sender.add(deliveries)
         if not self._callbacks_started:
             # What was waited for before a restart, timed by the clock just checked
-            # against the API's, and before anything is sent.
-            self.callbacks.start(d.id for d in self.sender.pending)
+            # against the API's, and before anything is sent. Once only, and never in
+            # the way of sending: a fault here must not hold deliveries back.
             self._callbacks_started = True
+            try:
+                self.callbacks.start(d.id for d in self.sender.pending)
+            except Exception as e:
+                log.error(
+                    "Could not time the callbacks due from before the restart (%s)",
+                    type(e).__name__,
+                )
         self._settle(set(current) | listed)
         self._report(deliveries)
         if self._unsaved:

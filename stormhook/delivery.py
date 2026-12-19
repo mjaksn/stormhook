@@ -487,7 +487,7 @@ class Sender:
                     log.error("Delivery %s failed (%s); not retried", head.id, type(e).__name__)
                     self.failed += 1
                     trigger = self._trigger(head)
-                    if self._expects(trigger):
+                    if self._expects(trigger, head):
                         await self._gave_up(
                             head, trigger, f"an error in stormhook ({type(e).__name__})"
                         )
@@ -498,12 +498,19 @@ class Sender:
     def _trigger(self, delivery: Delivery) -> object:
         return next((t for t in self._settings.config.triggers if t.id == delivery.trigger), None)
 
-    def _expects(self, trigger: object) -> bool:
-        """Whether a delivery for ``trigger`` carries a callback, as it is configured now."""
+    def _expects(self, trigger: object, delivery: Delivery) -> bool:
+        """Whether ``delivery`` carries a callback, by ``trigger`` as it is now.
+
+        Only while the trigger is enabled and still reports to the delivery's target:
+        the ``ended`` a trigger sends when it is disabled or pointed elsewhere goes to a
+        receiver it no longer uses, whose automation may be off too.
+        """
         return (
             self._callbacks is not None
             and isinstance(trigger, NwsAlertsTrigger)
             and trigger.expect_callback
+            and trigger.enabled
+            and trigger.target == delivery.target
         )
 
     def _about(self, delivery: Delivery, trigger: object) -> mail.About:
@@ -544,7 +551,7 @@ class Sender:
         reached = delivery.in_flight
         if await self._stale(delivery, trigger, reached) or await self._confirmed(delivery):
             return
-        expects = self._expects(trigger)
+        expects = self._expects(trigger, delivery)
         if not expects:
             # Saved expecting one before the trigger was changed: nothing to wait for.
             self._forget([delivery.id])
