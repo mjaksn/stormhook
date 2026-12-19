@@ -289,16 +289,10 @@ def test_a_trigger_no_longer_watching_the_event_ends_the_alert(data_dir: Path) -
     assert sent == {}
 
 
-@pytest.mark.parametrize("setting", ["enabled = false", "expect_callback = true"])
-def test_a_disabled_or_held_trigger_ends_what_it_started_and_then_forgets(
-    data_dir: Path, setting: str
-) -> None:
+def test_a_disabled_trigger_ends_what_it_started_and_then_forgets(data_dir: Path) -> None:
     item, other = alert(), alert("002", TOR.replace("0042", "0043"))
     triggers = settings_with(
-        data_dir,
-        # A trigger may expect a callback only once the receiver can reach stormhook.
-        '\n[callbacks]\nbase_url = "http://192.0.2.10:5002"\n',
-        replace=('source = "nws.alerts"', f'source = "nws.alerts"\n{setting}'),
+        data_dir, replace=('source = "nws.alerts"', 'source = "nws.alerts"\nenabled = false')
     ).config.triggers
     sent = memory({item.id: "ha-tornado", other.id: "ha-tornado"})
     # One still in force, one that ended this poll: each gets its own reason.
@@ -682,26 +676,24 @@ async def test_a_delivery_goes_out_even_when_the_state_cannot_be_saved(
     assert [b["transition"] for b in target.bodies] == ["started"]
 
 
-@pytest.mark.anyio
-async def test_a_trigger_expecting_a_callback_is_held_and_says_so(
-    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+def test_a_trigger_made_to_expect_a_callback_carries_on_with_what_it_started(
+    data_dir: Path,
 ) -> None:
-    caplog.set_level(logging.DEBUG)
-    settings_with(
+    # Callbacks are built, so expecting one is no reason to stand the target down.
+    item = alert()
+    triggers = settings_with(
         data_dir,
         '\n[callbacks]\nbase_url = "http://192.0.2.10:5002"\n',
         replace=('source = "nws.alerts"', 'source = "nws.alerts"\nexpect_callback = true'),
+    ).config.triggers
+    later = alert("002", TOR.replace("NEW", "CON"))
+    deliveries, sent = plan(
+        [Change("updated", later)], {item.id: later}, memory({item.id: "ha-tornado"}), triggers
     )
-    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
-    await poller.poll_once()
-    await drain(poller.sender)
-    await poller.aclose()
-    assert target.requests == []
-    assert (
-        "Trigger tornado-warning expects a callback, which stormhook cannot take yet" in caplog.text
-    )
-    assert "would report started to target ha-tornado" in caplog.text
-    assert "(not delivered: it expects a callback)" in caplog.text
+    assert kinds(deliveries) == [("tornado-warning", "ha-tornado", "updated", item.id)]
+    assert sent == memory({item.id: "ha-tornado"})
+    started, _ = plan([Change("started", item)], {item.id: item}, {}, triggers)
+    assert kinds(started) == [("tornado-warning", "ha-tornado", "started", item.id)]
 
 
 @pytest.mark.anyio
@@ -750,17 +742,12 @@ async def test_a_sender_that_dies_stops_the_poller_with_its_own_error(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("setting", "why"),
-    [("enabled = false", "is disabled"), ("expect_callback = true", "now expects a callback")],
-)
 async def test_a_saved_delivery_follows_the_trigger_as_it_is_now(
-    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, setting: str, why: str
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
 ) -> None:
+    why = "is disabled"
     settings = settings_with(
-        data_dir,
-        '\n[callbacks]\nbase_url = "http://192.0.2.10:5002"\n',
-        replace=('source = "nws.alerts"', f'source = "nws.alerts"\n{setting}'),
+        data_dir, replace=('source = "nws.alerts"', 'source = "nws.alerts"\nenabled = false')
     )
     sender = Sender(settings, save=nothing, client=client_for(target))
     sender.add([delivery()])

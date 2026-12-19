@@ -13,7 +13,8 @@ from pathlib import Path
 import uvicorn
 
 from stormhook import __version__, config, mail
-from stormhook.app import create_app
+from stormhook.app import create_app, redact_access_log
+from stormhook.callbacks import CallbackKeyError
 from stormhook.poller import AlertsPoller
 
 # Not 5001, which readerboard uses and which is likely to be on the same Pi.
@@ -99,10 +100,15 @@ def main(argv: list[str] | None = None) -> None:
     needs_polling = any(
         isinstance(t, config.NwsAlertsTrigger) and t.enabled for t in settings.config.triggers
     )
-    app = create_app(
-        make_poller(settings, args.data_dir), on_stop=stop, needs_polling=needs_polling
-    )
+    try:
+        poller = make_poller(settings, args.data_dir)
+    except CallbackKeyError as e:
+        # The message names the file, never a key.
+        sys.exit(f"stormhook: {e}")
+    app = create_app(poller, on_stop=stop, needs_polling=needs_polling)
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
+    # After the Config, which sets up uvicorn's loggers.
+    redact_access_log()
     # uvicorn.run catches this after its graceful shutdown; Server.run does not.
     with contextlib.suppress(KeyboardInterrupt):
         server.run()

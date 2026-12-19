@@ -1,0 +1,677 @@
+import asyncio
+import json
+import logging
+import os
+import stat
+import sys
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+import uvicorn
+from test_delivery import (
+    CONFIG_TOML,
+    SECRETS_TOML,
+    TARGET_URL,
+    Sleeps,
+    Target,
+    answering,
+    client_for,
+    delivery,
+    drain,
+    nothing,
+    poller_for,
+    settings_with,
+)
+from test_nws_alerts import NOW, TOR, collection, feature
+
+from stormhook import __main__ as cli
+from stormhook import config, mail
+from stormhook.app import _RedactTokens, create_app, redact_access_log
+from stormhook.callbacks import (
+    CALLBACKS_FILE,
+    KEY_FILE,
+    Callbacks,
+    load_key,
+    token_for,
+)
+from stormhook.delivery import Sender
+from stormhook.poller import AlertsPoller
+
+# Invented, like everything here.
+BASE = "http://192.0.2.10:5002"
+CALLBACKS = f'\n[callbacks]\nbase_url = "{BASE}"\ntimeout_seconds = 30\n'
+EXPECT = ('source = "nws.alerts"', 'source = "nws.alerts"\nexpect_callback = true')
+DLV = "dlv_invented0000000000000"
+OTHER = "dlv_invented1111111111111"
+ITEM = "Tornado Warning KOUN.TO.W.0042.2026"
+ABOUT = mail.About("tornado-warning", "Tornado warning", "started", ITEM, "ha-tornado")
+# What a receiver might say: an address in it, which must never reach the log.
+REASON = "Pushover answered 500 for owner@example.com"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path) -> Path:
+    text = CONFIG_TOML.replace(*EXPECT) + CALLBACKS
+    (tmp_path / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def target() -> Target:
+    return Target()
+
+
+def expecting(data_dir: Path) -> config.Settings:
+    return settings_with(data_dir, CALLBACKS, replace=EXPECT)
+
+
+def callbacks_in(
+    data_dir: Path,
+    *,
+    timeout: float = 30.0,
+    report: Callable[[mail.Event], None] | None = None,
+    clock: Callable[[], datetime] = lambda: NOW,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> Callbacks:
+    return Callbacks(
+        data_dir,
+        load_key(data_dir),
+        base_url=BASE,
+        timeout=timeout,
+        report=report,
+        clock=clock,
+        monotonic=monotonic,
+    )
+
+
+def token(data_dir: Path, delivery_id: str = DLV) -> str:
+    return token_for(load_key(data_dir), delivery_id)
+
+
+async def answered(callbacks: Callbacks, delivery_id: str = DLV) -> None:
+    await callbacks.sending(delivery_id, ABOUT, NOW)
+    await callbacks.answered(delivery_id)
+
+
+async def settle(condition: Callable[[], bool], seconds: float = 5.0) -> None:
+    for _ in range(int(seconds / 0.01)):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never happened")
+
+
+def asgi(poller: AlertsPoller) -> httpx2.AsyncClient:
+    # The application without its lifespan: the poller is not run, only asked.
+    return httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=create_app(poller)), base_url="http://stormhook.test"
+    )
+
+
+def states(data_dir: Path) -> list[str] | None:
+    path = data_dir / CALLBACKS_FILE
+    if not path.exists():
+        return None
+    return [r["state"] for r in json.loads(path.read_text(encoding="utf-8"))["records"]]
+
+
+# The key
+
+
+def test_the_key_is_made_once_and_kept(data_dir: Path) -> None:
+    first = load_key(data_dir)
+    assert len(first) == 32
+    assert load_key(data_dir) == first
+    assert token_for(first, DLV) == token_for(first, DLV)
+    assert token_for(first, DLV) != token_for(first, OTHER)
+    assert token_for(first, DLV) != token_for(bytes(32), DLV)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_the_key_is_readable_by_its_owner_only(data_dir: Path) -> None:
+    load_key(data_dir)
+    assert stat.S_IMODE(os.stat(data_dir / KEY_FILE).st_mode) == 0o600
+
+
+def test_a_key_file_without_a_key_stops_stormhook_by_name(data_dir: Path) -> None:
+    (data_dir / KEY_FILE).write_text("not-a-key-at-all\n", encoding="ascii")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--data-dir", str(data_dir)])
+    assert stopped.value.code == "stormhook: callback.key does not hold a 32-byte key in hex"
+
+
+# The payload
+
+
+@pytest.mark.anyio
+async def test_every_try_carries_the_same_token_and_its_own_deadline(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    target.answer(503)
+    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    first, second = target.bodies
+    url = f"{BASE}/callbacks/{token(data_dir, first['delivery']['id'])}"
+    for sent in (first, second):
+        assert sent["delivery"]["callback"] == {
+            "url": url,
+            "expires_at": (NOW + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    (record,) = poller.callbacks.records
+    assert record.state == "waiting"
+    await poller.aclose()
+    assert url.rsplit("/", 1)[1] not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_trigger_that_expects_none_sends_no_callback(
+    tmp_path: Path, target: Target
+) -> None:
+    (tmp_path / config.CONFIG_FILE).write_text(CONFIG_TOML, encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    poller = poller_for(tmp_path, answering(collection(feature([TOR]))), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert target.bodies[0]["delivery"]["callback"] is None
+    assert poller.callbacks.records == []
+
+
+@pytest.mark.anyio
+async def test_the_wait_is_on_disk_before_the_request_and_before_the_outbox_lets_go(
+    data_dir: Path, target: Target
+) -> None:
+    on_request: list[list[str] | None] = []
+    target.on_request = lambda request: on_request.append(states(data_dir))
+    saved: list[list[str] | None] = []
+
+    async def save() -> None:
+        saved.append(states(data_dir))
+
+    callbacks = callbacks_in(data_dir)
+    sender = Sender(expecting(data_dir), save=save, client=client_for(target), callbacks=callbacks)
+    sender.add([delivery()])
+    await drain(sender)
+    await callbacks.aclose()
+    assert on_request == [["sending"]]
+    # The save that takes it out of the outbox: the wait is already on disk.
+    assert saved[-1] == ["waiting"]
+
+
+# The endpoint
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("sent", [b"", b'{"status": "succeeded"}', b"  \n"])
+async def test_a_callback_in_time_is_taken_once(data_dir: Path, sent: bytes) -> None:
+    reported: list[mail.Event] = []
+    poller = poller_for(data_dir, answering(), Target())
+    poller.callbacks = callbacks_in(data_dir, timeout=0.1, report=reported.append)
+    await answered(poller.callbacks)
+    async with asgi(poller) as client:
+        assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
+        assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
+    # Past its timeout now, and nothing is reported.
+    await asyncio.sleep(0.3)
+    assert reported == []
+    assert poller.callbacks.missed == 0
+    assert poller.callbacks.records == []
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_unknown_token_is_404_whatever_the_body(data_dir: Path) -> None:
+    poller = poller_for(data_dir, answering(), Target())
+    await answered(poller.callbacks)
+    async with asgi(poller) as client:
+        for path in (f"/callbacks/{token(data_dir, OTHER)}", "/callbacks/cb_guess"):
+            assert (await client.post(path, content=b"not json")).status_code == 404
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "sent",
+    [
+        b"not json",
+        b"[]",
+        b'{"status": "maybe"}',
+        b'{"reason": "no status"}',
+        b'{"status": "failed", "reason": 5}',
+        b'{"status": "succeeded", "pad": "' + b"x" * 17_000 + b'"}',
+    ],
+)
+async def test_an_unreadable_body_is_422_and_leaves_the_token_usable(
+    data_dir: Path, sent: bytes
+) -> None:
+    poller = poller_for(data_dir, answering(), Target())
+    await answered(poller.callbacks)
+    async with asgi(poller) as client:
+        assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 422
+        assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 204
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_failed_callback_is_emailed_with_its_reason_and_the_reason_is_not_logged(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    reported: list[mail.Event] = []
+    poller = poller_for(data_dir, answering(), Target())
+    poller.callbacks.report = reported.append
+    await answered(poller.callbacks)
+    async with asgi(poller) as client:
+        sent = json.dumps({"status": "failed", "reason": REASON}).encode()
+        assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
+    await poller.aclose()
+    (event,) = reported
+    assert event.title == "trigger tornado-warning's automation failed"
+    assert event.detail.endswith(f'It said: "{REASON}"')
+    assert "called back late" not in event.detail
+    assert "Callback for delivery dlv_invented0000000000000" in caplog.text
+    assert REASON not in caplog.text
+    assert "owner@example.com" not in caplog.text
+
+
+# The timeout
+
+
+@pytest.mark.anyio
+async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir: Path) -> None:
+    reported: list[mail.Event] = []
+    poller = poller_for(data_dir, answering(), Target())
+    poller.callbacks = callbacks = callbacks_in(data_dir, timeout=0.05, report=reported.append)
+    await answered(callbacks, DLV)
+    await answered(callbacks, OTHER)
+    await settle(lambda: callbacks.missed == 2)
+    assert [e.title for e in reported] == ["no callback for trigger tornado-warning"] * 2
+    # Saved in the background, after the timer.
+    await settle(lambda: states(data_dir) == ["missed", "missed"])
+    async with asgi(poller) as client:
+        assert (await client.get("/health")).json()["missed_callbacks"] == 2
+        assert (await client.post(f"/callbacks/{token(data_dir, DLV)}")).status_code == 204
+        failed = json.dumps({"status": "failed", "reason": REASON}).encode()
+        posted = await client.post(f"/callbacks/{token(data_dir, OTHER)}", content=failed)
+        assert posted.status_code == 204
+    await poller.aclose()
+    late, failed_late = reported[2:]
+    assert late.title == "trigger tornado-warning's automation ran after all"
+    assert "called back late to say it failed" in failed_late.detail
+    assert callbacks.records == []
+
+
+@pytest.mark.anyio
+async def test_a_late_callback_counts_for_a_day_and_no_longer(data_dir: Path) -> None:
+    wall = [NOW]
+    poller = poller_for(data_dir, answering(), Target())
+    poller.callbacks = callbacks = callbacks_in(data_dir, timeout=0.05, clock=lambda: wall[0])
+    await answered(callbacks)
+    await settle(lambda: callbacks.missed == 1)
+    wall[0] = NOW + timedelta(hours=23)
+    assert callbacks.known(token(data_dir))
+    wall[0] = NOW + timedelta(hours=24, minutes=1)
+    async with asgi(poller) as client:
+        assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_timeout_counts_from_when_the_answered_try_was_sent(data_dir: Path) -> None:
+    # A slow answer: most of the timeout went by before it came.
+    mono = [0.0]
+    callbacks = callbacks_in(data_dir, timeout=1.0, monotonic=lambda: mono[0])
+    await callbacks.sending(DLV, ABOUT, NOW)
+    mono[0] = 0.95
+    await callbacks.answered(DLV)
+    await asyncio.sleep(0.4)
+    assert callbacks.missed == 1
+    await callbacks.aclose()
+
+
+# The sender
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("said", ["succeeded", "failed"])
+async def test_a_callback_between_tries_stops_them(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, said: Any
+) -> None:
+    caplog.set_level(logging.INFO)
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    target.answer(503)
+
+    async def meanwhile(seconds: float) -> None:
+        assert await callbacks.receive(token(data_dir), said, None)
+
+    sender = Sender(
+        expecting(data_dir),
+        save=nothing,
+        client=client_for(target),
+        sleep=meanwhile,
+        callbacks=callbacks,
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    await callbacks.aclose()
+    assert len(target.requests) == 1
+    assert sender.failed == 0
+    assert callbacks.records == []
+    assert [e.title for e in reported] == (
+        [] if said == "succeeded" else ["trigger tornado-warning's automation failed"]
+    )
+    assert "called back, so it is not sent again" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_failed_delivery_is_emailed_and_its_callback_still_taken_late(
+    data_dir: Path, target: Target
+) -> None:
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    for _ in range(3):
+        target.refuse()
+    sender = Sender(
+        expecting(data_dir),
+        save=nothing,
+        client=client_for(target),
+        sleep=Sleeps(),
+        callbacks=callbacks,
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    (failed,) = reported
+    assert failed.title == "a delivery for trigger tornado-warning failed"
+    assert "The request failed (ConnectError)" in failed.detail
+    assert states(data_dir) == ["failed"]
+    assert await callbacks.receive(token(data_dir), "succeeded", None)
+    assert reported[-1].title == "trigger tornado-warning's automation ran after all"
+    await callbacks.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_failed_delivery_for_a_trigger_that_expects_none_is_not_emailed(
+    tmp_path: Path, target: Target
+) -> None:
+    (tmp_path / config.CONFIG_FILE).write_text(CONFIG_TOML, encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(tmp_path, report=reported.append)
+    for _ in range(3):
+        target.refuse()
+    sender = Sender(
+        config.load(tmp_path),
+        save=nothing,
+        client=client_for(target),
+        sleep=Sleeps(),
+        callbacks=callbacks,
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    await callbacks.aclose()
+    assert sender.failed == 1
+    assert reported == []
+    assert callbacks.records == []
+
+
+@pytest.mark.anyio
+async def test_a_callback_trigger_whose_target_has_no_url_is_emailed(
+    data_dir: Path, target: Target
+) -> None:
+    (data_dir / config.SECRETS_FILE).write_text(
+        SECRETS_TOML.replace(f'[targets.ha-tornado]\nurl = "{TARGET_URL}"\n', ""),
+        encoding="utf-8",
+    )
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    sender = Sender(
+        expecting(data_dir), save=nothing, client=client_for(target), callbacks=callbacks
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    await callbacks.aclose()
+    assert target.requests == []
+    (failed,) = reported
+    assert "The request failed (the target has no URL)" in failed.detail
+
+
+@pytest.mark.anyio
+async def test_a_bug_while_sending_to_a_callback_trigger_is_emailed(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> dict[str, Any]:
+        raise TypeError("a bug")
+
+    monkeypatch.setattr("stormhook.delivery.body", broken)
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    sender = Sender(
+        expecting(data_dir), save=nothing, client=client_for(target), callbacks=callbacks
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    await callbacks.aclose()
+    (failed,) = reported
+    assert "The request failed (an error in stormhook (TypeError))" in failed.detail
+
+
+@pytest.mark.anyio
+async def test_a_trigger_no_longer_expecting_a_callback_after_a_restart_forgets_it(
+    data_dir: Path, target: Target
+) -> None:
+    # Tried before a restart, under a trigger that expected a callback; it no longer does.
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, timeout=0.05, report=reported.append)
+    await callbacks.sending(DLV, ABOUT, NOW)
+    callbacks.start([DLV])
+    sender = Sender(
+        settings_with(data_dir, CALLBACKS),
+        save=nothing,
+        client=client_for(target),
+        callbacks=callbacks,
+    )
+    sender.add([delivery(in_flight=True, attempts=1)])
+    await drain(sender)
+    await asyncio.sleep(0.2)
+    await callbacks.aclose()
+    assert target.bodies[0]["delivery"]["callback"] is None
+    assert callbacks.records == []
+    assert reported == []
+
+
+@pytest.mark.anyio
+async def test_a_dropped_delivery_forgets_its_callback(data_dir: Path, target: Target) -> None:
+    # Tried before a restart, then dropped as obsolete: its record goes with it.
+    callbacks = callbacks_in(data_dir)
+    await callbacks.sending(DLV, ABOUT, NOW)
+    settings = settings_with(
+        data_dir,
+        CALLBACKS,
+        replace=('source = "nws.alerts"', 'source = "nws.alerts"\nenabled = false'),
+    )
+    sender = Sender(settings, save=nothing, client=client_for(target), callbacks=callbacks)
+    sender.add([delivery(in_flight=True, attempts=1)])
+    await drain(sender)
+    await callbacks.aclose()
+    assert target.requests == []
+    assert callbacks.records == []
+    assert states(data_dir) == []
+
+
+# Restarts
+
+
+@pytest.mark.anyio
+async def test_a_callback_due_before_a_restart_is_still_taken(data_dir: Path) -> None:
+    before = callbacks_in(data_dir)
+    await answered(before)
+    await before.aclose()
+    after = callbacks_in(data_dir)
+    after.start([])
+    assert await after.receive(token(data_dir), "succeeded", None)
+    await after.aclose()
+    assert states(data_dir) == []
+
+
+@pytest.mark.anyio
+async def test_a_timeout_that_passed_while_stopped_is_emailed_at_start(data_dir: Path) -> None:
+    before = callbacks_in(data_dir)
+    await answered(before)
+    await before.aclose()
+    reported: list[mail.Event] = []
+    after = callbacks_in(
+        data_dir, report=reported.append, clock=lambda: NOW + timedelta(minutes=10)
+    )
+    after.start([])
+    await settle(lambda: after.missed == 1)
+    assert [e.title for e in reported] == ["no callback for trigger tornado-warning"]
+    await after.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("pending", "state"), [(True, "sending"), (False, "waiting")])
+async def test_a_try_under_way_at_a_restart_waits_for_its_resend_if_there_is_one(
+    data_dir: Path, pending: bool, state: str
+) -> None:
+    before = callbacks_in(data_dir)
+    await before.sending(DLV, ABOUT, NOW)
+    await before.aclose()
+    after = callbacks_in(data_dir)
+    after.start([DLV] if pending else [])
+    (record,) = after.records
+    assert record.state == state
+    await after.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_callbacks_file_starts_empty_and_says_so(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (data_dir / CALLBACKS_FILE).write_text("{not json", encoding="utf-8")
+    callbacks = callbacks_in(data_dir)
+    assert callbacks.records == []
+    assert "callbacks.json is not valid (JSONDecodeError)" in caplog.text
+    await callbacks.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_failing_save_is_said_once_and_the_callback_still_counts(
+    data_dir: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(path: Path, text: str, *, private: bool) -> None:
+        raise OSError(f"no space left writing {path}")
+
+    load_key(data_dir)
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", full)
+    callbacks = callbacks_in(data_dir)
+    await answered(callbacks, DLV)
+    await answered(callbacks, OTHER)
+    messages = [r.getMessage() for r in caplog.records if "callbacks.json" in r.getMessage()]
+    assert messages == [
+        "Could not save callbacks.json (OSError); callbacks due are kept in memory only"
+    ]
+    assert await callbacks.receive(token(data_dir), "succeeded", None)
+    await callbacks.aclose()
+
+
+def test_the_poller_tells_callback_times_by_the_clock_it_trusts(data_dir: Path) -> None:
+    poller = poller_for(data_dir, answering(), Target())
+    assert poller.callbacks.event_clock == poller.trusted_now
+
+
+# The access log
+
+
+def test_main_keeps_tokens_out_of_the_access_log_it_sets_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    access = logging.getLogger("uvicorn.access")
+    for f in [f for f in access.filters if isinstance(f, _RedactTokens)]:
+        access.removeFilter(f)
+    seen: list[bool] = []
+
+    class Server:
+        def __init__(self, server_config: object) -> None:
+            self.should_exit = False
+            self.started = True
+
+        def run(self) -> None:
+            seen.append(any(isinstance(f, _RedactTokens) for f in access.filters))
+
+    monkeypatch.setattr("uvicorn.Server", Server)
+    cli.main(["--data-dir", str(tmp_path)])
+    assert seen == [True]
+
+
+def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
+    # Through the real server: TestClient writes no access log, so it could not tell.
+    key = load_key(data_dir)
+    later = (NOW + timedelta(hours=1)).isoformat()
+    records = [
+        {
+            "delivery": d,
+            "trigger": "tornado-warning",
+            "trigger_name": "Tornado warning",
+            "transition": "started",
+            "item": ITEM,
+            "target": "ha-tornado",
+            "state": "waiting",
+            "expires_at": later,
+        }
+        for d in (DLV, OTHER)
+    ]
+    (data_dir / CALLBACKS_FILE).write_text(json.dumps({"records": records}), encoding="utf-8")
+    poller = poller_for(data_dir, answering(), Target(), interval=3600)
+    server = uvicorn.Server(uvicorn.Config(create_app(poller), host="127.0.0.1", port=0))
+    redact_access_log()
+    seen: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record)
+
+    keep = Keep()
+    loggers = [logging.getLogger(n) for n in ("", "uvicorn", "uvicorn.access", "uvicorn.error")]
+    for logger in loggers:
+        logger.addHandler(keep)
+    used, spare = token_for(key, DLV), token_for(key, OTHER)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(500):
+            if server.started:
+                break
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        with httpx2.Client(base_url=f"http://127.0.0.1:{port}") as client:
+            assert client.post(f"/callbacks/{used}").status_code == 204
+            assert client.post(f"/callbacks/{used}").status_code == 404
+            assert client.post(f"/callbacks/{spare}", content=b"not json").status_code == 422
+            assert client.post(f"/callbacks/{spare}/").status_code == 307
+            assert client.get(f"/callbacks/{spare}").status_code == 405
+            assert client.post(f"/Callbacks/{spare}").status_code == 404
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        for logger in loggers:
+            logger.removeHandler(keep)
+    text = "\n".join(r.getMessage() for r in seen)
+    # Not vacuous: the access lines were there, each with its token taken out.
+    assert text.count("/callbacks/[redacted]") >= 5
+    assert used not in text
+    assert spare not in text

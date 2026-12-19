@@ -341,8 +341,13 @@ def test_a_url_without_a_target_is_ignored_and_not_saved(tmp_path: Path) -> None
 def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
     text = SECRETS_TOML.split("[email]")[0] + "[targets" + SECRETS_TOML.split("[targets", 1)[1]
     settings = load(write(tmp_path, secrets_text=text))
-    assert len(settings.problems()) == 1
-    assert settings.problems()[0].startswith("Email is not set up")
+    general, named = settings.problems()
+    assert general.startswith("Email is not set up")
+    # And by name, for a trigger whose whole point is to hear about a miss.
+    assert named == (
+        "Trigger tornado-warning expects a callback, but without email a missed one shows"
+        " only as a count in /health."
+    )
 
 
 def test_a_login_without_tls_is_a_problem(tmp_path: Path) -> None:
