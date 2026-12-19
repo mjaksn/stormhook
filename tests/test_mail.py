@@ -675,6 +675,21 @@ def test_a_test_email_that_fails_says_what_to_check_and_nothing_else(
     assert FROM not in out.out + out.err
 
 
+def test_a_test_email_refused_for_want_of_a_login_says_so(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(message: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
+        raise smtplib.SMTPSenderRefused(530, b"5.7.0 Authentication required", FROM)
+
+    monkeypatch.setattr(mail, "send", refuse)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--data-dir", str(data_dir), "--test-email"])
+    assert stopped.value.code == (
+        "stormhook: could not send the test email (SMTPSenderRefused):"
+        " the server needs a login; set username and password"
+    )
+
+
 def test_a_test_email_without_email_set_up_says_what_is_missing(data_dir: Path) -> None:
     (data_dir / config.CONFIG_FILE).write_text("", encoding="utf-8")
     with pytest.raises(SystemExit) as stopped:

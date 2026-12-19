@@ -317,6 +317,14 @@ class EmailAccount(_Model):
     def _address(cls, value: str) -> str:
         return _check_email(value)
 
+    @model_validator(mode="after")
+    def _login(self) -> Self:
+        # One without the other would skip the login, and a server that needs one
+        # would refuse the email with an error that points somewhere else.
+        if (self.username is None) != (self.password is None):
+            raise ValueError("username and password go together: set both or neither")
+        return self
+
 
 class TargetSecret(_Model):
     """A target's URL. For Home Assistant the webhook id in it is the whole of its key."""

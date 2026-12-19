@@ -166,6 +166,9 @@ def send_test_email(settings: config.Settings, send: mail.SendEmail | None = Non
         (send or mail.send)(message, server, account)
     except Exception as e:
         hint = next((h for t, h in _HINTS if isinstance(e, t)), None)
+        if getattr(e, "smtp_code", None) == 530:
+            # Refused for want of a login, whatever command it came at.
+            hint = "the server needs a login; set username and password"
         return f"stormhook: could not send the test email ({type(e).__name__})" + (
             f": {hint}" if hint else ""
         )
