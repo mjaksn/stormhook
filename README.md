@@ -6,9 +6,10 @@ usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry
 
 **Status: early development.** The service loads and checks its configuration at
 start, answers a health check, polls NWS alerts for the configured point, and sends
-what each alert trigger reports to its target. A trigger that expects a callback
-starts nothing yet, since callbacks are not built. `AGENTS.md` records the design
-decisions so far, and `docs/research/` records what the data sources and Home
+what each alert trigger reports to its target. If email is set up, it emails the owner
+when the alerts go stale and when they are current again. A trigger that expects a
+callback starts nothing yet, since callbacks are not built. `AGENTS.md` records the
+design decisions so far, and `docs/research/` records what the data sources and Home
 Assistant actually do.
 
 ## Running it

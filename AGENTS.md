@@ -14,14 +14,17 @@ Assistant webhook automations as the usual receiver.
 **Status: early.** The service runs and answers `GET /health`, with a 503 while the
 alerts are stale or while a trigger watches alerts that cannot be polled; if alert
 polling or delivery ever stops, that answers 503 and the process exits with an error. It
-also counts the deliveries that have failed since the start. At start it loads
-`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to
-run if either is invalid, and logs what is missing. Once a location and a contact
-address are set it polls NWS alerts for the point, waiting 30 seconds after each request
+also counts the deliveries that have failed since the start and, if email is set up, the
+failure emails that could not be sent. At start it loads `config.toml` and
+`secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to run if either is
+invalid, and logs what is missing. Once a location and a contact address are set it
+polls NWS alerts for the point, waiting 30 seconds after each request
 (`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
 an `nws.alerts` trigger reports to its target as the documented payload
-(`stormhook/delivery.py`). A trigger that expects a callback starts nothing yet, because
-callbacks and the failure email are not built; what it would report is logged. No other
+(`stormhook/delivery.py`). If email is set up, it emails the owner when NWS alerts go
+stale and again when they are current (`stormhook/mail.py`), and
+`stormhook --test-email` checks the settings. A trigger that expects a callback starts
+nothing yet, because callbacks are not built; what it would report is logged. No other
 source is read. The research round is recorded in `docs/research/`. The decisions below
 describe what is to be built, not behaviour that exists; the Commands section covers
 what does.
@@ -164,7 +167,14 @@ Two collisions to keep straight:
   been fetched successfully for too long. Delivery failures on triggers that expect no
   callback are not emailed; they show in the delivery history and the health check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
-  fails at once; that is one email describing the outage, not one per delivery.
+  fails at once; that is one email describing the outage, not one per delivery. An email
+  goes a minute after the first event, carrying every event in that minute. A source
+  that is current again after going stale gets an all-clear, batched the same way. A
+  send that fails is tried again after one minute and after five more; one that still
+  fails is logged and counted in `/health` as `failed_emails`, which does not change its
+  status. An email never carries the location, a target URL, a callback token or the
+  contact address. `stormhook --test-email` sends one test email with the saved
+  settings, says whether it worked, and exits.
 - **The callback timeout, the email destination and the SMTP settings are global**,
   not per trigger. Email goes through the standard library's `smtplib`, so it adds no
   dependency.
@@ -351,6 +361,7 @@ only).
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and alert state in the current directory; `--data-dir` names another |
+| Test email | `stormhook --test-email` | on 2026-12-18, with `security = "none"` against a stand-in SMTP server on localhost: sent, exit 0, no address printed |
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
@@ -392,10 +403,13 @@ updates and `ended`. A new alert rule gets a shape or a property there, not only
 hand-built scenario. The delivery tests (`tests/test_delivery.py`) send to a stand-in
 receiver through `MockTransport` with an injected sleep, so retries take no time, and
 check the payload against the documented shape, that a delivery is in the state file
-before its first request, and that no target URL or exception text reaches the log.
-Async tests use anyio's pytest plugin, which comes with anyio; they check that the
-coordinates, the contact address and the API's URL never reach the log, on success or
-failure.
+before its first request, and that no target URL or exception text reaches the log. The
+email tests (`tests/test_mail.py`) replace the send with a recorder and the waits with
+ones the test controls, check what an email says and that it names no place, address or
+URL, take one message through a stand-in SMTP server on localhost, and check that the
+security setting decides how TLS is used. Async tests use anyio's pytest plugin, which
+comes with anyio; they check that the coordinates, the contact address and the API's URL
+never reach the log, on success or failure.
 
 ## Secrets in code
 
