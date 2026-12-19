@@ -138,7 +138,7 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
         return None
     service = Service(settings, directory, mailer=make_mailer(settings))
     AlertsPoller(settings, directory, service=service)
-    if has_unfinished(directory) or any(
+    if has_unfinished(directory, settings) or any(
         isinstance(t, config.NwsForecastTrigger) and t.enabled for t in settings.config.triggers
     ):
         ForecastPoller(settings, directory, service=service)

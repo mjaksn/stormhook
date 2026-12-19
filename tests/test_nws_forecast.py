@@ -4,6 +4,7 @@ Every response is built here from invented values in the shape of a live one (se
 2026-12-19), served through httpx2's MockTransport. No test touches the network.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -18,7 +19,7 @@ from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
 from stormhook import config
 from stormhook.__main__ import make_service
 from stormhook.delivery import Opened, Started, plan
-from stormhook.forecast_poller import POINT_FILE, STATE_FILE, ForecastPoller
+from stormhook.forecast_poller import POINT_FILE, STATE_FILE, ForecastPoller, has_unfinished
 from stormhook.service import Service
 from stormhook.sources import nws_forecast
 from stormhook.sources.nws_forecast import (
@@ -860,3 +861,62 @@ async def test_a_trigger_disabled_while_stopped_still_ends_what_it_started(
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
     await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_older_copy_of_the_forecast_is_ignored(data_dir: Path, target: Target) -> None:
+    colder = grid_body(
+        lows=[("2026-12-06T01:00:00+00:00/PT14H", 25)], updated="2026-12-05T21:00:00+00:00"
+    )
+    older = grid_body(updated="2026-12-05T18:00:00+00:00")
+    api = Api(
+        ok(colder, "Sat, 05 Dec 2026 21:00:00 GMT"), ok(older, "Sat, 05 Dec 2026 18:00:00 GMT")
+    )
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    changes = await poller.poll_once()
+    await poller.poll_once()
+    await poller.aclose()
+    assert changes == []
+    assert poller.items["min_temperature/2026-12-06"].value("F") == 25
+    # Still asking for news since the newer copy, not the older one.
+    assert api.requests[-1].headers["If-Modified-Since"] == "Sat, 05 Dec 2026 21:00:00 GMT"
+
+
+@pytest.mark.anyio
+async def test_a_poller_with_nothing_left_to_do_retires(data_dir: Path, target: Target) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+        interval=0.01,
+    )
+    assert poller.needed
+    running = asyncio.create_task(poller.run())
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if poller.retired:
+            break
+    assert poller.retired
+    assert not running.done()
+    assert not poller.stale
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    await poller.aclose()
+    assert [b["transition"] for b in target.bodies] == ["started", "ended"]
+
+
+def test_state_kept_for_another_location_is_nothing_to_finish(data_dir: Path) -> None:
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    (data_dir / POINT_FILE).write_text("36.1000,-97.4395\n", encoding="utf-8")
+    assert not has_unfinished(data_dir, config.load(data_dir))
+    (data_dir / POINT_FILE).write_text("35.2226,-97.4395\n", encoding="utf-8")
+    assert has_unfinished(data_dir, config.load(data_dir))

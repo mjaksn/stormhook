@@ -305,8 +305,11 @@ forecast lifts the value back past the threshold or moves the range out of the w
 or with `"trigger_changed"` as for alerts, which includes a new threshold, metric,
 window or unit. A trigger given another unit ends what it started and starts it again
 in the new one. A value the forecast drops before its range ends is kept until then; a
-range the forecast moves later keeps the item going, and an item that has ended is not
-started again until a day after its range, so one night never gives two alarms.
+range the forecast moves later keeps the item going; and an item whose range has passed
+is not started again for a day after, so a night that is over never gives a second
+alarm. A forecast that crosses the threshold back and forth before the night does give
+a start each time it crosses back past it, with a `forecast_changed` end between. A
+copy of the gridpoint older than the forecast held, as a cache can serve, is ignored.
 
 The point is looked up at the first poll, again daily, and again when the gridpoint
 answers 301 or 404; the gridpoint is fetched every 15 minutes with `If-Modified-Since`,
@@ -314,8 +317,9 @@ and a 304 counts as a good fetch. Neither URL is logged or written to disk: the 
 file, `nws-forecast.json`, holds the items, those recently ended, the deliveries not
 yet made and what each trigger has started, and `nws-forecast.point` the point it was
 kept for, both owner-only. The forecast is polled only while an enabled trigger reads
-it, or while the state file holds something to finish for a trigger disabled or removed
-while stormhook was stopped, so that trigger still ends what it started.
+it, or until it has finished what the state file holds for a trigger disabled or
+removed while stormhook was stopped, so that trigger still ends what it started. Then it
+stops fetching, and no longer counts towards `/health` or the staleness email.
 
 ## The callback
 

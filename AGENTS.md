@@ -11,9 +11,9 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`, with a 503 while the
-alerts are stale or while a trigger watches alerts that cannot be polled; if alert
-polling or delivery ever stops, that answers 503 and the process exits with an error. It
+**Status: early.** The service runs and answers `GET /health`, with a 503 while a
+source it polls is stale or while an enabled trigger reads a source that cannot be
+polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
 also counts the deliveries that have failed since the start, the callbacks that did not
 come in time and, if email is set up, the failure emails that could not be sent. At
 start it loads `config.toml` and `secrets.toml` from `--data-dir`
@@ -30,10 +30,9 @@ failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
 forecast, it also looks the point up in `/points` and polls its gridpoint forecast every
 15 minutes with `If-Modified-Since` (`stormhook/forecast_poller.py`), tracks each daily
 low and high (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast`
-triggers report the same way, with its own staleness email. No other source is read. The
-research
-round is recorded in `docs/research/`. The decisions below describe what is to be built,
-not behaviour that exists; the Commands section covers what does.
+triggers report the same way, with its own staleness email. No other source is read.
+The research round is recorded in `docs/research/`. The decisions below describe what is
+to be built, not behaviour that exists; the Commands section covers what does.
 
 ## The one action
 
@@ -380,7 +379,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 553 passed on Linux (3.15, with the forecast); 490 passed and 10 skipped on Windows before the forecast (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | on the forecast branch, run on Linux only so far (3.15): see the branch's pull request; before it, 490 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

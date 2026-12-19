@@ -58,14 +58,21 @@ for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 
-def has_unfinished(data_dir: Path) -> bool:
+def has_unfinished(data_dir: Path, settings: Settings) -> bool:
     """Whether the saved state has deliveries to make or items a trigger started.
 
     Then the forecast is polled even with no enabled trigger reading it, so that a
     trigger disabled or removed while stormhook was stopped still ends what it started,
-    and what was queued still goes. An unreadable file counts as nothing to finish.
+    and what was queued still goes. State kept for another location, or a file that
+    cannot be read, counts as nothing to finish.
     """
+    location = settings.secrets.location
+    if location is None:
+        return False
+    point = f"{location.latitude:.4f},{location.longitude:.4f}"
     try:
+        if (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() != point:
+            return False
         data = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
         return bool(data.get("outbox")) or bool(data.get("sent"))
     except OSError, ValueError, RecursionError, AttributeError:
@@ -128,6 +135,9 @@ class ForecastPoller:
         self._point_warned = False
         self._save_lock = asyncio.Lock()
         self._callbacks_started = False
+        # Set once no trigger reads the forecast and nothing is left to finish: see
+        # _poll.
+        self.retired = False
         self.sender = Sender(
             settings,
             save=self._save,
@@ -142,6 +152,12 @@ class ForecastPoller:
         self.ended: dict[str, datetime] = {}
         self.sent: Sent = {}
         self.items, self.ended, outbox, self.sent = self._load()
+        # The newest forecast held, so an older copy a cache serves is not taken for a
+        # newer one: see poll_once.
+        self._newest = max(
+            (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
+            default=None,
+        )
         # Not sent before the first good poll: see Sender.settle.
         self.sender.add(outbox)
         service.sources.append(self)
@@ -185,6 +201,18 @@ class ForecastPoller:
         if fetched.body is not None:
             skipped: list[str] = []
             current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
+            updated = max(
+                (i.forecast_updated_at for i in current.values() if i.forecast_updated_at),
+                default=None,
+            )
+            if self._newest is not None and updated is not None and updated < self._newest:
+                # A copy older than the forecast held, from a cache that is behind:
+                # taken as no news, so values do not flip back and then forward again.
+                log.info("Ignored a copy of the NWS forecast older than the one held")
+                current = None
+                skipped = self._skipped
+            elif updated is not None:
+                self._newest = updated
             skipped.sort()
             if skipped and skipped != self._skipped:
                 log.warning(
@@ -193,7 +221,8 @@ class ForecastPoller:
                     ", ".join(sorted(set(skipped))),
                 )
             self._skipped = skipped
-            self._last_modified = fetched.last_modified
+            if current is not None:
+                self._last_modified = fetched.last_modified
         result = nws_forecast.diff(self.items, current, now=now, ended=self.ended)
         if result.changes or result.tracked != self.items or result.ended != self.ended:
             self._unsaved = True
@@ -238,8 +267,21 @@ class ForecastPoller:
         return result.changes
 
     @property
+    def needed(self) -> bool:
+        """Whether an enabled trigger reads the forecast, or something is left to finish."""
+        reads = any(
+            t.source == nws_forecast.SOURCE and t.enabled for t in self._settings.config.triggers
+        )
+        return reads or bool(self.sent) or bool(self.sender.pending)
+
+    @property
     def stale(self) -> bool:
-        """Whether no fetch has succeeded for longer than the configured limit."""
+        """Whether no fetch has succeeded for longer than the configured limit.
+
+        Never once the poller has retired: a source nothing reads is not watched.
+        """
+        if self.retired:
+            return False
         limit = 60.0 * self._settings.config.staleness.nws_forecast_minutes
         return self._monotonic() - self._fresh_at > limit
 
@@ -277,6 +319,14 @@ class ForecastPoller:
             else:
                 self._succeeded()
             self._check_staleness()
+            if not self.needed and self.sender.idle:
+                # Polled only to finish what a trigger since disabled or removed had
+                # started, and that is done. Not returning, which would stop the
+                # service: waiting, with the sender still running.
+                log.info("No trigger reads the NWS forecast any more; it is no longer polled")
+                self.retired = True
+                self._check_staleness()
+                await asyncio.Event().wait()
             waited = self._monotonic() - self._answered
             await asyncio.sleep(max(0.0, self._interval - waited))
 
@@ -347,6 +397,10 @@ class ForecastPoller:
         self._last_reason = None
 
     def _check_staleness(self) -> None:
+        if self.retired:
+            # Nothing reads it, so neither its going stale nor its coming back is news.
+            self._stale = False
+            return
         stale = self.stale
         minutes = self._settings.config.staleness.nws_forecast_minutes
         event = None
