@@ -95,8 +95,9 @@ def create_app(
         none does, since there is nothing to stop or go stale.
 
         With a poller it also counts the deliveries that have failed since the start,
-        after their retries or at once for an error a retry cannot fix. A failed
-        delivery does not change the status: the service itself is still working.
+        after their retries or at once for an error a retry cannot fix, and, if email
+        is set up, the failure emails that could not be sent after theirs. Neither
+        changes the status: the service itself is still working.
         """
         if poller is None and needs_polling:
             response.status_code = 503
@@ -111,10 +112,13 @@ def create_app(
             status = "stale"
         if poller is None:
             return {"status": status, "version": __version__}
-        return {
+        body: dict[str, str | int] = {
             "status": status,
             "version": __version__,
             "failed_deliveries": poller.sender.failed,
         }
+        if poller.mailer is not None:
+            body["failed_emails"] = poller.mailer.failed
+        return body
 
     return app

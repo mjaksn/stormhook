@@ -3,12 +3,16 @@
 import argparse
 import contextlib
 import logging
+import smtplib
+import socket
+import ssl
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__, config
+from stormhook import __version__, config, mail
 from stormhook.app import create_app
 from stormhook.poller import AlertsPoller
 
@@ -52,6 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
             "container uses /data)"
         ),
     )
+    parser.add_argument(
+        "--test-email",
+        action="store_true",
+        help="send one test of the failure email with the saved settings, say whether it "
+        "worked, and exit",
+    )
     return parser
 
 
@@ -77,6 +87,8 @@ def main(argv: list[str] | None = None) -> None:
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
         sys.exit(f"stormhook: {e}")
+    if args.test_email:
+        sys.exit(send_test_email(settings))
     stopped = False
 
     def stop() -> None:
@@ -106,12 +118,59 @@ def main(argv: list[str] | None = None) -> None:
 def make_poller(settings: config.Settings, directory: Path) -> AlertsPoller | None:
     """Build the alerts poller, or say why there is none.
 
-    No source is polled without both a location and a contact address.
+    No source is polled without both a location and a contact address. The poller
+    sends the failure email if email is set up.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling NWS alerts until a location and a contact address are set")
         return None
-    return AlertsPoller(settings, directory)
+    return AlertsPoller(settings, directory, mailer=make_mailer(settings))
+
+
+def make_mailer(settings: config.Settings) -> mail.Mailer | None:
+    """Build the failure email's sender, or None if email is not set up."""
+    server, account = settings.config.email, settings.secrets.email
+    if server is None or account is None:
+        return None
+    return mail.Mailer(server, account)
+
+
+# What to check, by the error a test email ended with. Anything else is named by its
+# type alone, as every error here is: the text can quote the server's reply.
+_HINTS: tuple[tuple[type[BaseException], str], ...] = (
+    (smtplib.SMTPAuthenticationError, "the server refused the username or password"),
+    (smtplib.SMTPNotSupportedError, "the server does not offer what the security setting asks"),
+    (smtplib.SMTPRecipientsRefused, "the server refused the to address"),
+    (smtplib.SMTPSenderRefused, "the server refused the from address"),
+    (ssl.SSLCertVerificationError, "the server's certificate could not be verified"),
+    (ssl.SSLError, "TLS failed; check the port and the security setting"),
+    (socket.gaierror, "the server's name could not be found"),
+    (TimeoutError, "the server did not answer in time"),
+    (ConnectionError, "the server could not be reached"),
+)
+
+
+def send_test_email(settings: config.Settings, send: mail.SendEmail | None = None) -> int | str:
+    """Send one test email; return 0, or the message to exit with.
+
+    Neither address is printed: both are in ``secrets.toml``.
+    """
+    server, account = settings.config.email, settings.secrets.email
+    if server is None or account is None:
+        return (
+            "stormhook: email is not set up; it needs [email] in both "
+            f"{config.CONFIG_FILE} and {config.SECRETS_FILE}"
+        )
+    message = mail.compose([], account, now=datetime.now(UTC), test=True)
+    try:
+        (send or mail.send)(message, server, account)
+    except Exception as e:
+        hint = next((h for t, h in _HINTS if isinstance(e, t)), None)
+        return f"stormhook: could not send the test email ({type(e).__name__})" + (
+            f": {hint}" if hint else ""
+        )
+    print("Sent a test email to the address in secrets.toml.")
+    return 0
 
 
 if __name__ == "__main__":

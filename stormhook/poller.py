@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx2
 from pydantic import TypeAdapter, ValidationError
 
+from stormhook import mail
 from stormhook.config import Settings
 from stormhook.delivery import Delivery, Sender, Sent, held, plan
 from stormhook.sources import nws_alerts
@@ -43,6 +44,9 @@ DEADLINE_SECONDS = 25.0
 CLOCK_TOLERANCE = timedelta(minutes=5)
 # How close the two must come before the system clock is trusted again.
 CLOCK_AGREES = timedelta(minutes=1)
+# How often staleness is checked besides after each poll, so a poll that hangs still
+# gets the alerts reported stale.
+WATCH_SECONDS = 30.0
 
 log = logging.getLogger("stormhook.nws_alerts")
 
@@ -78,11 +82,13 @@ class AlertsPoller:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         interval: float = POLL_SECONDS,
+        mailer: mail.Mailer | None = None,
     ) -> None:
         """Set up from loaded settings, which must hold a location and a contact.
 
         ``client`` fetches the alerts and ``delivery_client`` calls the targets; they
-        are kept apart so the contact address can only ever go to the NWS.
+        are kept apart so the contact address can only ever go to the NWS. ``mailer``
+        sends the failure email, if email is set up.
         """
         location, contact = settings.secrets.location, settings.secrets.contact
         if location is None or contact is None:
@@ -96,6 +102,9 @@ class AlertsPoller:
         self._clock = clock
         self._monotonic = monotonic
         self._interval = interval
+        self.mailer = mailer
+        self.watch_seconds = WATCH_SECONDS
+        self._timer: asyncio.TimerHandle | None = None
         # When alerts were last known fresh: the start, then each good fetch. On the
         # monotonic clock, since the wall clock steps when NTP first syncs, and a
         # Raspberry Pi has no clock of its own to start from.
@@ -272,18 +281,35 @@ class AlertsPoller:
         last one ended, so the time a good poll spends saving its state does not widen
         the gap between requests.
         """
-        # Either ending stops both. Not a TaskGroup: that would report the end as an
-        # ExceptionGroup, and the log line for it names only the exception's type.
-        sending = asyncio.create_task(self.sender.run(), name="deliveries")
-        polling = asyncio.create_task(self._poll(), name="polls")
+        # Any one ending stops them all. Not a TaskGroup: that would report the end as
+        # an ExceptionGroup, and the log line for it names only the exception's type.
+        tasks = {
+            asyncio.create_task(self.sender.run(), name="deliveries"),
+            asyncio.create_task(self._poll(), name="polls"),
+        }
+        if self.mailer is not None:
+            tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
+        loop = asyncio.get_running_loop()
+        self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
         try:
-            done, _ = await asyncio.wait({sending, polling}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
         finally:
-            sending.cancel()
-            polling.cancel()
-            await asyncio.gather(sending, polling, return_exceptions=True)
+            self._timer.cancel()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _watch(self, loop: asyncio.AbstractEventLoop) -> None:
+        # A timer rather than a task: rescheduled first, so a check that fails does
+        # not end it, and with nothing to await, so it keeps its pace whatever a poll
+        # is waiting on.
+        self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
+        try:
+            self._check_staleness()
+        except Exception as e:
+            log.error("Checking NWS alerts for staleness failed (%s)", type(e).__name__)
 
     async def _poll(self) -> None:
         while True:
@@ -422,14 +448,17 @@ class AlertsPoller:
 
     def _check_staleness(self) -> None:
         stale = self.stale
+        minutes = self._settings.config.staleness.nws_alerts_minutes
+        event = None
         if stale and not self._stale:
-            log.warning(
-                "NWS alerts are stale: no successful fetch for over %d minutes",
-                self._settings.config.staleness.nws_alerts_minutes,
-            )
+            log.warning("NWS alerts are stale: no successful fetch for over %d minutes", minutes)
+            event = mail.stale("NWS alerts", minutes, at=self._clock())
         elif self._stale and not stale:
             log.info("NWS alerts are current again")
+            event = mail.current("NWS alerts", at=self._clock())
         self._stale = stale
+        if event is not None and self.mailer is not None:
+            self.mailer.report(event)
 
     def _same_point(self) -> bool:
         recorded = None
