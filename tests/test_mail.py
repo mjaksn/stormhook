@@ -941,3 +941,53 @@ async def test_a_retry_never_starts_while_the_try_before_it_is_still_running(
     assert sends.tries == 2
     assert len(sends.messages) == 1
     assert mailer.failed == 0
+
+
+def test_tls_checks_the_certificate_against_the_configured_host(
+    smtp_stub: SmtpServerStub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The socket is opened after the object is made: the name the certificate is
+    # checked against must still be the server's.
+    named: list[str | None] = []
+
+    class Context:
+        def wrap_socket(self, sock: socket.socket, *, server_hostname: str | None) -> socket.socket:
+            named.append(server_hostname)
+            return sock
+
+    monkeypatch.setattr(ssl, "create_default_context", lambda: Context())
+    message = mail.compose([], account(), now=NOW, test=True)
+    mail.send(
+        message,
+        SmtpServer.model_validate(
+            {"smtp_host": "127.0.0.1", "smtp_port": smtp_stub.port, "security": "tls"}
+        ),
+        account(login=False),
+    )
+    assert named == ["127.0.0.1"]
+    assert "Subject: stormhook: test email" in smtp_stub.data
+
+
+def test_a_deadline_passed_while_connecting_ends_the_try(
+    smtp_stub: SmtpServerStub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The deadline passes before there is a socket to shut down; the connection then
+    # opens, and the try must still stop there.
+    connect = smtplib.SMTP.connect
+
+    def slow(self: smtplib.SMTP, host: str = "localhost", port: int = 0) -> tuple[int, bytes]:
+        time.sleep(0.3)
+        return connect(self, host, port)
+
+    monkeypatch.setattr(smtplib.SMTP, "connect", slow)
+    message = mail.compose([], account(), now=NOW, test=True)
+    with pytest.raises(TimeoutError):
+        mail.send(
+            message,
+            SmtpServer.model_validate(
+                {"smtp_host": "127.0.0.1", "smtp_port": smtp_stub.port, "security": "none"}
+            ),
+            account(login=False),
+            deadline=0.1,
+        )
+    assert smtp_stub.data == ""

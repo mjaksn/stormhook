@@ -242,6 +242,10 @@ def send(
             smtp = connected
         with connected:
             connected.connect(server.smtp_host, server.smtp_port)
+            with lock:
+                # Cut off while connecting, before there was a socket to shut down.
+                if late:
+                    raise TimeoutError
             if server.security == "starttls":
                 connected.starttls(context=context)
                 with lock:
