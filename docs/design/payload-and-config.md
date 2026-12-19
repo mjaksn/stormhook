@@ -3,18 +3,16 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts` triggers, the staleness limit for NWS alerts and the email settings are
-acted on yet; the `item` for `nws.alerts`, with its identity and ending rules and the
-alert state files (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`,
-`stormhook/poller.py`); and the payload around it with the delivery rules
-(`stormhook/delivery.py`), for triggers that expect no callback; and the failure email,
-for NWS alerts gone stale (`stormhook/mail.py`). Not built: the items for the other
-three sources and the callback, so a trigger that expects a callback starts nothing yet,
-and the failure email has nothing to say yet about deliveries or callbacks. This
-document turns the decisions in `AGENTS.md` and the findings in `docs/research/` into a
-concrete payload schema and configuration model. The decisions it rests on are listed at
-the end. Field names and examples are still open to change until the code that produces
-them lands.
+`nws.alerts` triggers, the staleness limit for NWS alerts, the email settings and
+`[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
+ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
+`stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
+rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
+failure email (`stormhook/mail.py`). Not built: the items for the other three sources.
+This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
+into a concrete payload schema and configuration model. The decisions it rests on are
+listed at the end. Field names and examples are still open to change until the code that
+produces them lands.
 
 ## The model in one paragraph
 
@@ -286,7 +284,9 @@ trigger's own unit if it names one, or the default from `[units]` if not.
 
 ## The callback
 
-`POST {callback.url}`. The body says how the automation went:
+Every delivery from a trigger with `expect_callback` carries one, except the `ended` it
+sends with `trigger_changed` when it is disabled or pointed at another target. The
+automation answers with `POST {callback.url}`, and the body says how it went:
 
 | Body | Means |
 | --- | --- |
@@ -302,12 +302,30 @@ stormhook answers:
 | Status | When |
 | --- | --- |
 | 204 | Accepted, in time or late. The token is used up. |
-| 404 | No such token, or it was already used. |
+| 404 | No such token, it was already used, or it came more than 24 hours after the timeout. |
 | 422 | A body stormhook cannot read. The token is not used up, so a corrected call still counts. |
 
-After the timeout, the failure email has already gone. A late `succeeded` is recorded
-as late and sends the all-clear; a late `failed` is recorded and sends a short
-follow-up carrying the reason.
+After the timeout, the failure email has already gone. A late `succeeded` is recorded as
+late and sends the all-clear; a late `failed` is recorded and sends a short follow-up
+carrying the reason. A late callback is taken for 24 hours after the timeout; after that
+its token answers 404, as a used one does.
+
+The token is derived from `delivery.id` with a key stormhook keeps in `callback.key`, so
+every try of one delivery carries the same token, and a callback for a try whose answer
+was lost still counts. Each try's `expires_at` is that try's `sent_at` plus
+`callbacks.timeout_seconds`, both by the time alerts are judged by, and the timeout runs
+from the try that was answered. A callback that comes while the delivery is still being
+tried stops the tries: sending again could run the automation twice. It stays on disk
+until the outbox is saved without the delivery, so a restart in between does not send it
+either. What is awaited is kept in `callbacks.json`, so a restart neither forgets a wait
+nor turns away its callback, and one whose timeout passed while stormhook was stopped is
+emailed at the first good poll, by the time alerts are judged by. If the outbox itself
+was lost, by a changed location or a state file that could not be read, a try that was
+under way is still waited for, and its miss says it is not known whether the receiver
+answered. Within a run every deadline counts on the monotonic clock, so NTP putting the
+clock right moves none of them. A `base_url` ending in `/` gives the same URL as one
+without. The token is never logged, and uvicorn's access log shows a callback's path as
+`/callbacks/[redacted]`.
 
 A minimal Home Assistant automation, for illustration only (check the syntax against
 the Home Assistant version in use):
@@ -361,9 +379,9 @@ stormhook emails its owner only about its own health, through the SMTP server in
 
 - a source with no successful fetch for longer than its `[staleness]` limit, and an
   all-clear once it is fetched again;
-- once callbacks are built, a delivery to a callback-expecting trigger's target that
-  could not be made, a callback that did not come in time or reported a failure, and a
-  callback that came late.
+- a delivery to a callback-expecting trigger's target that could not be made after its
+  retries, a callback that did not come in time or reported a failure, and a callback
+  that came late.
 
 An email goes a minute after the first event and carries every event in that minute,
 oldest first, so an outage is one email. It is plain text, with each event's time in
@@ -396,14 +414,14 @@ skip the login without saying so.
   in force when the trigger is added, enabled or given another target, and it sends
   `ended` only for an alert it started, to the target it started it at. A trigger that
   stops reporting an alert still in force (pointed at another target, disabled, removed,
-  made to expect a callback, no longer watching the event, or the alert updated into an
-  event it does not watch) sends that target `ended` with `"end_reason":
-  "trigger_changed"`, so the receiver can stand down, if the trigger reported both
-  `started` and `ended` when it started the alert: a receiver that hears only ends would
-  take one for the all-clear. stormhook remembers a removed trigger's name and what it
-  reported for this. A saved `started` or `updated` is dropped once the trigger no
-  longer reports the alert to that target, or no longer reports that transition. A
-  `started` that fails does not stop the `updated` and `ended` after it.
+  no longer watching the event, or the alert updated into an event it does not watch)
+  sends that target `ended` with `"end_reason": "trigger_changed"`, so the receiver can
+  stand down, if the trigger reported both `started` and `ended` when it started the
+  alert: a receiver that hears only ends would take one for the all-clear. stormhook
+  remembers a removed trigger's name and what it reported for this. A saved `started` or
+  `updated` is dropped once the trigger no longer reports the alert to that target, or
+  no longer reports that transition. A `started` that fails does not stop the `updated`
+  and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
   nothing already delivered is sent again. A delivery is saved in `nws-alerts.json`
@@ -429,10 +447,11 @@ skip the login without saying so.
   before a request fails as well, the file still says it was never tried, and a restart
   may then drop a `started` that arrived.
 - **`/health`** counts the deliveries that failed since the start, in
-  `failed_deliveries`. A failed delivery does not change its status: the service itself
-  is still working. If email is set up it also counts, in `failed_emails`, the failure
-  emails that could not be sent after their retries, which does not change the status
-  either.
+  `failed_deliveries`, and the callbacks that did not come within the timeout, in
+  `missed_callbacks`; a callback that reports a failure is emailed but not counted
+  there. Neither changes its status: the service itself is still working. If email is
+  set up it also counts, in `failed_emails`, the failure emails that could not be sent
+  after their retries, which does not change the status either.
 
 ## Configuration
 
@@ -652,7 +671,10 @@ Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
 15. **A trigger catches up** with `started` for an alert in force when it is added,
     enabled or retargeted, and still sends `updated` and `ended` after a failed
     `started`.
-16. **A trigger that expects a callback starts nothing** until callbacks are built.
+16. **A callback's token is derived from the delivery's id** with a key of its own, so
+    every try carries the same token and none is stored. The timeout runs from the try
+    that was answered, a callback between tries stops them, and a late one is taken for
+    24 hours.
 17. **After a restart, saved deliveries wait for the first good poll.** A `started`
     known not to have arrived waits until its alert is listed, and is dropped with its
     `ended` if the alert is over first; one that may have arrived is sent again.
@@ -665,3 +687,5 @@ Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
     one that still fails is counted in `/health`, whose status it does not change.
 20. **`stormhook --test-email`** checks the email settings before a real failure
     depends on them.
+21. **uvicorn's access log stays on**, with a callback's token rewritten to
+    `[redacted]`, rather than turned off for the one path that carries a secret.

@@ -3,9 +3,10 @@
 Each transition a trigger reports is queued as a delivery, saved in the state file with
 the alerts, and then sent by :class:`stormhook.delivery.Sender`. What is queued is
 logged, naming the trigger, its target and the alert, and never the location or any
-target's URL. A trigger that expects a callback starts nothing yet; what it would
-report is logged instead. If email is set up, the alerts going stale and coming back
-are reported to the owner by :class:`stormhook.mail.Mailer`.
+target's URL. :class:`stormhook.callbacks.Callbacks` waits for the callbacks of the
+triggers that expect one. If email is set up, the alerts going stale and coming back,
+and what goes wrong with a delivery or a callback, are reported to the owner by
+:class:`stormhook.mail.Mailer`.
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ import httpx2
 from pydantic import TypeAdapter, ValidationError
 
 from stormhook import mail
+from stormhook.callbacks import Callbacks, load_key
 from stormhook.config import Settings
-from stormhook.delivery import Delivery, Sender, Sent, held, plan
+from stormhook.delivery import Delivery, Sender, Sent, plan
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
 from stormhook.storage import write_atomic
@@ -84,12 +86,15 @@ class AlertsPoller:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         interval: float = POLL_SECONDS,
         mailer: mail.Mailer | None = None,
+        callback_key: bytes | None = None,
     ) -> None:
         """Set up from loaded settings, which must hold a location and a contact.
 
         ``client`` fetches the alerts and ``delivery_client`` calls the targets; they
         are kept apart so the contact address can only ever go to the NWS. ``mailer``
-        sends the failure email, if email is set up.
+        sends the failure email, if email is set up. ``callback_key`` is the key
+        callback tokens are made with; without one it is read from ``data_dir``, or
+        made there, and :class:`stormhook.callbacks.CallbackKeyError` says it cannot be.
         """
         location, contact = settings.secrets.location, settings.secrets.contact
         if location is None or contact is None:
@@ -139,8 +144,26 @@ class AlertsPoller:
         self._point_recorded = True
         self._point_warned = False
         self._save_lock = asyncio.Lock()
+        self.callbacks = Callbacks(
+            data_dir,
+            callback_key if callback_key is not None else load_key(data_dir),
+            base_url=settings.config.callbacks.base_url,
+            timeout=settings.config.callbacks.timeout_seconds,
+            report=mailer.report if mailer is not None else None,
+            # Deadlines are stamped and read by the time alerts are judged by, since a
+            # Pi's clock can be far off until NTP syncs.
+            clock=self.trusted_now,
+            monotonic=monotonic,
+        )
+        self.callbacks.event_clock = self.trusted_now
+        self._callbacks_started = False
         self.sender = Sender(
-            settings, save=self._save, client=delivery_client, clock=clock, sleep=sleep
+            settings,
+            save=self._save,
+            client=delivery_client,
+            clock=self.trusted_now,
+            sleep=sleep,
+            callbacks=self.callbacks,
         )
         self.items: dict[str, AlertItem] = {}
         self.ended: dict[str, Ended] = {}
@@ -151,12 +174,6 @@ class AlertsPoller:
         # Not sent before the first good poll, which judges the alerts by a clock that
         # can be trusted and settles what is held: see Sender.settle.
         self.sender.add(outbox)
-        for trigger in held(settings.config.triggers):
-            log.warning(
-                "Trigger %s expects a callback, which stormhook cannot take yet;"
-                " it starts nothing until then",
-                trigger.id,
-            )
 
     async def poll_once(self) -> list[Change]:
         """Fetch once, record what changed, and queue what the triggers report.
@@ -257,8 +274,20 @@ class AlertsPoller:
             self._unsaved = True
         self.sent = sent
         self.sender.add(deliveries)
+        if not self._callbacks_started:
+            # What was waited for before a restart, timed by the clock just checked
+            # against the API's, and before anything is sent. Once only, and never in
+            # the way of sending: a fault here must not hold deliveries back.
+            self._callbacks_started = True
+            try:
+                self.callbacks.start(d.id for d in self.sender.pending)
+            except Exception as e:
+                log.error(
+                    "Could not time the callbacks due from before the restart (%s)",
+                    type(e).__name__,
+                )
         self._settle(set(current) | listed)
-        self._report(deliveries, result.changes)
+        self._report(deliveries)
         if self._unsaved:
             await self._save()
         # After the save, so a delivery is on disk before its first request; but
@@ -309,6 +338,7 @@ class AlertsPoller:
                 task.result()
         finally:
             self._timer.cancel()
+            self.callbacks.stop()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -340,11 +370,14 @@ class AlertsPoller:
             await asyncio.sleep(max(0.0, self._interval - waited))
 
     async def aclose(self) -> None:
-        """Release the HTTP clients."""
+        """Release the HTTP clients, and finish saving what callbacks are due."""
         try:
             await self._client.aclose()
         finally:
-            await self.sender.aclose()
+            try:
+                await self.sender.aclose()
+            finally:
+                await self.callbacks.aclose()
 
     async def _save(self) -> None:
         """Write the state file, deliveries included, and say once if it fails.
@@ -353,11 +386,17 @@ class AlertsPoller:
         the text is taken only once it is this save's turn. The write and its fsyncs
         happen off the event loop, so a slow SD card cannot stall /health.
         """
+        # A callback record the sender dropped goes off disk before its delivery does;
+        # a confirmed one only after: see Callbacks.settled.
+        await self.callbacks.flush()
         async with self._save_lock:
             try:
+                outbox = [d.id for d in self.sender.pending]
                 await asyncio.to_thread(self._write, self._state_text())
                 self._unsaved = False
                 self._save_warned = False
+                # Only now may a confirmation whose delivery has gone be forgotten.
+                self.callbacks.settled(outbox)
             except OSError as e:
                 # Polling and delivering go on, and the save is retried on every poll
                 # until it succeeds; until then a restart would report these changes
@@ -427,7 +466,7 @@ class AlertsPoller:
                 "the trigger stopped reporting it there" if changed else "it ended",
             )
 
-    def _report(self, deliveries: list[Delivery], changes: list[Change]) -> None:
+    def _report(self, deliveries: list[Delivery]) -> None:
         for d in deliveries:
             log.info(
                 "Trigger %s reports %s to target %s: %s %s%s (delivery %s)",
@@ -439,22 +478,6 @@ class AlertsPoller:
                 f" ({d.end_reason})" if d.end_reason else "",
                 d.id,
             )
-        for trigger in held(self._settings.config.triggers):
-            for change in changes:
-                item = change.item
-                if change.transition in trigger.report and item.event.casefold() in {
-                    e.casefold() for e in trigger.events
-                }:
-                    log.info(
-                        "Trigger %s would report %s to target %s: %s %s%s"
-                        " (not delivered: it expects a callback)",
-                        trigger.id,
-                        change.transition,
-                        trigger.target,
-                        item.event,
-                        item.id,
-                        f" ({change.end_reason})" if change.end_reason else "",
-                    )
 
     def _failed(self, message: str) -> None:
         self._failures += 1

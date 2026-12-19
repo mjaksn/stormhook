@@ -35,6 +35,11 @@ venv/
 /nws-alerts.point
 /.nws-alerts.point.*.tmp
 /.nws-alerts.json.*.tmp
+# The key callback tokens are made with, and the callbacks still awaited.
+/callback.key
+/callbacks.json
+/.callback.key.*.tmp
+/.callbacks.json.*.tmp
 
 # PyCharm keeps per-machine state in .idea beside the shared run
 # configurations, so everything there is ignored and only runConfigurations is

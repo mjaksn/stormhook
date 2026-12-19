@@ -1,16 +1,92 @@
-"""The HTTP application: a health check, and the alerts poller running beside it."""
+"""The HTTP application: a health check, the callback endpoint, and the alerts poller.
+
+A callback's token is in its path and is the whole of its authentication. uvicorn's
+access log prints every request's path, so :func:`redact_access_log` rewrites a
+callback's to ``/callbacks/[redacted]`` before it is written.
+"""
 
 import asyncio
 import contextlib
+import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
+from typing import Any
+from urllib.parse import unquote
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 
 from stormhook import __version__
+from stormhook.callbacks import Said
 from stormhook.poller import AlertsPoller
 
 log = logging.getLogger("stormhook.nws_alerts")
+
+# A callback body bigger than this is not one stormhook can read.
+BODY_LIMIT = 16 * 1024
+_TOKEN_PATH = re.compile(r"(/callbacks/)[^/?#\s\"]*", re.IGNORECASE)
+
+
+def _redact(text: str) -> str:
+    """Return ``text`` with any callback token in it replaced by ``[redacted]``.
+
+    uvicorn logs the path as it was sent but routes on its unquoted form, so
+    ``/callbacks%2F<token>`` reaches the endpoint too. Text that unquotes to a
+    callback path is logged unquoted, with the token taken out.
+    """
+    plain = text
+    while (decoded := unquote(plain)) != plain:
+        plain = decoded
+    if plain != text and _TOKEN_PATH.search(plain):
+        text = plain
+    return _TOKEN_PATH.sub(r"\1[redacted]", text)
+
+
+class _RedactTokens(logging.Filter):
+    """Rewrites a callback's token, in an access log line, to ``[redacted]``."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_redact(a) if isinstance(a, str) else a for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = _redact(record.msg)
+        return True
+
+
+def redact_access_log() -> None:
+    """Keep callback tokens out of uvicorn's access log.
+
+    Call it after ``uvicorn.Config`` is made, since that sets up uvicorn's loggers.
+    """
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _RedactTokens) for f in access.filters):
+        access.addFilter(_RedactTokens())
+
+
+async def _read(request: Request) -> bytes | None:
+    """Return the body, or None if it is over :data:`BODY_LIMIT`."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > BODY_LIMIT:
+            return None
+    return body
+
+
+def _said(body: bytes) -> tuple[Said, str | None] | None:
+    """Read a callback body: none, or a status and an optional reason. None if unreadable."""
+    if not body.strip():
+        return "succeeded", None
+    try:
+        data: Any = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    status, reason = data.get("status"), data.get("reason")
+    if status not in ("succeeded", "failed") or not (reason is None or isinstance(reason, str)):
+        return None
+    return ("succeeded", None) if status == "succeeded" else ("failed", reason)
 
 
 def _report_end(task: asyncio.Task[None]) -> None:
@@ -94,9 +170,10 @@ def create_app(
         if a trigger watches NWS alerts, which are then not being read, and 200 if
         none does, since there is nothing to stop or go stale.
 
-        With a poller it also counts the deliveries that have failed since the start,
-        after their retries or at once for an error a retry cannot fix, and, if email
-        is set up, the failure emails that could not be sent after theirs. Neither
+        With a poller it also counts, since the start, the deliveries that have failed
+        (after their retries, or at once for an error a retry cannot fix), the
+        callbacks that did not come within the timeout, and, if email is set up, the
+        failure emails that could not be sent after their retries. None of them
         changes the status: the service itself is still working.
         """
         if poller is None and needs_polling:
@@ -116,9 +193,35 @@ def create_app(
             "status": status,
             "version": __version__,
             "failed_deliveries": poller.sender.failed,
+            "missed_callbacks": poller.callbacks.missed,
         }
         if poller.mailer is not None:
             body["failed_emails"] = poller.mailer.failed
         return body
+
+    @app.post(
+        "/callbacks/{token}",
+        status_code=204,
+        summary="An automation saying it ran",
+        responses={404: {"description": "No such token"}, 422: {"description": "Unreadable"}},
+    )
+    async def callback(token: str, request: Request) -> Response:
+        """Take a callback: no body, or ``{"status": "succeeded"}``, or ``"failed"``.
+
+        A failure may carry a ``reason``, plain text, which goes into the failure email
+        and never into the log. 204 takes it, in time or late, and uses the token up.
+        404 is a token that is unknown, used, or past its late window, whatever the
+        body. 422 is a body that cannot be read; the token is not used up, so a
+        corrected call still counts.
+        """
+        if poller is None or not poller.callbacks.known(token):
+            return Response(status_code=404)
+        body = await _read(request)
+        said = None if body is None else _said(body)
+        if said is None:
+            return Response(status_code=422)
+        if not await poller.callbacks.receive(token, *said):
+            return Response(status_code=404)
+        return Response(status_code=204)
 
     return app

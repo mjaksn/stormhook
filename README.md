@@ -7,10 +7,10 @@ usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry
 **Status: early development.** The service loads and checks its configuration at
 start, answers a health check, polls NWS alerts for the configured point, and sends
 what each alert trigger reports to its target. If email is set up, it emails the owner
-when the alerts go stale and when they are current again. A trigger that expects a
-callback starts nothing yet, since callbacks are not built. `AGENTS.md` records the
-design decisions so far, and `docs/research/` records what the data sources and Home
-Assistant actually do.
+when the alerts go stale and when they are current again. A trigger can expect a
+callback from the receiving automation, and one that does not come in time or reports
+a failure is emailed. `AGENTS.md` records the design decisions so far, and
+`docs/research/` records what the data sources and Home Assistant actually do.
 
 ## Running it
 
@@ -29,8 +29,9 @@ docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:
 ```
 
 With `[email]` set in both files, stormhook emails the address in `secrets.toml` when
-NWS alerts go stale and again when they are current. To check the email settings, send
-a test email; it says whether that worked and exits:
+NWS alerts go stale and again when they are current, and when a trigger that expects a
+callback does not get one in time, gets one reporting a failure, or cannot deliver. To
+check the email settings, send a test email; it says whether that worked and exits:
 
 ```
 stormhook --test-email --data-dir .
@@ -43,8 +44,12 @@ credentials. Neither has to exist for a first run. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
 them again, and `nws-alerts.point`, the location it was kept for. Changing the
 location empties the alert state, and stormhook starts tracking afresh. The one
-exception is a start at which `nws-alerts.point` cannot be read: the state is kept,
-so after a move made at the same time the old location's alerts are reported ended.
+exception is a start at which `nws-alerts.point` cannot be read: the state is kept, so
+after a move made at the same time the old location's alerts are reported ended. A
+trigger that expects a callback needs `callbacks.base_url`, the address the receiver
+reaches stormhook at; the automation posts to the callback URL each delivery carries.
+The token in it is made with `callback.key`, created at the first start, and what is
+awaited is kept in `callbacks.json`.
 
 `GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
 alerts has succeeded for longer than `staleness.nws_alerts_minutes` (3 to 10080), it
@@ -54,8 +59,9 @@ the contact address is not set, it answers 503 with `"status": "not polling"`. I
 alert polling ever stops, it answers 503 with `"status": "polling stopped"` and
 stormhook exits with an error, which is what the restart policy above acts on; Docker
 does not restart a container for failing its health check alone. stormhook also exits
-with an error if the server never starts. The answer also counts `failed_deliveries`
-and, with email set up, `failed_emails`; neither changes the status.
+with an error if the server never starts. The answer also counts `failed_deliveries`,
+`missed_callbacks` and, with email set up, `failed_emails`; none of them changes the
+status.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
 NTP first syncs, so once the system clock is more than five minutes from the time the
@@ -63,5 +69,6 @@ NWS API gives, stormhook uses the API's time instead and logs a warning, and it 
 the system clock again only once the two agree within a minute. The time alerts are
 judged by never steps back by five minutes or less, so trading one clock for the other
 cannot put an alert that has just ended back in force; a larger step back, a clock put
-right, is followed. Both hold while stormhook runs; a restart starts from the system
+right, is followed. Each delivery's `sent_at`, and a callback's deadline, are stamped
+by the same time. Both hold while stormhook runs; a restart starts from the system
 clock again.

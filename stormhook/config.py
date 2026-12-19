@@ -381,6 +381,12 @@ class Settings:
                 "Email is not set up, so stormhook could not report its own failures: "
                 "a stale source, a failed delivery or a missed callback."
             )
+            for trigger in self.config.triggers:
+                if trigger.enabled and getattr(trigger, "expect_callback", False):
+                    found.append(
+                        f"Trigger {trigger.id} expects a callback, but without email a "
+                        "missed one shows only as a count in /health."
+                    )
         server, account = self.config.email, self.secrets.email
         if (
             server is not None

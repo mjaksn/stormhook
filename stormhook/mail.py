@@ -1,11 +1,11 @@
 """The failure email: stormhook telling its owner that stormhook itself is failing.
 
 It is the one exception to "the only thing stormhook does is send a webhook", and a
-narrow one: it reports a source gone stale, and once callbacks are built a delivery to
-a callback-expecting trigger's target that could not be made and a callback that was
-missed or reported a failure. It never carries weather data, and no trigger can choose
-it. Events are gathered for a minute after the first, so an outage is one email and not
-one per failure.
+narrow one: it reports a source gone stale, a delivery to a callback-expecting trigger's
+target that could not be made, and a callback that was missed, reported a failure or
+came late. It never carries weather data, and no trigger can choose it. Events are
+gathered for a minute after the first, so an outage is one email and not one per
+failure.
 
 Nothing here logs an address, and nothing goes into an email that would place the
 owner: no location, no target URL, no callback token, no contact address. Exceptions
@@ -125,14 +125,24 @@ def delivery_failed(sent: About, outcome: str, *, at: datetime) -> Event:
     )
 
 
-def callback_missed(sent: About, *, at: datetime) -> Event:
-    """Report a delivery whose callback did not come within the timeout."""
+def callback_missed(sent: About, *, at: datetime, answered: bool = True) -> Event:
+    """Report a delivery whose callback did not come within the timeout.
+
+    ``answered`` is False when stormhook stopped while a try was under way and lost
+    track of whether the receiver answered it.
+    """
+    heard = (
+        "The receiver answered"
+        if answered
+        else "stormhook stopped while this was being sent, so it is not known whether"
+        " the receiver answered"
+    )
     return Event(
         at,
         f"no callback for trigger {sent.trigger}",
         # The callback itself may be what was lost.
-        f"{sent.describe()} The receiver answered, but no callback came in time, so it"
-        " is not confirmed that the automation finished successfully.",
+        f"{sent.describe()} {heard}, but no callback came in time, so it is not"
+        " confirmed that the automation finished successfully.",
     )
 
 

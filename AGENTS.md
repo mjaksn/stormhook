@@ -14,20 +14,21 @@ Assistant webhook automations as the usual receiver.
 **Status: early.** The service runs and answers `GET /health`, with a 503 while the
 alerts are stale or while a trigger watches alerts that cannot be polled; if alert
 polling or delivery ever stops, that answers 503 and the process exits with an error. It
-also counts the deliveries that have failed since the start and, if email is set up, the
-failure emails that could not be sent. At start it loads `config.toml` and
-`secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to run if either is
-invalid, and logs what is missing. Once a location and a contact address are set it
-polls NWS alerts for the point, waiting 30 seconds after each request
-(`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
-an `nws.alerts` trigger reports to its target as the documented payload
-(`stormhook/delivery.py`). If email is set up, it emails the owner when NWS alerts go
-stale and again when they are current (`stormhook/mail.py`), and
-`stormhook --test-email` checks the settings. A trigger that expects a callback starts
-nothing yet, because callbacks are not built; what it would report is logged. No other
-source is read. The research round is recorded in `docs/research/`. The decisions below
-describe what is to be built, not behaviour that exists; the Commands section covers
-what does.
+also counts the deliveries that have failed since the start, the callbacks that did not
+come in time and, if email is set up, the failure emails that could not be sent. At
+start it loads `config.toml` and `secrets.toml` from `--data-dir`
+(`stormhook/config.py`), refuses to run if either is invalid, and logs what is missing.
+Once a location and a contact address are set it polls NWS alerts for the point, waiting
+30 seconds after each request (`stormhook/poller.py`), tracks each alert across its
+updates, and sends each transition an `nws.alerts` trigger reports to its target as the
+documented payload (`stormhook/delivery.py`). A trigger that expects a callback has its
+deliveries carry a callback URL, and `POST /callbacks/{token}` takes the call
+(`stormhook/callbacks.py`). If email is set up, it emails the owner when NWS alerts go
+stale and again when they are current, and when a callback is missed or reports a
+failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
+`stormhook --test-email` checks the settings. No other source is read. The research
+round is recorded in `docs/research/`. The decisions below describe what is to be built,
+not behaviour that exists; the Commands section covers what does.
 
 ## The one action
 
@@ -119,7 +120,12 @@ Two collisions to keep straight:
   names, which narrow a search for the point enough to recover it. When the location
   changes the state is emptied and the new point recorded. A point file that cannot be
   read is not taken as a change: the state is kept, and a move made at the same time
-  shows only as the old point's alerts ending.
+  shows only as the old point's alerts ending. It also holds `callback.key`, the key
+  callback tokens are made with, made at the first start and owner-only; one that cannot
+  be read stops stormhook, since a new key would turn away every callback still due. A
+  new key that cannot be saved is used for that run only, with a warning. And
+  `callbacks.json`, owner-only, the deliveries whose callback is still awaited or still
+  taken late.
 - **The HTTP client is `httpx2`**, for polling and for deliveries: async, with
   per-request timeouts and a mock transport for tests. Each has its own client, so the
   contact address in the NWS User-Agent can never go to a target.
@@ -136,12 +142,17 @@ Two collisions to keep straight:
   Assistant is not taken as proof an automation ran. It is for triggers whose silent
   failure matters (a tornado warning); a nice-to-have trigger leaves it off, so a
   transient failure there makes no noise.
-  - Each delivery from such a trigger carries a callback URL holding a random,
-    single-use token. The automation's last action POSTs to it, from Home Assistant
-    with a `rest_command` given the URL from `trigger.json`. The token is the whole of
-    the authentication, so it is treated like a target URL: never logged in full.
+  - Each delivery from such a trigger carries a callback URL holding a single-use token,
+    derived from the delivery's id with the key in `callback.key`, so every try of one
+    delivery carries the same one and nothing secret is stored. The automation's last
+    action POSTs to it, from Home Assistant with a `rest_command` given the URL from
+    `trigger.json`. The token is the whole of the authentication, so it is treated like
+    a target URL: never logged, and uvicorn's access log shows its path as
+    `/callbacks/[redacted]`.
   - Every delivery the trigger makes expects one, its started, updated and ended
-    transitions alike.
+    transitions alike, while the trigger is enabled and reports to that target. The
+    `ended` it sends when it is disabled or pointed elsewhere expects none, since the
+    receiver's automation may be off too.
   - **A callback means the automation ran and, as far as it can tell, everything in it
     succeeded.** It is sent last, after the automation has checked the results it can
     check, such as the response of a third-party notification service it relied on. An
@@ -149,6 +160,11 @@ Two collisions to keep straight:
     what reports it. stormhook takes the callback at its word and cannot verify it.
   - The timeout therefore has to cover the automation's whole run, not only its
     start, including any waits or retries inside it.
+  - The timeout counts from when the answered try was sent, which is the `expires_at`
+    its payload carried. A callback that comes while the delivery is still being tried
+    stops the tries, since sending again could run the automation twice. It stays on
+    disk until the outbox is saved without the delivery, so a restart in between does
+    not send it either.
   - No callback within the timeout means an email, not a resend. The webhook is resent
     only when the request itself fails; resending on a missing callback could run an
     automation twice when only the callback was lost.
@@ -156,9 +172,14 @@ Two collisions to keep straight:
     body is `{"status": "failed", "reason": "..."}`. The failure email then goes out at
     once with the reason, as plain text. Silence still means failure; the explicit
     form only makes a known failure faster and clearer.
-  - A callback that arrives after the timeout is recorded as late. A late success sends
-    a short all-clear after the failure email; a late failure sends a follow-up with its
-    reason.
+  - A callback that arrives after the failure email is recorded as late, for 24 hours
+    after the timeout; then its token answers 404, as a used one does. A late success
+    sends a short all-clear after the failure email; a late failure sends a follow-up
+    with its reason. What is awaited is kept in `callbacks.json`, so a restart neither
+    forgets a wait nor turns away its callback, and one whose timeout passed while
+    stormhook was stopped is emailed at the first good poll, whose time can be trusted.
+    Within a run every deadline counts on the monotonic clock, so NTP putting the clock
+    right moves none of them.
   - The receiver has to be able to reach stormhook's callback endpoint, which is the
     service's one inbound surface besides its own UI and health check.
 - **The failure email covers three things**: a callback that was missed or reported a
@@ -216,19 +237,14 @@ Two collisions to keep straight:
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it
   started it at, and with `"end_reason": "trigger_changed"` when it stops reporting an
-  alert still in force: pointed at another target, disabled, removed, made to expect a
-  callback, no longer watching the event, or the alert updated into an event it does not
-  watch. That early end goes only where the trigger reported both `started` and `ended`
-  when it started the alert, so a receiver that hears only ends never takes one for the
-  all-clear. A removed trigger's name and what it reported are remembered for this. A
-  saved `started` or `updated` goes only where the trigger reports the alert, and that
-  transition, now. It still sends `updated` and `ended` after a `started` that failed,
-  since hearing about the alert matters more than the order.
-- **A trigger that expects a callback starts nothing until callbacks are built.** Sent
-  without one, the receiving automation would skip its confirmation and a failure would
-  go unreported. stormhook warns at start, naming each such trigger. An alert a trigger
-  started before it was set to expect one still gets its `ended`, with `"end_reason":
-  "trigger_changed"`.
+  alert still in force: pointed at another target, disabled, removed, no longer watching
+  the event, or the alert updated into an event it does not watch. That early end goes
+  only where the trigger reported both `started` and `ended` when it started the alert,
+  so a receiver that hears only ends never takes one for the all-clear. A removed
+  trigger's name and what it reported are remembered for this. A saved `started` or
+  `updated` goes only where the trigger reports the alert, and that transition, now. It
+  still sends `updated` and `ended` after a `started` that failed, since hearing about
+  the alert matters more than the order.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.
@@ -352,14 +368,14 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-18 on Python 3.14.5, and the tests and mypy also on Linux
+check were last run on 2026-12-19 on Python 3.14.5, and the tests and mypy also on Linux
 in the 3.15.2 image. Both images were rebuilt on 3.15.2 that day and answered `/health`.
 The rest was last run on 2026-12-05, then on Python 3.12.10 and 3.14.0 (Run on 3.14.0
 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 423 passed on Linux; 414 passed and 9 skipped on Windows (three POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 486 passed on Linux; 476 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -410,7 +426,11 @@ before its first request, and that no target URL or exception text reaches the l
 email tests (`tests/test_mail.py`) replace the send with a recorder and the waits with
 ones the test controls, check what an email says and that it names no place, address or
 URL, take one message through a stand-in SMTP server on localhost, and check that the
-security setting decides how TLS is used. Async tests use anyio's pytest plugin, which
+security setting decides how TLS is used. The callback tests (`tests/test_callbacks.py`)
+post to the endpoint through httpx2's ASGI transport, run the waits with timeouts of a
+fraction of a second and an injected wall clock, check that no token, reason or address
+reaches the log, and send one request of each kind through the real uvicorn server to
+check that its access log holds no token. Async tests use anyio's pytest plugin, which
 comes with anyio; they check that the coordinates, the contact address and the API's URL
 never reach the log, on success or failure.
 
