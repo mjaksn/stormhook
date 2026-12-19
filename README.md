@@ -6,9 +6,10 @@ usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry
 
 **Status: early development.** The service loads and checks its configuration at
 start, answers a health check, polls NWS alerts for the configured point, and sends
-what each alert trigger reports to its target. A trigger that expects a callback
-starts nothing yet, since callbacks are not built. `AGENTS.md` records the design
-decisions so far, and `docs/research/` records what the data sources and Home
+what each alert trigger reports to its target. If email is set up, it emails the owner
+when the alerts go stale and when they are current again. A trigger that expects a
+callback starts nothing yet, since callbacks are not built. `AGENTS.md` records the
+design decisions so far, and `docs/research/` records what the data sources and Home
 Assistant actually do.
 
 ## Running it
@@ -25,6 +26,15 @@ or in a container, with the configuration in a volume:
 ```
 docker build -t stormhook .
 docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook
+```
+
+With `[email]` set in both files, stormhook emails the address in `secrets.toml` when
+NWS alerts go stale and again when they are current. To check the email settings, send
+a test email; it says whether that worked and exits:
+
+```
+stormhook --test-email --data-dir .
+docker run --rm --volume stormhook-data:/data stormhook --test-email
 ```
 
 The configuration is two files in the data directory: `config.toml`, which holds
@@ -44,7 +54,8 @@ the contact address is not set, it answers 503 with `"status": "not polling"`. I
 alert polling ever stops, it answers 503 with `"status": "polling stopped"` and
 stormhook exits with an error, which is what the restart policy above acts on; Docker
 does not restart a container for failing its health check alone. stormhook also exits
-with an error if the server never starts.
+with an error if the server never starts. The answer also counts `failed_deliveries`
+and, with email set up, `failed_emails`; neither changes the status.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
 NTP first syncs, so once the system clock is more than five minutes from the time the

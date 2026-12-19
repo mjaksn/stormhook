@@ -3,12 +3,14 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts` triggers and the staleness limit for NWS alerts are acted on yet; the
-`item` for `nws.alerts`, with its identity and ending rules and the alert state files
-(`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`, `stormhook/poller.py`); and
-the payload around it with the delivery rules (`stormhook/delivery.py`), for triggers
-that expect no callback. Not built: the items for the other three sources, the callback
-and the failure email, so a trigger that expects a callback starts nothing yet. This
+`nws.alerts` triggers, the staleness limit for NWS alerts and the email settings are
+acted on yet; the `item` for `nws.alerts`, with its identity and ending rules and the
+alert state files (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`,
+`stormhook/poller.py`); and the payload around it with the delivery rules
+(`stormhook/delivery.py`), for triggers that expect no callback; and the failure email,
+for NWS alerts gone stale (`stormhook/mail.py`). Not built: the items for the other
+three sources and the callback, so a trigger that expects a callback starts nothing yet,
+and the failure email has nothing to say yet about deliveries or callbacks. This
 document turns the decisions in `AGENTS.md` and the findings in `docs/research/` into a
 concrete payload schema and configuration model. The decisions it rests on are listed at
 the end. Field names and examples are still open to change until the code that produces
@@ -352,6 +354,32 @@ tell, everything in it succeeded. Two things make that work in Home Assistant:
 `callbacks.timeout_seconds` has to cover the automation's whole run, including any
 delays or retries inside it.
 
+## The failure email
+
+stormhook emails its owner only about its own health, through the SMTP server in
+`[email]`, to the `to` address in `secrets.toml`. It reports:
+
+- a source with no successful fetch for longer than its `[staleness]` limit, and an
+  all-clear once it is fetched again;
+- once callbacks are built, a delivery to a callback-expecting trigger's target that
+  could not be made, a callback that did not come in time or reported a failure, and a
+  callback that came late.
+
+An email goes a minute after the first event and carries every event in that minute,
+oldest first, so an outage is one email. It is plain text, with each event's time in
+UTC, and never carries the location, a target URL, a callback token or the contact
+address. A send that fails is tried again after one minute and after five more; one that
+still fails is logged by its error's type and counted in `/health` as `failed_emails`.
+The all-clear says when the last good fetch before the source went stale was, since an
+outage that took the source out of reach may have kept the stale email from going.
+Reports wait in memory, so a restart drops those not yet sent, with a log line.
+Staleness is checked after each poll and every 30 seconds besides, so a poll that hangs
+is still reported. `stormhook --test-email` sends one test email with the saved
+settings, says whether it worked, and exits. With `security = "none"` and a login,
+stormhook warns at start that the password would be sent unencrypted. `username` and
+`password` are set together or not at all; one alone is refused at start, since it would
+skip the login without saying so.
+
 ## Delivery rules
 
 - **Retries** happen only when the request itself fails: connection refused, timeout, or
@@ -402,7 +430,9 @@ delays or retries inside it.
   may then drop a `started` that arrived.
 - **`/health`** counts the deliveries that failed since the start, in
   `failed_deliveries`. A failed delivery does not change its status: the service itself
-  is still working.
+  is still working. If email is set up it also counts, in `failed_emails`, the failure
+  emails that could not be sent after their retries, which does not change the status
+  either.
 
 ## Configuration
 
@@ -629,3 +659,9 @@ Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
 18. **A trigger that stops reporting an alert in force ends it** at the target it
     started it at, with `"end_reason": "trigger_changed"`, where it reported both the
     start and the end when it started the alert.
+19. **The failure email comes before callbacks**, so a callback-expecting trigger goes
+    live with a missed callback emailed from the start. It gathers events for a minute,
+    sends an all-clear when a stale source is current again, and is tried three times;
+    one that still fails is counted in `/health`, whose status it does not change.
+20. **`stormhook --test-email`** checks the email settings before a real failure
+    depends on them.

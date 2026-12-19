@@ -317,6 +317,14 @@ class EmailAccount(_Model):
     def _address(cls, value: str) -> str:
         return _check_email(value)
 
+    @model_validator(mode="after")
+    def _login(self) -> Self:
+        # One without the other would skip the login, and a server that needs one
+        # would refuse the email with an error that points somewhere else.
+        if (self.username is None) != (self.password is None):
+            raise ValueError("username and password go together: set both or neither")
+        return self
+
 
 class TargetSecret(_Model):
     """A target's URL. For Home Assistant the webhook id in it is the whole of its key."""
@@ -372,6 +380,18 @@ class Settings:
             found.append(
                 "Email is not set up, so stormhook could not report its own failures: "
                 "a stale source, a failed delivery or a missed callback."
+            )
+        server, account = self.config.email, self.secrets.email
+        if (
+            server is not None
+            and server.security == "none"
+            and account is not None
+            and account.username is not None
+            and account.password is not None
+        ):
+            found.append(
+                'Email uses security = "none" with a login, so the SMTP password would be '
+                "sent unencrypted; use starttls or tls."
             )
         return found
 
