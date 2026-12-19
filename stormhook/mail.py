@@ -114,7 +114,10 @@ def delivery_failed(sent: About, outcome: str, *, at: datetime) -> Event:
     return Event(
         at,
         f"a delivery for trigger {sent.trigger} failed",
-        f"{sent.describe()} The request failed ({outcome}), so the automation did not run.",
+        # A failed request may still have reached the receiver: a timeout or a
+        # proxy's error status can come after it was passed on.
+        f"{sent.describe()} The request failed ({outcome}), so it is not known whether"
+        " the automation ran.",
     )
 
 
