@@ -24,13 +24,16 @@ import email.utils
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import httpx2
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from stormhook import __version__
+from stormhook.clock import stamp
 
+# The name this source goes by in payloads, trigger settings and saved records.
+SOURCE: Final = "nws.alerts"
 URL = "https://api.weather.gov/alerts/active"
 
 _VTEC = re.compile(
@@ -84,7 +87,7 @@ class AlertItem(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    source: Literal["nws.alerts"] = "nws.alerts"
+    source: Literal["nws.alerts"] = SOURCE
     id: str
     event: str
     significance: Significance | None
@@ -130,13 +133,11 @@ class AlertItem(BaseModel):
         item = self.model_dump(mode="json")
         for name in ("issued_at", "expires_at", "ends_at"):
             value = getattr(self, name)
-            item[name] = None if value is None else value.astimezone(UTC).strftime(STAMP)
+            item[name] = None if value is None else stamp(value)
         return item
 
 
 _NO_END = datetime.max.replace(tzinfo=UTC)
-# A payload's times: UTC, to the second, with a Z.
-STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def newer(a: AlertItem, b: AlertItem) -> bool:

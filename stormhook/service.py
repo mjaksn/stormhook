@@ -31,6 +31,25 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+async def run_together(tasks: set[asyncio.Task[None]], cleanup: Callable[[], None]) -> None:
+    """Run ``tasks`` until one ends, then stop the rest and raise what it ended with.
+
+    ``cleanup`` runs first when they stop, however that happens, and the rest are
+    cancelled and awaited after it.
+    """
+    # Not a TaskGroup: that would report the end as an ExceptionGroup, and the log line
+    # for it names only the exception's type.
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        cleanup()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 class Source(Protocol):
     """One source's poller, as the service runs it."""
 
@@ -148,20 +167,10 @@ class Service:
 
         Any one ending stops them all, and raises what it ended with.
         """
-        # Not a TaskGroup: that would report the end as an ExceptionGroup, and the log
-        # line for it names only the exception's type.
         tasks = {asyncio.create_task(source.run(), name="source") for source in self.sources}
         if self.mailer is not None:
             tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
-        try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            self.callbacks.stop()
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await run_together(tasks, self.callbacks.stop)
 
     async def aclose(self) -> None:
         """Release every source's clients, and finish saving what callbacks are due.

@@ -2,7 +2,8 @@
 
 A Pi has no clock of its own to start from, so until NTP first syncs its wall clock
 can be far off. :class:`TrustedClock` checks the wall clock against the time the NWS
-API gives with each answer and uses the API's while the two disagree.
+API gives with each answer and uses the API's while the two disagree. :func:`stamp`
+writes a time as every payload carries it.
 """
 
 from __future__ import annotations
@@ -23,6 +24,11 @@ log = logging.getLogger("stormhook.nws_alerts")
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def stamp(value: datetime) -> str:
+    """Write ``value`` as a payload's time: UTC, to the second, with a ``Z``."""
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class TrustedClock:

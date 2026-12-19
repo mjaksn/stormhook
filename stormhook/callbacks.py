@@ -52,6 +52,8 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from stormhook import mail
+from stormhook.clock import stamp
+from stormhook.sources import nws_alerts
 from stormhook.storage import write_atomic
 
 KEY_FILE = "callback.key"
@@ -60,7 +62,7 @@ KEY_BYTES = 32
 # How long after the timeout a late callback is still taken and reported.
 LATE_WINDOW = timedelta(hours=24)
 # The source of a record saved before records named one.
-DEFAULT_SOURCE = "nws.alerts"
+DEFAULT_SOURCE = nws_alerts.SOURCE
 
 log = logging.getLogger("stormhook.callbacks")
 
@@ -74,10 +76,6 @@ class CallbackKeyError(Exception):
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-def _stamp(value: datetime) -> str:
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load_key(directory: Path) -> bytes:
@@ -203,7 +201,7 @@ class Callbacks:
             return None
         return {
             "url": f"{self._base_url}/callbacks/{token_for(self._key, delivery)}",
-            "expires_at": _stamp(sent_at + timedelta(seconds=self._timeout)),
+            "expires_at": stamp(sent_at + timedelta(seconds=self._timeout)),
         }
 
     def confirmed(self, delivery: str) -> bool:

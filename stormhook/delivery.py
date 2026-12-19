@@ -29,7 +29,9 @@ import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 
 from stormhook import mail
+from stormhook.clock import stamp
 from stormhook.config import NwsAlertsTrigger, Settings, Transition, Trigger
+from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem
 from stormhook.tracking import Change, EndReason
 
@@ -103,10 +105,6 @@ def new_id() -> str:
     return "dlv_" + secrets.token_urlsafe(15)
 
 
-def _stamp(value: datetime) -> str:
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 class Delivery(BaseModel):
     """One transition for one trigger, kept until its target has answered or refused.
 
@@ -160,7 +158,7 @@ def body(
         "delivery": {
             "id": delivery.id,
             "attempt": delivery.attempts,
-            "sent_at": _stamp(sent_at),
+            "sent_at": stamp(sent_at),
             "test": False,
             "callback": callback,
         },
@@ -183,7 +181,7 @@ def plan(
     sent: Sent,
     triggers: Iterable[Trigger],
     *,
-    source: str = "nws.alerts",
+    source: str = nws_alerts.SOURCE,
 ) -> tuple[list[Delivery], Sent]:
     """Turn one poll's changes into deliveries, and update each trigger's memory.
 

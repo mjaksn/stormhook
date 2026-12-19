@@ -25,13 +25,12 @@ from pydantic import TypeAdapter, ValidationError
 from stormhook import mail
 from stormhook.config import Settings
 from stormhook.delivery import Delivery, Sender, Sent, plan
-from stormhook.service import Service
+from stormhook.service import Service, run_together
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
 from stormhook.storage import write_atomic
 from stormhook.tracking import Change, Ended, diff
 
-SOURCE = "nws.alerts"
 STATE_FILE = "nws-alerts.json"
 # The point the state was kept for, beside it. Owner-only like secrets.toml, which
 # holds the same coordinates; the state file itself never does.
@@ -107,7 +106,7 @@ class AlertsPoller:
         elif (clock, monotonic, mailer, callback_key) != (None, None, None, None):
             raise TypeError("clock, monotonic, mailer and callback_key come from the service")
         self.service = service
-        self.source = SOURCE
+        self.source = nws_alerts.SOURCE
         self._settings = settings
         self._latitude, self._longitude = location.latitude, location.longitude
         self._contact = contact.email
@@ -255,7 +254,9 @@ class AlertsPoller:
         self.last_success = now
         self._fresh_at = self._monotonic()
         triggers = self._settings.config.triggers
-        deliveries, sent = plan(result.changes, self.items, self.sent, triggers, source=SOURCE)
+        deliveries, sent = plan(
+            result.changes, self.items, self.sent, triggers, source=nws_alerts.SOURCE
+        )
         if deliveries or sent != self.sent:
             self._unsaved = True
         self.sent = sent
@@ -266,7 +267,7 @@ class AlertsPoller:
             # the way of sending: a fault here must not hold deliveries back.
             self._callbacks_started = True
             try:
-                self.service.start_callbacks(SOURCE, (d.id for d in self.sender.pending))
+                self.service.start_callbacks(nws_alerts.SOURCE, (d.id for d in self.sender.pending))
             except Exception as e:
                 log.error(
                     "Could not time the callbacks due from before the restart (%s)",
@@ -309,23 +310,19 @@ class AlertsPoller:
         hangs is still reported. The service runs this beside its other sources and
         the failure email: see :meth:`stormhook.service.Service.run`.
         """
-        # Any one ending stops them all. Not a TaskGroup: that would report the end as
-        # an ExceptionGroup, and the log line for it names only the exception's type.
         tasks = {
             asyncio.create_task(self.sender.run(), name="deliveries"),
             asyncio.create_task(self._poll(), name="polls"),
         }
         loop = asyncio.get_running_loop()
         self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
-        try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            self._timer.cancel()
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+
+        def stop_timer() -> None:
+            # The timer as it is then: each check sets a new one.
+            if self._timer is not None:
+                self._timer.cancel()
+
+        await run_together(tasks, stop_timer)
 
     def _watch(self, loop: asyncio.AbstractEventLoop) -> None:
         # A timer rather than a task: rescheduled first, so a check that fails does
@@ -384,7 +381,7 @@ class AlertsPoller:
                 self._unsaved = False
                 self._save_warned = False
                 # Only now may a confirmation whose delivery has gone be forgotten.
-                self.callbacks.settled(outbox, source=SOURCE)
+                self.callbacks.settled(outbox, source=nws_alerts.SOURCE)
             except OSError as e:
                 # Polling and delivering go on, and the save is retried on every poll
                 # until it succeeds; until then a restart would report these changes
