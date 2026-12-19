@@ -4,7 +4,8 @@ Each transition a trigger reports is queued as a delivery, saved in the state fi
 the alerts, and then sent by :class:`stormhook.delivery.Sender`. What is queued is
 logged, naming the trigger, its target and the alert, and never the location or any
 target's URL. A trigger that expects a callback starts nothing yet; what it would
-report is logged instead.
+report is logged instead. If email is set up, the alerts going stale and coming back
+are reported to the owner by :class:`stormhook.mail.Mailer`.
 """
 
 from __future__ import annotations
@@ -105,6 +106,8 @@ class AlertsPoller:
         self.mailer = mailer
         self.watch_seconds = WATCH_SECONDS
         self._timer: asyncio.TimerHandle | None = None
+        # The last good fetch before the alerts went stale, for the all-clear.
+        self._stale_after: datetime | None = None
         # When alerts were last known fresh: the start, then each good fetch. On the
         # monotonic clock, since the wall clock steps when NTP first syncs, and a
         # Raspberry Pi has no clock of its own to start from.
@@ -279,7 +282,8 @@ class AlertsPoller:
 
         No single failure stops polling. Each request is made the interval after the
         last one ended, so the time a good poll spends saving its state does not widen
-        the gap between requests.
+        the gap between requests. The failure email runs beside it, if set up, and
+        staleness is also checked on a timer, so a poll that hangs is still reported.
         """
         # Any one ending stops them all. Not a TaskGroup: that would report the end as
         # an ExceptionGroup, and the log line for it names only the exception's type.
@@ -453,9 +457,10 @@ class AlertsPoller:
         if stale and not self._stale:
             log.warning("NWS alerts are stale: no successful fetch for over %d minutes", minutes)
             event = mail.stale("NWS alerts", minutes, at=self._clock())
+            self._stale_after = self.last_success
         elif self._stale and not stale:
             log.info("NWS alerts are current again")
-            event = mail.current("NWS alerts", at=self._clock())
+            event = mail.current("NWS alerts", at=self._clock(), last=self._stale_after)
         self._stale = stale
         if event is not None and self.mailer is not None:
             self.mailer.report(event)

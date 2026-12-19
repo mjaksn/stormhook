@@ -71,9 +71,24 @@ def stale(source: str, minutes: int, *, at: datetime) -> Event:
     )
 
 
-def current(source: str, *, at: datetime) -> Event:
-    """Report a stale source fetched successfully again."""
-    return Event(at, f"{source} are current again", f"{source} were fetched successfully.")
+def current(source: str, *, at: datetime, last: datetime | None) -> Event:
+    """Report a stale source fetched successfully again.
+
+    ``last`` is the fetch that succeeded before it went stale, or None if none had
+    since the start. Saying how long it was blind matters when the email that said it
+    was stale could not be sent, as in an outage that took both down.
+    """
+    if last is None:
+        gap = "No fetch had succeeded since stormhook started."
+    else:
+        minutes = max(0, round((at - last).total_seconds() / 60))
+        gap = (
+            f"The last successful fetch before that was at {_stamp(last)},"
+            f" {minutes} minutes earlier."
+        )
+    return Event(
+        at, f"{source} are current again", f"{source} were fetched successfully again. {gap}"
+    )
 
 
 @dataclass(frozen=True)
@@ -241,7 +256,17 @@ class Mailer:
                 log.warning("Stopping with %d report(s) not emailed", unsent)
 
     async def _deliver(self, batch: list[Event]) -> None:
-        message = compose(batch, self._account, now=self._clock())
+        try:
+            message = compose(batch, self._account, now=self._clock())
+        except Exception as e:
+            # A bug here must not end the mailer, nor with it the polling it runs beside.
+            self.failed += 1
+            log.error(
+                "Could not write the failure email (%s); %d report(s) not emailed",
+                type(e).__name__,
+                len(batch),
+            )
+            return
         waits = iter(RETRY_SECONDS)
         attempt = 0
         while True:

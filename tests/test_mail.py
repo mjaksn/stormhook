@@ -123,13 +123,25 @@ def test_one_event_is_its_own_subject_and_says_when() -> None:
 
 def test_several_events_go_oldest_first_under_one_subject() -> None:
     events = [
-        mail.current("NWS alerts", at=NOW + timedelta(minutes=5)),
+        mail.current("NWS alerts", at=NOW + timedelta(minutes=5), last=None),
         mail.stale("NWS alerts", 10, at=NOW),
     ]
     message = mail.compose(events, account(), now=NOW)
     assert message["Subject"] == "stormhook: 2 reports, NWS alerts are stale first"
     body = message.get_content()
     assert body.index("are stale.") < body.index("are current again.")
+
+
+def test_the_all_clear_says_how_long_the_source_went_unread() -> None:
+    # The email saying it was stale may never have gone, in an outage that took the
+    # mail server out of reach too, so the all-clear has to say it on its own.
+    back = mail.current("NWS alerts", at=NOW + timedelta(minutes=48), last=NOW)
+    assert back.detail == (
+        "NWS alerts were fetched successfully again. The last successful fetch before"
+        " that was at 2026-12-05 23:00 UTC, 48 minutes earlier."
+    )
+    first = mail.current("NWS alerts", at=NOW, last=None)
+    assert first.detail.endswith("No fetch had succeeded since stormhook started.")
 
 
 def test_the_message_id_names_the_sending_domain_and_not_this_machine() -> None:
@@ -231,7 +243,7 @@ async def test_events_within_the_minute_go_as_one_email(
     running = asyncio.create_task(mailer.run())
     mailer.report(mail.stale("NWS alerts", 10, at=NOW))
     await asyncio.wait_for(waits.gathering.wait(), 5)
-    mailer.report(mail.current("NWS alerts", at=NOW + timedelta(seconds=30)))
+    mailer.report(mail.current("NWS alerts", at=NOW + timedelta(seconds=30), last=None))
     waits.open.set()
     await settle(lambda: sends.messages)
     running.cancel()
@@ -250,7 +262,7 @@ async def test_an_event_reported_while_one_is_sent_goes_in_the_next() -> None:
     waits.open.set()
     mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
     first = mail.stale("NWS alerts", 10, at=NOW)
-    second = mail.current("NWS alerts", at=NOW)
+    second = mail.current("NWS alerts", at=NOW, last=None)
 
     def report_during(message: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
         if sends.tries == 0:
@@ -308,6 +320,32 @@ async def test_an_email_that_cannot_be_sent_is_counted_and_logged_by_type(
     )
     assert TO not in caplog.text
     assert "closed while sending" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_an_email_that_cannot_be_written_is_counted_and_the_mailer_goes_on(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any, **kw: Any) -> EmailMessage:
+        raise RuntimeError(f"broken while writing to {TO}")
+
+    monkeypatch.setattr(mail, "compose", broken)
+    sends, waits = Sends(), Waits()
+    waits.open.set()
+    mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
+    running = asyncio.create_task(mailer.run())
+    mailer.report(mail.stale("NWS alerts", 10, at=NOW))
+    await settle(lambda: mailer.failed)
+    # Still running, so the polling it runs beside goes on too.
+    await asyncio.sleep(0.05)
+    assert not running.done()
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert sends.tries == 0
+    assert "Could not write the failure email (RuntimeError); 1 report(s) not emailed" in (
+        caplog.text
+    )
+    assert TO not in caplog.text
 
 
 @pytest.mark.anyio
@@ -384,6 +422,20 @@ def test_a_message_goes_through_a_real_smtp_conversation(smtp_stub: SmtpServerSt
     smtp_stub.thread.join(5)
     assert smtp_stub.commands == ["EHLO", "MAIL", "RCPT", "DATA", "QUIT"]
     assert "Subject: stormhook: NWS alerts are stale" in smtp_stub.data
+
+
+def test_starttls_is_never_given_up_for_the_clear(smtp_stub: SmtpServerStub) -> None:
+    # The stub offers no STARTTLS, as a server stripped of it in transit would not.
+    local = SmtpServer.model_validate(
+        {"smtp_host": "127.0.0.1", "smtp_port": smtp_stub.port, "security": "starttls"}
+    )
+    message = mail.compose([mail.stale("NWS alerts", 10, at=NOW)], account(), now=NOW)
+    with pytest.raises(smtplib.SMTPNotSupportedError):
+        mail.send(message, local, account())
+    smtp_stub.thread.join(5)
+    assert "MAIL" not in smtp_stub.commands
+    assert "AUTH" not in smtp_stub.commands
+    assert smtp_stub.data == ""
 
 
 class FakeSmtp:
@@ -479,6 +531,8 @@ async def test_the_poller_reports_staleness_and_recovery_to_the_mailer(
     def stop(request: httpx2.Request) -> httpx2.Response:
         raise asyncio.CancelledError
 
+    # Good at six minutes, then two failures: stale at eighteen, back at twenty-four.
+    feed.queue(collection())
     feed.fail()
     feed.fail()
     feed.queue(collection())
@@ -489,7 +543,7 @@ async def test_the_poller_reports_staleness_and_recovery_to_the_mailer(
         data_dir,
         client=httpx2.AsyncClient(transport=httpx2.MockTransport(slow)),
         monotonic=lambda: elapsed[0],
-        clock=lambda: NOW,
+        clock=lambda: NOW + timedelta(seconds=elapsed[0]),
         interval=0,
         mailer=recorder,
     )
@@ -500,6 +554,9 @@ async def test_the_poller_reports_staleness_and_recovery_to_the_mailer(
         "NWS alerts are stale",
         "NWS alerts are current again",
     ]
+    assert recorder.reported[1].detail.endswith(
+        "The last successful fetch before that was at 2026-12-05 23:06 UTC, 18 minutes earlier."
+    )
     text = text_of(mail.compose(recorder.reported, account(), now=NOW))
     assert LATITUDE not in text
     assert LONGITUDE not in text
