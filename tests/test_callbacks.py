@@ -139,10 +139,16 @@ def test_the_key_is_made_once_and_kept(data_dir: Path) -> None:
     assert token_for(first, DLV) != token_for(bytes(32), DLV)
 
 
+@pytest.mark.anyio
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
-def test_the_key_is_readable_by_its_owner_only(data_dir: Path) -> None:
-    load_key(data_dir)
-    assert stat.S_IMODE(os.stat(data_dir / KEY_FILE).st_mode) == 0o600
+async def test_the_key_and_the_callbacks_are_readable_by_their_owner_only(
+    data_dir: Path,
+) -> None:
+    callbacks = callbacks_in(data_dir)
+    await answered(callbacks)
+    await callbacks.aclose()
+    for name in (KEY_FILE, CALLBACKS_FILE):
+        assert stat.S_IMODE(os.stat(data_dir / name).st_mode) == 0o600
 
 
 def test_a_key_file_without_a_key_stops_stormhook_by_name(data_dir: Path) -> None:
@@ -556,6 +562,65 @@ async def test_a_try_under_way_at_a_restart_waits_for_its_resend_if_there_is_one
     (record,) = after.records
     assert record.state == state
     await after.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
+    data_dir: Path, target: Target
+) -> None:
+    # Called back between tries, then stopped before the outbox let the delivery go.
+    before = callbacks_in(data_dir)
+    await before.sending(DLV, ABOUT, NOW)
+    assert await before.receive(token(data_dir), "succeeded", None)
+    await before.aclose()
+    after = callbacks_in(data_dir)
+    after.start([DLV])
+    assert [r.state for r in after.records] == ["confirmed"]
+    sender = Sender(expecting(data_dir), save=nothing, client=client_for(target), callbacks=after)
+    sender.add([delivery(in_flight=True, attempts=1)])
+    await drain(sender)
+    await after.aclose()
+    assert target.requests == []
+    assert after.records == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("state", "pending", "hours", "emailed"),
+    [
+        # Confirmed, and the outbox has let it go since: nothing left to do.
+        ("confirmed", False, 0, []),
+        # Missed while down, too long ago to take late: still emailed once.
+        ("waiting", False, 25, ["no callback for trigger tornado-warning"]),
+        # Already emailed as missed, and the late window is over.
+        ("missed", False, 25, []),
+        # To be sent again, which makes a fresh record.
+        ("sending", True, 25, []),
+    ],
+)
+async def test_a_restart_drops_what_is_done_with(
+    data_dir: Path, state: str, pending: bool, hours: int, emailed: list[str]
+) -> None:
+    # Long enough that a record left waiting is still waiting when this run stops.
+    before = callbacks_in(data_dir, timeout=0.3)
+    await before.sending(DLV, ABOUT, NOW)
+    if state == "confirmed":
+        assert await before.receive(token(data_dir), "succeeded", None)
+    elif state in {"waiting", "missed"}:
+        await before.answered(DLV)
+        if state == "missed":
+            await settle(lambda: before.missed == 1)
+    await before.aclose()
+    assert states(data_dir) == [state]
+    reported: list[mail.Event] = []
+    after = callbacks_in(
+        data_dir, report=reported.append, clock=lambda: NOW + timedelta(hours=hours)
+    )
+    after.start([DLV] if pending else [])
+    await after.aclose()
+    assert after.records == []
+    assert states(data_dir) == []
+    assert [e.title for e in reported] == emailed
 
 
 @pytest.mark.anyio

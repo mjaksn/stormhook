@@ -189,12 +189,18 @@ class Callbacks:
         A delivery still in the outbox is tried again with the same token, so its record
         waits for that. One that is not was answered, or may have been, before the
         restart: its timeout runs from its last try, and if that passed while stormhook
-        was down, the failure email goes now.
+        was down, the failure email goes now. A record past the late window is dropped,
+        after that email if it never went.
         """
         pending = set(pending)
         now = self._clock()
         for record in list(self._records.values()):
             if now > record.expires_at + LATE_WINDOW:
+                if record.state in {"sending", "waiting"} and record.delivery not in pending:
+                    # Missed while stormhook was down, too long ago to take a late
+                    # callback, but the miss is still reported.
+                    record.state = "waiting"
+                    self._expire(record.delivery)
                 del self._records[record.delivery]
             elif record.state in {"sending", "confirmed"} and record.delivery in pending:
                 continue
