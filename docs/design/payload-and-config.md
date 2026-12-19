@@ -3,16 +3,16 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts` triggers, the staleness limit for NWS alerts and the email settings are
-acted on yet; the `item` for `nws.alerts`, with its identity and ending rules and the
-alert state files (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`,
-`stormhook/poller.py`); the payload around it with the delivery rules
-(`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the failure
-email (`stormhook/mail.py`). Not built: the items for the other three sources. This
-document turns the decisions in `AGENTS.md` and the findings in `docs/research/` into a
-concrete payload schema and configuration model. The decisions it rests on are listed at
-the end. Field names and examples are still open to change until the code that produces
-them lands.
+`nws.alerts` triggers, the staleness limit for NWS alerts, the email settings and
+`[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
+ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
+`stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
+rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
+failure email (`stormhook/mail.py`). Not built: the items for the other three sources.
+This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
+into a concrete payload schema and configuration model. The decisions it rests on are
+listed at the end. Field names and examples are still open to change until the code that
+produces them lands.
 
 ## The model in one paragraph
 
@@ -300,7 +300,7 @@ stormhook answers:
 | Status | When |
 | --- | --- |
 | 204 | Accepted, in time or late. The token is used up. |
-| 404 | No such token, or it was already used. |
+| 404 | No such token, it was already used, or it came more than 24 hours after the timeout. |
 | 422 | A body stormhook cannot read. The token is not used up, so a corrected call still counts. |
 
 After the timeout, the failure email has already gone. A late `succeeded` is recorded as
