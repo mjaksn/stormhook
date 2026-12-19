@@ -296,6 +296,8 @@ class Mailer:
         # When the first event not yet taken for an email was reported: its email goes
         # a minute after, however long the one before took to send.
         self._first: float | None = None
+        # Whether a try is on its thread now: a batch caught then may still arrive.
+        self._in_flight = False
         self._events: list[Event] = []
         self._wake = asyncio.Event()
         self.failed = 0
@@ -324,9 +326,52 @@ class Mailer:
                 await self._deliver(batch)
                 batch = []
         finally:
-            unsent = len(batch) + len(self._events)
+            unsent = len(self._events)
+            if batch and self._in_flight:
+                log.warning(
+                    "Stopping during a send; %d report(s) may not have been emailed",
+                    len(batch),
+                )
+            else:
+                unsent += len(batch)
             if unsent:
                 log.warning("Stopping with %d report(s) not emailed", unsent)
+
+    async def _try(self, message: EmailMessage) -> None:
+        """Run one send on a thread of its own, which nothing waits for at exit.
+
+        The default executor's threads are joined when the event loop closes, so a
+        send stalled there would hold up stopping until its deadline.
+        """
+        loop = asyncio.get_running_loop()
+        done: asyncio.Future[None] = loop.create_future()
+
+        def finish(error: Exception | None) -> None:
+            if done.done():
+                return
+            if error is None:
+                done.set_result(None)
+            else:
+                done.set_exception(error)
+
+        def work() -> None:
+            error: Exception | None = None
+            try:
+                self._send(message, self._server, self._account)
+            except Exception as e:
+                error = e
+            # The loop may have closed while it ran, when stormhook stopped.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(finish, error)
+
+        self._in_flight = True
+        try:
+            threading.Thread(target=work, name="stormhook-mail", daemon=True).start()
+            await done
+        finally:
+            # Left set when stopped mid-send, for the stopping log to tell.
+            if not done.cancelled():
+                self._in_flight = False
 
     async def _deliver(self, batch: list[Event]) -> None:
         try:
@@ -347,7 +392,7 @@ class Mailer:
             try:
                 # Awaited to the end, never abandoned: a try left running could still
                 # deliver while the next one starts. ``send`` keeps to its own deadline.
-                await asyncio.to_thread(self._send, message, self._server, self._account)
+                await self._try(message)
             except Exception as e:
                 # The type only: the text can quote the server, and the server the
                 # addresses.

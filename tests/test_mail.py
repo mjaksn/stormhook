@@ -1057,3 +1057,39 @@ def test_a_message_the_server_took_is_sent_even_if_its_goodbye_fails() -> None:
         stub.thread.join(5)
     assert stub.commands[-1] == "QUIT"
     assert "Subject: stormhook: test email" in stub.data
+
+
+def test_a_send_in_flight_does_not_hold_up_stopping(caplog: pytest.LogCaptureFixture) -> None:
+    # Run as uvicorn runs stormhook, under asyncio.run, which joins the default
+    # executor's threads as it closes.
+    caplog.set_level(logging.WARNING, logger="stormhook")
+    started = threading.Event()
+    release = threading.Event()
+
+    def stuck(message: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
+        started.set()
+        release.wait(5)
+
+    async def main() -> None:
+        mailer = mail.Mailer(
+            server(), account(), send=stuck, clock=lambda: NOW, monotonic=lambda: 0.0, gather=0
+        )
+        running = asyncio.create_task(mailer.run())
+        mailer.report(mail.stale("NWS alerts", 10, at=NOW))
+        mailer.report(mail.current("NWS alerts", at=NOW, last=None))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        mailer.report(mail.stale("NWS alerts", 10, at=NOW))
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+    begun = time.monotonic()
+    try:
+        asyncio.run(main())
+    finally:
+        release.set()
+    assert time.monotonic() - begun < 3
+    assert [r.getMessage() for r in caplog.records] == [
+        "Stopping during a send; 2 report(s) may not have been emailed",
+        "Stopping with 1 report(s) not emailed",
+    ]
