@@ -126,8 +126,9 @@ def callback_missed(sent: About, *, at: datetime) -> Event:
     return Event(
         at,
         f"no callback for trigger {sent.trigger}",
-        f"{sent.describe()} The receiver answered, but no callback came in time, so the"
-        " automation did not finish, or failed.",
+        # The callback itself may be what was lost.
+        f"{sent.describe()} The receiver answered, but no callback came in time, so it"
+        " is not confirmed that the automation finished successfully.",
     )
 
 
