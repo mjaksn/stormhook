@@ -375,7 +375,8 @@ outage that took the source out of reach may have kept the stale email from goin
 Reports wait in memory, so a restart drops those not yet sent, with a log line.
 Staleness is checked after each poll and every 30 seconds besides, so a poll that hangs
 is still reported. `stormhook --test-email` sends one test email with the saved
-settings, says whether it worked, and exits.
+settings, says whether it worked, and exits. With `security = "none"` and a login,
+stormhook warns at start that the password would be sent unencrypted.
 
 ## Delivery rules
 

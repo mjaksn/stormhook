@@ -373,6 +373,18 @@ class Settings:
                 "Email is not set up, so stormhook could not report its own failures: "
                 "a stale source, a failed delivery or a missed callback."
             )
+        server, account = self.config.email, self.secrets.email
+        if (
+            server is not None
+            and server.security == "none"
+            and account is not None
+            and account.username is not None
+            and account.password is not None
+        ):
+            found.append(
+                'Email uses security = "none" with a login, so the SMTP password would be '
+                "sent unencrypted; use starttls or tls."
+            )
         return found
 
 

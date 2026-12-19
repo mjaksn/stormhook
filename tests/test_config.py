@@ -345,6 +345,19 @@ def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
     assert settings.problems()[0].startswith("Email is not set up")
 
 
+def test_a_login_without_tls_is_a_problem(tmp_path: Path) -> None:
+    plain = CONFIG_TOML.replace('security = "starttls"', 'security = "none"', 1)
+    problems = load(write(tmp_path, config_text=plain)).problems()
+    assert problems == [
+        'Email uses security = "none" with a login, so the SMTP password would be sent'
+        " unencrypted; use starttls or tls."
+    ]
+    assert SMTP_PASSWORD not in problems[0]
+    # A relay that takes no password has nothing to give away.
+    no_login = SECRETS_TOML.replace(f'password = "{SMTP_PASSWORD}"\n', "", 1)
+    assert load(write(tmp_path, config_text=plain, secrets_text=no_login)).problems() == []
+
+
 def test_a_bad_contact_address_is_refused(tmp_path: Path) -> None:
     text = SECRETS_TOML.replace('email = "someone@example.com"', 'email = "someone"', 1)
     assert "contact.email" in str(error_for(write(tmp_path, secrets_text=text)))
