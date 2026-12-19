@@ -28,9 +28,10 @@ Two clocks, each for its own quantity. The wall clock, as the sender reads it, g
 ``sent_at`` and ``expires_at``, which are stored and sent. Within one run every
 deadline, the timeout and the late window alike, is kept on the monotonic clock, so a
 clock put right by NTP does not move it. A stored deadline is read against the wall
-clock only once, when :meth:`Callbacks.start` turns it into a monotonic one; the poller
-calls that at its first good poll, by the time it trusts, since a Raspberry Pi's clock
-can be far off until NTP syncs. The failure email's times come from that clock too.
+clock only once, when :meth:`Callbacks.start` turns it into a monotonic one; each
+source's poller calls that at its first good poll, by the time the service trusts
+(:class:`stormhook.clock.TrustedClock`), since a Raspberry Pi's clock can be far off
+until NTP syncs. The failure email's times come from that clock too.
 """
 
 from __future__ import annotations
@@ -58,6 +59,8 @@ CALLBACKS_FILE = "callbacks.json"
 KEY_BYTES = 32
 # How long after the timeout a late callback is still taken and reported.
 LATE_WINDOW = timedelta(hours=24)
+# The source of a record saved before records named one.
+DEFAULT_SOURCE = "nws.alerts"
 
 log = logging.getLogger("stormhook.callbacks")
 
@@ -134,6 +137,8 @@ class Record(BaseModel):
     # False when stormhook stopped while a try was under way and then lost the outbox
     # that would have sent it again, so it is not known whether the receiver answered.
     answered: bool = True
+    # The source whose outbox holds the delivery: each source saves its own.
+    source: str = DEFAULT_SOURCE
 
     def about(self) -> mail.About:
         """Name the delivery for the failure email."""
@@ -170,7 +175,7 @@ class Callbacks:
         self._timeout = timeout
         self.report = report
         self._clock = clock
-        # The failure email's times; the poller replaces it with the time it trusts.
+        # The failure email's times; the service replaces it with the time it trusts.
         self.event_clock: Callable[[], datetime] = clock
         self._monotonic = monotonic
         self._records: dict[str, Record] = {r.delivery: r for r in self._load()}
@@ -206,17 +211,19 @@ class Callbacks:
         record = self._records.get(delivery)
         return record is not None and record.state == "confirmed"
 
-    def start(self, pending: Iterable[str]) -> None:
-        """Time what was waited for before a restart. ``pending`` is the outbox's ids.
+    def start(self, pending: Iterable[str], *, source: str = DEFAULT_SOURCE) -> None:
+        """Time what ``source`` waited for before a restart, given its outbox's ids.
 
-        Called once, by a clock that can be trusted: the poller calls it at its first
-        good poll, before anything is sent. A delivery still in the outbox is tried
-        again with the same token, so its record goes back to ``sending``, however old
-        and whatever state a stop between its save and the outbox's left it in, and a
-        callback before the next try stops that try. One that is not in the outbox was
-        answered before the restart: its timeout runs from its last try, and if that
-        passed while stormhook was down, the failure email goes now. A record past the
-        late window is dropped, after that email if it never went.
+        Called once for each source, by a clock that can be trusted: its poller calls it
+        at its first good poll, before anything is sent. Records kept for another
+        source's outbox are left to that source's own call. A delivery still in the
+        outbox is tried again with the same token, so its record goes back to
+        ``sending``, however old and whatever state a stop between its save and the
+        outbox's left it in, and a callback before the next try stops that try. One that
+        is not in the outbox was answered before the restart: its timeout runs from its
+        last try, and if that passed while stormhook was down, the failure email goes
+        now. A record past the late window is dropped, after that email if it never
+        went.
 
         A ``sending`` record whose delivery is not in the outbox means the outbox was
         lost (a changed location, or a state file that could not be read), since a
@@ -224,10 +231,11 @@ class Callbacks:
         is still taken, and a miss is reported as not known to have been answered.
         """
         pending = set(pending)
-        self._restored.clear()
+        mine = [r for r in self._records.values() if r.source == source]
+        self._restored.difference_update(r.delivery for r in mine)
         now = self.event_clock()
         mono = self._monotonic()
-        for record in list(self._records.values()):
+        for record in mine:
             if record.delivery in pending:
                 if record.state != "confirmed":
                     record.state = "sending"
@@ -258,8 +266,13 @@ class Callbacks:
             timer.cancel()
         self._timers.clear()
 
-    async def sending(self, delivery: str, about: mail.About, sent_at: datetime) -> None:
-        """Record a try about to be sent at ``sent_at``. On disk before it goes."""
+    async def sending(
+        self, delivery: str, about: mail.About, sent_at: datetime, *, source: str = DEFAULT_SOURCE
+    ) -> None:
+        """Record a try about to be sent at ``sent_at``. On disk before it goes.
+
+        ``source`` is the source whose outbox holds the delivery.
+        """
         record = self._records.get(delivery)
         if record is not None and record.state == "confirmed":
             return
@@ -272,6 +285,7 @@ class Callbacks:
             target=about.target,
             state="sending",
             expires_at=sent_at + timedelta(seconds=self._timeout),
+            source=source,
         )
         self._sent[delivery] = sent = self._monotonic()
         self._deadline[delivery] = sent + self._timeout
@@ -328,17 +342,17 @@ class Callbacks:
         if changed:
             self._save_soon()
 
-    def settled(self, pending: Iterable[str]) -> None:
-        """Forget confirmations whose delivery is gone from an outbox now on disk.
+    def settled(self, pending: Iterable[str], *, source: str = DEFAULT_SOURCE) -> None:
+        """Forget confirmations whose delivery is gone from ``source``'s outbox on disk.
 
-        The poller calls this after each save of the outbox that succeeded, with the
-        ids that save wrote.
+        Each poller calls this after each save of its outbox that succeeded, with the
+        ids that save wrote. Another source's confirmations wait for its own saves.
         """
         pending = set(pending)
         done = [
             r.delivery
             for r in self._records.values()
-            if r.state == "confirmed" and r.delivery not in pending
+            if r.source == source and r.state == "confirmed" and r.delivery not in pending
         ]
         for delivery in done:
             self._remove(delivery)
@@ -513,7 +527,7 @@ class Callbacks:
     async def flush(self) -> None:
         """Wait for the saves already under way.
 
-        The poller calls this before it saves the outbox, so a record the sender
+        Each poller calls this before it saves its outbox, so a record the sender
         dropped is off disk before its delivery is: a restart between the two then
         never takes a delivery that was never sent for one that was answered.
         """

@@ -118,8 +118,25 @@ class AlertItem(BaseModel):
             return self.expires_at <= now
         return self.ends_at is not None and self.ends_at <= now
 
+    def describe(self) -> str:
+        """Name the alert for the log and the failure email: its event and id."""
+        return f"{self.event} {self.id}"
+
+    def payload(self) -> dict[str, Any]:
+        """Return the alert as the payload's ``item`` carries it.
+
+        Every time is UTC with a ``Z``, converted from the offsets the NWS gives.
+        """
+        item = self.model_dump(mode="json")
+        for name in ("issued_at", "expires_at", "ends_at"):
+            value = getattr(self, name)
+            item[name] = None if value is None else value.astimezone(UTC).strftime(STAMP)
+        return item
+
 
 _NO_END = datetime.max.replace(tzinfo=UTC)
+# A payload's times: UTC, to the second, with a Z.
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def newer(a: AlertItem, b: AlertItem) -> bool:

@@ -519,7 +519,7 @@ async def test_run_survives_failures_and_reports_staleness(
         config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0], interval=0
     )
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert [r.getMessage() for r in caplog.records] == [
         "Could not fetch NWS alerts: request failed: ConnectError",
@@ -535,7 +535,7 @@ def test_the_app_starts_and_stops_the_poller(data_dir: Path, feed: Feed) -> None
         feed.queue(collection())
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
     poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0.01)
-    with TestClient(create_app(poller)) as http:
+    with TestClient(create_app(poller.service)) as http:
         assert http.get("/health").status_code == 200
     assert feed.requests
     assert client.is_closed
@@ -702,7 +702,7 @@ async def test_a_bug_is_not_blamed_on_the_response(
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
     poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert [r.getMessage() for r in caplog.records] == ["Polling NWS alerts failed (KeyError)"]
 
@@ -719,7 +719,7 @@ def test_polling_that_dies_is_logged_and_the_client_closed(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(poller, "_check_staleness", broken)
-    with TestClient(create_app(poller)) as http:
+    with TestClient(create_app(poller.service)) as http:
         health = http.get("/health")
     assert health.status_code == 503
     assert health.json()["status"] == "polling stopped"
@@ -921,7 +921,7 @@ async def test_one_failed_attempt_is_singular(
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
     poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert "Polling NWS alerts works again after 1 failed attempt" in [
         r.getMessage() for r in caplog.records
@@ -996,7 +996,7 @@ def test_a_stopped_poller_calls_on_stop(
 
     monkeypatch.setattr(poller, "_check_staleness", broken)
     calls: list[None] = []
-    with TestClient(create_app(poller, on_stop=lambda: calls.append(None))) as http:
+    with TestClient(create_app(poller.service, on_stop=lambda: calls.append(None))) as http:
         assert http.get("/health").status_code == 503
     assert calls == [None]
 
@@ -1005,7 +1005,9 @@ def test_a_poller_cancelled_at_shutdown_does_not_call_on_stop(data_dir: Path, fe
     for _ in range(50):
         feed.queue(collection())
     calls: list[None] = []
-    with TestClient(create_app(poller_for(data_dir, feed), on_stop=lambda: calls.append(None))):
+    with TestClient(
+        create_app(poller_for(data_dir, feed).service, on_stop=lambda: calls.append(None))
+    ):
         pass
     assert calls == []
 
@@ -1177,7 +1179,7 @@ def test_a_stray_cancellation_of_polling_is_a_stop(
 
     monkeypatch.setattr(poller, "run", cancelled)
     calls: list[None] = []
-    with TestClient(create_app(poller, on_stop=lambda: calls.append(None))) as http:
+    with TestClient(create_app(poller.service, on_stop=lambda: calls.append(None))) as http:
         assert http.get("/health").status_code == 503
     assert calls == [None]
     assert "NWS alerts polling stopped (cancelled)" in caplog.text
@@ -1408,7 +1410,7 @@ def test_health_is_503_while_the_alerts_are_stale(data_dir: Path, feed: Feed) ->
         config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0], interval=0.01
     )
     elapsed[0] = 7200.0
-    with TestClient(create_app(poller)) as http:
+    with TestClient(create_app(poller.service)) as http:
         for _ in range(100):
             health = http.get("/health")
             if health.status_code == 503:
@@ -1706,7 +1708,7 @@ async def test_recovering_from_a_bug_is_not_called_a_fetch(
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
     poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0)
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert [r.getMessage() for r in caplog.records] == [
         "Polling NWS alerts failed (KeyError)",
@@ -2332,7 +2334,7 @@ async def test_the_wait_counts_from_the_end_of_the_request(
         config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
     )
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert waits == [POLL_SECONDS - 20.0]
 
@@ -2342,7 +2344,7 @@ def test_an_app_with_a_poller_cannot_start_twice(data_dir: Path, feed: Feed) -> 
         feed.fail()
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
     poller = AlertsPoller(config.load(data_dir), data_dir, client=client, interval=0.01)
-    app = create_app(poller)
+    app = create_app(poller.service)
     with TestClient(app):
         pass
     with pytest.raises(RuntimeError, match="once"), TestClient(app):
@@ -2608,7 +2610,7 @@ async def test_the_wait_counts_from_the_end_of_a_failed_request(
         config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
     )
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert waits == [POLL_SECONDS]
 

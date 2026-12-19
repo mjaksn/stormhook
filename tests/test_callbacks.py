@@ -20,6 +20,7 @@ from test_delivery import (
     CONFIG_TOML,
     SECRETS_TOML,
     TARGET_URL,
+    TO_FORECAST,
     Sleeps,
     Target,
     answering,
@@ -119,7 +120,8 @@ async def settle(condition: Callable[[], bool], seconds: float = 5.0) -> None:
 def asgi(poller: AlertsPoller) -> httpx2.AsyncClient:
     # The application without its lifespan: the poller is not run, only asked.
     return httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=create_app(poller)), base_url="http://stormhook.test"
+        transport=httpx2.ASGITransport(app=create_app(poller.service)),
+        base_url="http://stormhook.test",
     )
 
 
@@ -292,7 +294,9 @@ async def test_the_wait_is_on_disk_before_the_request_and_before_the_outbox_lets
 async def test_a_callback_in_time_is_taken_once(data_dir: Path, sent: bytes) -> None:
     reported: list[mail.Event] = []
     poller = poller_for(data_dir, answering(), Target())
-    poller.callbacks = callbacks_in(data_dir, timeout=0.1, report=reported.append)
+    poller.callbacks = poller.service.callbacks = callbacks_in(
+        data_dir, timeout=0.1, report=reported.append
+    )
     await answered(poller.callbacks)
     async with asgi(poller) as client:
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
@@ -371,7 +375,9 @@ async def test_a_failed_callback_is_emailed_with_its_reason_and_the_reason_is_no
 async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir: Path) -> None:
     reported: list[mail.Event] = []
     poller = poller_for(data_dir, answering(), Target())
-    poller.callbacks = callbacks = callbacks_in(data_dir, timeout=0.05, report=reported.append)
+    poller.callbacks = poller.service.callbacks = callbacks = callbacks_in(
+        data_dir, timeout=0.05, report=reported.append
+    )
     await answered(callbacks, DLV)
     await answered(callbacks, OTHER)
     await settle(lambda: callbacks.missed == 2)
@@ -396,7 +402,9 @@ async def test_a_late_callback_counts_for_a_day_and_no_longer(data_dir: Path) ->
     # Counted on the monotonic clock, which NTP putting the wall clock right cannot move.
     mono = [0.0]
     poller = poller_for(data_dir, answering(), Target())
-    poller.callbacks = callbacks = callbacks_in(data_dir, timeout=0.05, monotonic=lambda: mono[0])
+    poller.callbacks = poller.service.callbacks = callbacks = callbacks_in(
+        data_dir, timeout=0.05, monotonic=lambda: mono[0]
+    )
     await answered(callbacks)
     await settle(lambda: callbacks.missed == 1)
     mono[0] = 23 * 3600.0
@@ -1002,7 +1010,7 @@ async def test_a_fault_timing_the_old_callbacks_does_not_hold_deliveries_back(
 ) -> None:
     poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
 
-    def broken(pending: object) -> None:
+    def broken(pending: object, *, source: str = "") -> None:
         raise RuntimeError("a bug")
 
     poller.callbacks.start = broken  # type: ignore[method-assign]
@@ -1040,6 +1048,87 @@ def test_the_poller_tells_callback_times_by_the_clock_it_trusts(data_dir: Path) 
     assert poller.callbacks.event_clock == poller.trusted_now
 
 
+# More than one source
+
+
+# A second source's outbox; any name serves.
+SECOND = "nws.forecast"
+
+
+@pytest.mark.anyio
+async def test_an_end_for_a_trigger_now_reading_another_source_expects_no_callback(
+    data_dir: Path, target: Target
+) -> None:
+    # The forecast trigger that took the tornado trigger's id expects callbacks itself.
+    old, new = TO_FORECAST
+    settings = settings_with(data_dir, CALLBACKS, replace=(old, new + "\nexpect_callback = true"))
+    callbacks = callbacks_in(data_dir)
+    sender = Sender(settings, save=nothing, client=client_for(target), callbacks=callbacks)
+    sender.add([delivery(transition="ended", end_reason="trigger_changed")])
+    await drain(sender)
+    await callbacks.aclose()
+    await sender.aclose()
+    assert [b["delivery"]["callback"] for b in target.bodies] == [None]
+    assert callbacks.records == []
+
+
+@pytest.mark.anyio
+async def test_each_source_lets_go_of_its_own_confirmations_only(data_dir: Path) -> None:
+    callbacks = callbacks_in(data_dir)
+    await callbacks.sending(DLV, ABOUT, NOW)
+    await callbacks.sending(OTHER, ABOUT, NOW, source=SECOND)
+    for delivery_id in (DLV, OTHER):
+        assert await callbacks.receive(token(data_dir, delivery_id), "succeeded", None)
+    # The second source's outbox saved without its delivery: the alerts' still needs one.
+    callbacks.settled([], source=SECOND)
+    assert (callbacks.confirmed(DLV), callbacks.confirmed(OTHER)) == (True, False)
+    callbacks.settled([DLV])
+    assert callbacks.confirmed(DLV)
+    callbacks.settled([])
+    assert callbacks.records == []
+    await callbacks.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_restart_times_each_sources_callbacks_at_its_own_first_poll(
+    data_dir: Path,
+) -> None:
+    # Both answered before the restart, and their timeouts passed while it was down.
+    write_records(data_dir, NOW - timedelta(minutes=5), ids=(DLV, OTHER))
+    path = data_dir / CALLBACKS_FILE
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["records"][1]["source"] = SECOND
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    assert {r.delivery: r.source for r in callbacks.records} == {
+        DLV: "nws.alerts",
+        OTHER: SECOND,
+    }
+    callbacks.start([])
+    await settle(lambda: len(reported) == 1)
+    await asyncio.sleep(0.05)
+    # Only the alerts' miss: the second source's record waits for its own first poll,
+    # and until then a callback for it may still stop a try it has queued.
+    assert len(reported) == 1
+    assert await callbacks.receive(token(data_dir, OTHER), "succeeded", None)
+    assert callbacks.confirmed(OTHER)
+    # Its outbox still held the delivery, so the confirmation holds through its start.
+    callbacks.start([OTHER], source=SECOND)
+    assert callbacks.confirmed(OTHER)
+    await callbacks.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_record_names_the_source_whose_outbox_holds_it(data_dir: Path) -> None:
+    callbacks = callbacks_in(data_dir)
+    await callbacks.sending(OTHER, ABOUT, NOW, source=SECOND)
+    await callbacks.aclose()
+    (record,) = json.loads((data_dir / CALLBACKS_FILE).read_text(encoding="utf-8"))["records"]
+    assert record["source"] == SECOND
+    assert [r.source for r in callbacks_in(data_dir).records] == [SECOND]
+
+
 # The access log
 
 
@@ -1069,7 +1158,7 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
     key = load_key(data_dir)
     write_records(data_dir, NOW + timedelta(hours=1), (DLV, OTHER))
     poller = poller_for(data_dir, answering(), Target(), interval=3600)
-    server = uvicorn.Server(uvicorn.Config(create_app(poller), host="127.0.0.1", port=0))
+    server = uvicorn.Server(uvicorn.Config(create_app(poller.service), host="127.0.0.1", port=0))
     redact_access_log()
     seen: list[logging.LogRecord] = []
 

@@ -1,0 +1,139 @@
+"""What every source shares, and running them together.
+
+A :class:`Service` holds the parts no one source owns: the time stormhook trusts
+(:class:`stormhook.clock.TrustedClock`), the callbacks
+(:class:`stormhook.callbacks.Callbacks`), which take any source's deliveries at one
+endpoint, and the failure email (:class:`stormhook.mail.Mailer`), if email is set up.
+Each source's poller registers with it and keeps its own state file, outbox and sender.
+NWS alerts is the only source so far.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol
+
+from stormhook import mail
+from stormhook.callbacks import Callbacks, load_key
+from stormhook.clock import TrustedClock
+from stormhook.config import Settings
+from stormhook.delivery import Sender
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Source(Protocol):
+    """One source's poller, as the service runs it."""
+
+    @property
+    def sender(self) -> Sender:
+        """The sender for this source's deliveries."""
+        ...
+
+    @property
+    def stale(self) -> bool:
+        """Whether no fetch has succeeded for longer than this source's limit."""
+        ...
+
+    async def run(self) -> None:
+        """Poll, and send what the triggers report, until cancelled."""
+        ...
+
+    async def aclose(self) -> None:
+        """Release what the poller holds."""
+        ...
+
+
+class Service:
+    """The shared parts, and the sources' pollers, run together."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        data_dir: Path,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        mailer: mail.Mailer | None = None,
+        callback_key: bytes | None = None,
+    ) -> None:
+        """Set up the shared parts, with no source yet.
+
+        ``clock`` is the wall clock, and ``monotonic`` the clock deadlines run on; by
+        default the system's. ``mailer`` sends the failure email, if email is set up.
+        ``callback_key`` is the key callback tokens are made with; without one it is
+        read from ``data_dir``, or made there, and
+        :class:`stormhook.callbacks.CallbackKeyError` says it cannot be.
+        """
+        self.settings = settings
+        self.monotonic = monotonic = monotonic or time.monotonic
+        self.clock = TrustedClock(clock or _utcnow, monotonic)
+        self.mailer = mailer
+        if mailer is not None:
+            mailer.clock = self.clock.now
+        self.callbacks = Callbacks(
+            data_dir,
+            callback_key if callback_key is not None else load_key(data_dir),
+            base_url=settings.config.callbacks.base_url,
+            timeout=settings.config.callbacks.timeout_seconds,
+            report=mailer.report if mailer is not None else None,
+            # Deadlines are stamped and read by the time sources are judged by, since a
+            # Pi's clock can be far off until NTP syncs.
+            clock=self.clock.now,
+            monotonic=monotonic,
+        )
+        self.callbacks.event_clock = self.clock.now
+        self.sources: list[Source] = []
+
+    @property
+    def stale(self) -> bool:
+        """Whether any source has gone without a successful fetch for too long."""
+        return any(source.stale for source in self.sources)
+
+    @property
+    def failed_deliveries(self) -> int:
+        """The deliveries that have failed since the start, over every source."""
+        return sum(source.sender.failed for source in self.sources)
+
+    async def run(self) -> None:
+        """Run every source, and the failure email if set up, until cancelled.
+
+        Any one ending stops them all, and raises what it ended with.
+        """
+        # Not a TaskGroup: that would report the end as an ExceptionGroup, and the log
+        # line for it names only the exception's type.
+        tasks = {asyncio.create_task(source.run(), name="source") for source in self.sources}
+        if self.mailer is not None:
+            tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            self.callbacks.stop()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def aclose(self) -> None:
+        """Release every source's clients, and finish saving what callbacks are due.
+
+        Every source is closed even if one fails; the first failure is raised after.
+        """
+        errors: list[Exception] = []
+        try:
+            for source in self.sources:
+                try:
+                    await source.aclose()
+                except Exception as e:
+                    errors.append(e)
+        finally:
+            await self.callbacks.aclose()
+        if errors:
+            raise errors[0]

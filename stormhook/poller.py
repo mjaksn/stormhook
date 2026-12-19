@@ -3,9 +3,10 @@
 Each transition a trigger reports is queued as a delivery, saved in the state file with
 the alerts, and then sent by :class:`stormhook.delivery.Sender`. What is queued is
 logged, naming the trigger, its target and the alert, and never the location or any
-target's URL. :class:`stormhook.callbacks.Callbacks` waits for the callbacks of the
-triggers that expect one. If email is set up, the alerts going stale and coming back,
-and what goes wrong with a delivery or a callback, are reported to the owner by
+target's URL. The poller runs as one source of a :class:`stormhook.service.Service`,
+whose :class:`stormhook.callbacks.Callbacks` waits for the callbacks of the triggers
+that expect one. If email is set up, the alerts going stale and coming back, and what
+goes wrong with a delivery or a callback, are reported to the owner by the service's
 :class:`stormhook.mail.Mailer`.
 """
 
@@ -14,23 +15,23 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import httpx2
 from pydantic import TypeAdapter, ValidationError
 
 from stormhook import mail
-from stormhook.callbacks import Callbacks, load_key
 from stormhook.config import Settings
 from stormhook.delivery import Delivery, Sender, Sent, plan
+from stormhook.service import Service
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
 from stormhook.storage import write_atomic
 from stormhook.tracking import Change, Ended, diff
 
+SOURCE = "nws.alerts"
 STATE_FILE = "nws-alerts.json"
 # The point the state was kept for, beside it. Owner-only like secrets.toml, which
 # holds the same coordinates; the state file itself never does.
@@ -42,11 +43,6 @@ TIMEOUT_SECONDS = 20.0
 # The whole request, beyond any one read; longer than a read's own timeout so a
 # plain stall is reported as that, and shorter than the interval.
 DEADLINE_SECONDS = 25.0
-# How far the wall clock may be from the API's before the API's is used instead. The
-# alerts are cached for seconds, so a Date this old is never the cache's doing.
-CLOCK_TOLERANCE = timedelta(minutes=5)
-# How close the two must come before the system clock is trusted again.
-CLOCK_AGREES = timedelta(minutes=1)
 # How often staleness is checked besides after each poll, so a poll that hangs still
 # gets the alerts reported stale.
 WATCH_SECONDS = 30.0
@@ -58,10 +54,6 @@ _SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
 # httpx2 logs every request's URL at INFO, and this URL holds the location.
 for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
-
-
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
 
 
 def _parse_time(value: str) -> datetime:
@@ -79,10 +71,11 @@ class AlertsPoller:
         settings: Settings,
         data_dir: Path,
         *,
+        service: Service | None = None,
         client: httpx2.AsyncClient | None = None,
         delivery_client: httpx2.AsyncClient | None = None,
-        clock: Callable[[], datetime] = _utcnow,
-        monotonic: Callable[[], float] = time.monotonic,
+        clock: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         interval: float = POLL_SECONDS,
         mailer: mail.Mailer | None = None,
@@ -90,34 +83,43 @@ class AlertsPoller:
     ) -> None:
         """Set up from loaded settings, which must hold a location and a contact.
 
-        ``client`` fetches the alerts and ``delivery_client`` calls the targets; they
-        are kept apart so the contact address can only ever go to the NWS. ``mailer``
-        sends the failure email, if email is set up. ``callback_key`` is the key
-        callback tokens are made with; without one it is read from ``data_dir``, or
-        made there, and :class:`stormhook.callbacks.CallbackKeyError` says it cannot be.
+        The poller joins ``service``, whose clock, callbacks and failure email it uses.
+        Without one it makes its own, with this poller its only source, from ``clock``,
+        ``monotonic``, ``mailer`` and ``callback_key`` (see
+        :class:`stormhook.service.Service`), and closes it with itself; those four are
+        refused beside a ``service``, which already has its own. ``client`` fetches the
+        alerts and ``delivery_client`` calls the targets; they are kept apart so the
+        contact address can only ever go to the NWS.
         """
         location, contact = settings.secrets.location, settings.secrets.contact
         if location is None or contact is None:
             raise ValueError("polling needs a location and a contact address")
+        self._own_service = service is None
+        if service is None:
+            service = Service(
+                settings,
+                data_dir,
+                clock=clock,
+                monotonic=monotonic,
+                mailer=mailer,
+                callback_key=callback_key,
+            )
+        elif (clock, monotonic, mailer, callback_key) != (None, None, None, None):
+            raise TypeError("clock, monotonic, mailer and callback_key come from the service")
+        self.service = service
         self._settings = settings
         self._latitude, self._longitude = location.latitude, location.longitude
         self._contact = contact.email
         self._state_path = data_dir / STATE_FILE
         self._point_path = data_dir / POINT_FILE
         self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
-        self._clock = clock
-        self._monotonic = monotonic
+        self._monotonic = monotonic = service.monotonic
         self._interval = interval
-        self.mailer = mailer
+        self.mailer = service.mailer
+        self.callbacks = service.callbacks
+        # The time alerts are judged by: see stormhook.clock.TrustedClock.
+        self.trusted_now = service.clock.now
         self.watch_seconds = WATCH_SECONDS
-        # While the system clock is off: the API's time at the last answer, and the
-        # monotonic clock then. Kept so the failure email, sent when no answer is
-        # coming, still tells the time by the clock the alerts are judged by; carried
-        # forward on the monotonic clock, since NTP may put the system clock right
-        # before another answer says so.
-        self._anchor: tuple[datetime, float] | None = None
-        if mailer is not None:
-            mailer.clock = self.trusted_now
         self._timer: asyncio.TimerHandle | None = None
         # The last good fetch before the alerts went stale, for the all-clear.
         self._stale_after: datetime | None = None
@@ -127,9 +129,6 @@ class AlertsPoller:
         self._fresh_at = monotonic()
         # When the last request ended, which the wait before the next counts from.
         self._answered = self._fresh_at
-        self._clock_off = False
-        # The time alerts were last judged by: it does not step back by a little.
-        self._judged: datetime | None = None
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
@@ -144,18 +143,6 @@ class AlertsPoller:
         self._point_recorded = True
         self._point_warned = False
         self._save_lock = asyncio.Lock()
-        self.callbacks = Callbacks(
-            data_dir,
-            callback_key if callback_key is not None else load_key(data_dir),
-            base_url=settings.config.callbacks.base_url,
-            timeout=settings.config.callbacks.timeout_seconds,
-            report=mailer.report if mailer is not None else None,
-            # Deadlines are stamped and read by the time alerts are judged by, since a
-            # Pi's clock can be far off until NTP syncs.
-            clock=self.trusted_now,
-            monotonic=monotonic,
-        )
-        self.callbacks.event_clock = self.trusted_now
         self._callbacks_started = False
         self.sender = Sender(
             settings,
@@ -174,6 +161,7 @@ class AlertsPoller:
         # Not sent before the first good poll, which judges the alerts by a clock that
         # can be trusted and settles what is held: see Sender.settle.
         self.sender.add(outbox)
+        service.sources.append(self)
 
     async def poll_once(self) -> list[Change]:
         """Fetch once, record what changed, and queue what the triggers report.
@@ -182,11 +170,8 @@ class AlertsPoller:
         responses count towards an alert ending; :func:`stormhook.tracking.diff` has
         the rule.
 
-        Alerts are judged by the wall clock, unless it is more than
-        :data:`CLOCK_TOLERANCE` from the time the API gives, as a Raspberry Pi's is
-        until NTP first syncs; then by the API's, until the two agree within
-        :data:`CLOCK_AGREES`. The time judged by never steps back by
-        :data:`CLOCK_TOLERANCE` or less. Both are kept only while the poller runs.
+        Alerts are judged by the service's clock, given the time the API sends with
+        each answer: see :meth:`stormhook.clock.TrustedClock.judge`.
         """
         served: list[datetime] = []
         try:
@@ -200,7 +185,7 @@ class AlertsPoller:
             )
         finally:
             self._answered = self._monotonic()
-        now = self._now(served[0] if served else None)
+        now = self.service.clock.judge(served[0] if served else None)
         skipped: list[str] = []
         extra: list[str] = []
         listing: list[str] = []
@@ -269,7 +254,7 @@ class AlertsPoller:
         self.last_success = now
         self._fresh_at = self._monotonic()
         triggers = self._settings.config.triggers
-        deliveries, sent = plan(result.changes, self.items, self.sent, triggers)
+        deliveries, sent = plan(result.changes, self.items, self.sent, triggers, source=SOURCE)
         if deliveries or sent != self.sent:
             self._unsaved = True
         self.sent = sent
@@ -280,7 +265,7 @@ class AlertsPoller:
             # the way of sending: a fault here must not hold deliveries back.
             self._callbacks_started = True
             try:
-                self.callbacks.start(d.id for d in self.sender.pending)
+                self.callbacks.start((d.id for d in self.sender.pending), source=SOURCE)
             except Exception as e:
                 log.error(
                     "Could not time the callbacks due from before the restart (%s)",
@@ -319,8 +304,9 @@ class AlertsPoller:
 
         No single failure stops polling. Each request is made the interval after the
         last one ended, so the time a good poll spends saving its state does not widen
-        the gap between requests. The failure email runs beside it, if set up, and
-        staleness is also checked on a timer, so a poll that hangs is still reported.
+        the gap between requests. Staleness is also checked on a timer, so a poll that
+        hangs is still reported. The service runs this beside its other sources and
+        the failure email: see :meth:`stormhook.service.Service.run`.
         """
         # Any one ending stops them all. Not a TaskGroup: that would report the end as
         # an ExceptionGroup, and the log line for it names only the exception's type.
@@ -328,8 +314,6 @@ class AlertsPoller:
             asyncio.create_task(self.sender.run(), name="deliveries"),
             asyncio.create_task(self._poll(), name="polls"),
         }
-        if self.mailer is not None:
-            tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
         loop = asyncio.get_running_loop()
         self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
         try:
@@ -338,7 +322,6 @@ class AlertsPoller:
                 task.result()
         finally:
             self._timer.cancel()
-            self.callbacks.stop()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -370,14 +353,18 @@ class AlertsPoller:
             await asyncio.sleep(max(0.0, self._interval - waited))
 
     async def aclose(self) -> None:
-        """Release the HTTP clients, and finish saving what callbacks are due."""
+        """Release the HTTP clients.
+
+        A poller that made its own service also finishes saving what callbacks are due.
+        """
         try:
             await self._client.aclose()
         finally:
             try:
                 await self.sender.aclose()
             finally:
-                await self.callbacks.aclose()
+                if self._own_service:
+                    await self.callbacks.aclose()
 
     async def _save(self) -> None:
         """Write the state file, deliveries included, and say once if it fails.
@@ -396,7 +383,7 @@ class AlertsPoller:
                 self._unsaved = False
                 self._save_warned = False
                 # Only now may a confirmation whose delivery has gone be forgotten.
-                self.callbacks.settled(outbox)
+                self.callbacks.settled(outbox, source=SOURCE)
             except OSError as e:
                 # Polling and delivering go on, and the save is retried on every poll
                 # until it succeeds; until then a restart would report these changes
@@ -405,48 +392,6 @@ class AlertsPoller:
                 if not self._save_warned:
                     log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
                 self._save_warned = True
-
-    def trusted_now(self) -> datetime:
-        """Return the time now by the clock the alerts are judged by.
-
-        The system clock, or while it is off the NWS API's time as of the last answer,
-        carried forward on the monotonic clock.
-        """
-        if self._anchor is None:
-            return self._clock()
-        api, then = self._anchor
-        return api + timedelta(seconds=self._monotonic() - then)
-
-    def _now(self, api: datetime | None) -> datetime:
-        wall = self._clock()
-        off = abs(api - wall) if api is not None else None
-        # Trusted again only once the two agree well within the tolerance, so a clock
-        # near it is not trusted and distrusted by turns as latency varies.
-        if off is not None and off > CLOCK_TOLERANCE and not self._clock_off:
-            log.warning(
-                "The system clock is %d minutes off the NWS API's; judging alerts by"
-                " the API's time",
-                round(off.total_seconds() / 60),
-            )
-            self._clock_off = True
-        elif off is not None and off <= CLOCK_AGREES and self._clock_off:
-            log.info("The system clock agrees with the NWS API again")
-            self._clock_off = False
-        if api is not None:
-            self._anchor = (api, self._monotonic()) if self._clock_off else None
-            now = api if self._clock_off else wall
-        else:
-            # No Date to check by: while the system clock is known to be off, the API's
-            # last time carried forward, not the clock it was found to be off from.
-            now = self.trusted_now()
-        # Nor does the time step back by a little when one clock is traded for the
-        # other: an alert ended a minute ago would be in force again, and start again.
-        # A larger step back is a clock put right, and is followed.
-        last = self._judged
-        if last is not None and timedelta(0) < last - now <= CLOCK_TOLERANCE:
-            now = last
-        self._judged = now
-        return now
 
     def _settle(self, listed: set[str]) -> None:
         """Drop what is queued for alerts that came and went unannounced; log it."""
@@ -469,12 +414,11 @@ class AlertsPoller:
     def _report(self, deliveries: list[Delivery]) -> None:
         for d in deliveries:
             log.info(
-                "Trigger %s reports %s to target %s: %s %s%s (delivery %s)",
+                "Trigger %s reports %s to target %s: %s%s (delivery %s)",
                 d.trigger,
                 d.transition,
                 d.target,
-                d.item.event,
-                d.item.id,
+                d.item.describe(),
                 f" ({d.end_reason})" if d.end_reason else "",
                 d.id,
             )
