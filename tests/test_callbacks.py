@@ -3,6 +3,7 @@ import email.utils
 import json
 import logging
 import os
+import socket
 import stat
 import sys
 import threading
@@ -139,6 +140,17 @@ def write_records(
         for d in ids
     ]
     (data_dir / CALLBACKS_FILE).write_text(json.dumps({"records": records}), encoding="utf-8")
+
+
+def raw_post(port: int, path: str) -> bytes:
+    """POST an unreadable body to ``path`` exactly as written; return the status."""
+    request = (
+        f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 8\r\n"
+        "Connection: close\r\n\r\nnot json"
+    )
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(request.encode("ascii"))
+        return conn.recv(1024).split(b" ")[1]
 
 
 def states(data_dir: Path) -> list[str] | None:
@@ -678,8 +690,11 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
         # Confirmed, and the outbox still holds it, however long stormhook was down:
         # kept, so the sender does not send it again.
         ("confirmed", True, 25, ["confirmed"], []),
-        # To be sent again, which renews the record: kept until then.
+        # To be sent again, which renews the record: kept until then, whatever state a
+        # stop between the record's save and the outbox's left it in.
         ("sending", True, 25, ["sending"], []),
+        ("waiting", True, 1, ["waiting"], []),
+        ("failed", True, 25, ["failed"], []),
         # Missed while down, too long ago to take late: still emailed once.
         ("waiting", False, 25, [], ["no callback for trigger tornado-warning"]),
         # Already emailed as missed, and the late window is over.
@@ -694,6 +709,8 @@ async def test_a_restart_keeps_what_the_outbox_needs_and_drops_what_is_done_with
     await before.sending(DLV, ABOUT, NOW)
     if state == "confirmed":
         assert await before.receive(token(data_dir), "succeeded", None)
+    elif state == "failed":
+        await before.gave_up(DLV, ABOUT, "The request failed (ConnectError)")
     elif state in {"waiting", "missed"}:
         await before.answered(DLV)
         if state == "missed":
@@ -705,6 +722,8 @@ async def test_a_restart_keeps_what_the_outbox_needs_and_drops_what_is_done_with
         data_dir, report=reported.append, clock=lambda: NOW + timedelta(hours=hours)
     )
     after.start([DLV] if pending else [])
+    # Long enough for a timer that start() made due at once to fire.
+    await asyncio.sleep(0.05)
     await after.aclose()
     assert [r.state for r in after.records] == left
     assert states(data_dir) == left
@@ -729,6 +748,31 @@ async def test_a_restart_times_the_waits_by_the_clock_the_poller_trusts(data_dir
     await poller.poll_once()
     await settle(lambda: poller.callbacks.missed == 1)
     await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_deadline_is_stamped_by_the_clock_the_poller_trusts(
+    data_dir: Path, target: Target
+) -> None:
+    # The system clock is two days behind; the API's Date header has the true time. A
+    # fixed monotonic clock keeps the API's time exact, to the second.
+    date = email.utils.format_datetime(NOW, usegmt=True)
+    body = collection(feature([TOR]))
+    poller = poller_for(
+        data_dir,
+        lambda request: httpx2.Response(200, json=body, headers={"Date": date}),
+        target,
+        now=NOW - timedelta(days=2),
+        monotonic=lambda: 0.0,
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    (sent,) = target.bodies
+    due = NOW + timedelta(seconds=30)
+    assert sent["delivery"]["callback"]["expires_at"] == due.strftime("%Y-%m-%dT%H:%M:%SZ")
+    (record,) = poller.callbacks.records
+    assert record.expires_at == due
 
 
 @pytest.mark.anyio
@@ -843,6 +887,11 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
             assert client.post(f"/callbacks/{spare}/").status_code == 307
             assert client.get(f"/callbacks/{spare}").status_code == 405
             assert client.post(f"/Callbacks/{spare}").status_code == 404
+        # Sent as raw bytes, so no client tidies the path: uvicorn logs it as sent and
+        # routes on its unquoted form, so each of these reaches the endpoint.
+        for path in (f"/callbacks%2F{spare}", f"/%63allbacks/{spare}", f"/callbacks%252F{spare}"):
+            assert raw_post(port, path) in {b"422", b"404"}
+        assert raw_post(port, f"/callbacks%2F{spare}") == b"422"
     finally:
         server.should_exit = True
         thread.join(10)
@@ -850,6 +899,6 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
             logger.removeHandler(keep)
     text = "\n".join(r.getMessage() for r in seen)
     # Not vacuous: the access lines were there, each with its token taken out.
-    assert text.count("/callbacks/[redacted]") >= 5
+    assert text.count("/callbacks/[redacted]") >= 9
     assert used not in text
     assert spare not in text

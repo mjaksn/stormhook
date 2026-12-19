@@ -203,8 +203,10 @@ class Callbacks:
 
         Called once, by a clock that can be trusted: the poller calls it at its first
         good poll, before anything is sent. A delivery still in the outbox is tried
-        again with the same token, so its record waits for that, however old. One that
-        is not was answered, or may have been, before the restart: its timeout runs
+        again with the same token, so its record waits for that, however old and in
+        whatever state: the outbox is saved last, so a stop between the two saves may
+        have left it waiting or failed. One that is not in the outbox was answered, or
+        may have been, before the restart: its timeout runs
         from its last try, and if that passed while stormhook was down, the failure
         email goes now. A record past the late window is dropped, after that email if
         it never went.
@@ -213,7 +215,7 @@ class Callbacks:
         now = self.event_clock()
         mono = self._monotonic()
         for record in list(self._records.values()):
-            if record.state in {"sending", "confirmed"} and record.delivery in pending:
+            if record.delivery in pending:
                 continue
             deadline = mono + (record.expires_at - now).total_seconds()
             self._deadline[record.delivery] = deadline

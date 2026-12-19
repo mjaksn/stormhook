@@ -356,8 +356,9 @@ class Sender:
     ) -> None:
         """Set up with nothing pending. ``save`` writes the pending list to disk.
 
-        ``callbacks`` hands out callback URLs and is told how each try went, for the
-        triggers that expect a callback.
+        ``clock`` stamps each try's ``sent_at``, and with it a callback's deadline; the
+        poller gives the time it trusts. ``callbacks`` hands out callback URLs and is
+        told how each try went, for the triggers that expect a callback.
         """
         self._settings = settings
         self._callbacks = callbacks

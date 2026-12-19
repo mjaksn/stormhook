@@ -150,7 +150,9 @@ class AlertsPoller:
             base_url=settings.config.callbacks.base_url,
             timeout=settings.config.callbacks.timeout_seconds,
             report=mailer.report if mailer is not None else None,
-            clock=clock,
+            # Deadlines are stamped and read by the time alerts are judged by, since a
+            # Pi's clock can be far off until NTP syncs.
+            clock=self.trusted_now,
             monotonic=monotonic,
         )
         self.callbacks.event_clock = self.trusted_now
@@ -159,7 +161,7 @@ class AlertsPoller:
             settings,
             save=self._save,
             client=delivery_client,
-            clock=clock,
+            clock=self.trusted_now,
             sleep=sleep,
             callbacks=self.callbacks,
         )

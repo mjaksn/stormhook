@@ -12,6 +12,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import FastAPI, Request, Response
 
@@ -26,17 +27,29 @@ BODY_LIMIT = 16 * 1024
 _TOKEN_PATH = re.compile(r"(/callbacks/)[^/?#\s\"]*", re.IGNORECASE)
 
 
+def _redact(text: str) -> str:
+    """Return ``text`` with any callback token in it replaced by ``[redacted]``.
+
+    uvicorn logs the path as it was sent but routes on its unquoted form, so
+    ``/callbacks%2F<token>`` reaches the endpoint too. Text that unquotes to a
+    callback path is logged unquoted, with the token taken out.
+    """
+    plain = text
+    while (decoded := unquote(plain)) != plain:
+        plain = decoded
+    if plain != text and _TOKEN_PATH.search(plain):
+        text = plain
+    return _TOKEN_PATH.sub(r"\1[redacted]", text)
+
+
 class _RedactTokens(logging.Filter):
     """Rewrites a callback's token, in an access log line, to ``[redacted]``."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
-            record.args = tuple(
-                _TOKEN_PATH.sub(r"\1[redacted]", a) if isinstance(a, str) else a
-                for a in record.args
-            )
+            record.args = tuple(_redact(a) if isinstance(a, str) else a for a in record.args)
         if isinstance(record.msg, str):
-            record.msg = _TOKEN_PATH.sub(r"\1[redacted]", record.msg)
+            record.msg = _redact(record.msg)
         return True
 
 
