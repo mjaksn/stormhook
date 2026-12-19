@@ -1102,6 +1102,12 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
         for path in (f"/callbacks%2F{spare}", f"/%63allbacks/{spare}", f"/callbacks%252F{spare}"):
             assert raw_post(port, path) in {b"422", b"404"}
         assert raw_post(port, f"/callbacks%2F{spare}") == b"422"
+        # Every connection closed before the server stops, so none is left closing
+        # when its event loop goes away.
+        for _ in range(500):
+            if not server.server_state.connections:
+                break
+            time.sleep(0.01)
     finally:
         server.should_exit = True
         thread.join(10)
