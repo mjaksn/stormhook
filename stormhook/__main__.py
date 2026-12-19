@@ -125,7 +125,8 @@ def make_poller(settings: config.Settings, directory: Path) -> AlertsPoller | No
     """Build the alerts poller, or say why there is none.
 
     No source is polled without both a location and a contact address. The poller
-    sends the failure email if email is set up.
+    sends the failure email if email is set up. A ``callback.key`` that cannot be used
+    raises :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling NWS alerts until a location and a contact address are set")
