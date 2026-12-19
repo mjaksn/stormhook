@@ -540,7 +540,7 @@ class Sender:
             delivery.id,
             delivery.trigger,
         )
-        self._callbacks.dropped([delivery.id])
+        # The confirmation stays until the outbox is saved without the delivery.
         await self._done(delivery)
         return True
 

@@ -162,7 +162,9 @@ Two collisions to keep straight:
     start, including any waits or retries inside it.
   - The timeout counts from when the answered try was sent, which is the `expires_at`
     its payload carried. A callback that comes while the delivery is still being tried
-    stops the tries, since sending again could run the automation twice.
+    stops the tries, since sending again could run the automation twice. It stays on
+    disk until the outbox is saved without the delivery, so a restart in between does
+    not send it either.
   - No callback within the timeout means an email, not a resend. The webhook is resent
     only when the request itself fails; resending on a missing callback could run an
     automation twice when only the callback was lost.
@@ -373,7 +375,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 480 passed on Linux; 470 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 486 passed on Linux; 476 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

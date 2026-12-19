@@ -17,7 +17,8 @@ of these states:
 - ``missed``: the timeout passed, and the failure email was raised.
 - ``failed``: every try failed, and the failure email was raised.
 - ``confirmed``: the callback came while tries were still under way. The sender stops
-  trying: sending again could run the automation twice.
+  trying: sending again could run the automation twice. It is kept until the outbox is
+  saved without its delivery, so a restart in between does not send it again.
 
 A callback is late once the failure email for it has been raised, and is accepted as
 late for :data:`LATE_WINDOW` after the last try's ``expires_at``. After that its token
@@ -173,6 +174,9 @@ class Callbacks:
         self.event_clock: Callable[[], datetime] = clock
         self._monotonic = monotonic
         self._records: dict[str, Record] = {r.delivery: r for r in self._load()}
+        # Loaded, and not yet set against the outbox by start(): any of them may still
+        # be sent again.
+        self._restored = set(self._records)
         # When each delivery's latest try was sent, and its deadline: monotonic.
         self._sent: dict[str, float] = {}
         self._deadline: dict[str, float] = {}
@@ -220,6 +224,7 @@ class Callbacks:
         is still taken, and a miss is reported as not known to have been answered.
         """
         pending = set(pending)
+        self._restored.clear()
         now = self.event_clock()
         mono = self._monotonic()
         for record in list(self._records.values()):
@@ -279,13 +284,13 @@ class Callbacks:
         if record is None:
             return
         if record.state == "confirmed":
-            # The callback came first; nothing is left to wait for.
-            self._remove(delivery)
-        else:
-            record.state = "waiting"
-            mono = self._monotonic()
-            deadline = self._deadline.setdefault(delivery, mono + self._timeout)
-            self._time(delivery, max(0.0, deadline - mono))
+            # The callback came first; nothing is left to wait for. Kept until the
+            # outbox lets the delivery go: see settled().
+            return
+        record.state = "waiting"
+        mono = self._monotonic()
+        deadline = self._deadline.setdefault(delivery, mono + self._timeout)
+        self._time(delivery, max(0.0, deadline - mono))
         await self._save()
 
     async def gave_up(self, delivery: str, about: mail.About, outcome: str) -> None:
@@ -297,8 +302,6 @@ class Callbacks:
         """
         record = self._records.get(delivery)
         if record is not None and record.state == "confirmed":
-            self._remove(delivery)
-            await self._save()
             return
         if record is not None:
             record.state = "failed"
@@ -311,13 +314,35 @@ class Callbacks:
         self._raise(mail.delivery_failed(about, outcome, at=self.event_clock()))
 
     def dropped(self, deliveries: Iterable[str]) -> None:
-        """Forget deliveries the sender dropped, or that no longer expect a callback."""
+        """Forget deliveries the sender dropped, or that no longer expect a callback.
+
+        A confirmed one stays until :meth:`settled`: forgotten first, a restart before
+        the outbox is saved would send its delivery again.
+        """
         changed = False
         for delivery in deliveries:
-            if delivery in self._records:
+            record = self._records.get(delivery)
+            if record is not None and record.state != "confirmed":
                 self._remove(delivery)
                 changed = True
         if changed:
+            self._save_soon()
+
+    def settled(self, pending: Iterable[str]) -> None:
+        """Forget confirmations whose delivery is gone from an outbox now on disk.
+
+        The poller calls this after each save of the outbox that succeeded, with the
+        ids that save wrote.
+        """
+        pending = set(pending)
+        done = [
+            r.delivery
+            for r in self._records.values()
+            if r.state == "confirmed" and r.delivery not in pending
+        ]
+        for delivery in done:
+            self._remove(delivery)
+        if done:
             self._save_soon()
 
     def known(self, token: str) -> bool:
@@ -343,8 +368,9 @@ class Callbacks:
             "succeeded" if said == "succeeded" else "reported a failure",
             " (late)" if late else "",
         )
-        if record.state == "sending":
-            # Called back between tries: the sender sees this before its next one.
+        if record.state == "sending" or record.delivery in self._restored:
+            # Called back between tries, or before a restart's outbox is checked: the
+            # sender sees this before its next one.
             record.state = "confirmed"
         else:
             self._remove(record.delivery)

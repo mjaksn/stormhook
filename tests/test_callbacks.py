@@ -448,7 +448,8 @@ async def test_a_callback_between_tries_stops_them(
     await callbacks.aclose()
     assert len(target.requests) == 1
     assert sender.failed == 0
-    assert callbacks.records == []
+    # Kept until the poller saves an outbox without its delivery.
+    assert [r.state for r in callbacks.records] == ["confirmed"]
     assert [e.title for e in reported] == (
         [] if said == "succeeded" else ["trigger tornado-warning's automation failed"]
     )
@@ -482,7 +483,8 @@ async def test_a_callback_during_the_save_before_a_retry_stops_it(
     await callbacks.aclose()
     assert saves >= 2
     assert len(target.requests) == 1
-    assert callbacks.records == []
+    # Kept until the poller saves an outbox without its delivery.
+    assert [r.state for r in callbacks.records] == ["confirmed"]
 
 
 @pytest.mark.anyio
@@ -711,7 +713,8 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
     await drain(sender)
     await after.aclose()
     assert target.requests == []
-    assert after.records == []
+    # Kept until the poller saves an outbox without its delivery.
+    assert [r.state for r in after.records] == ["confirmed"]
 
 
 @pytest.mark.anyio
@@ -779,7 +782,8 @@ async def test_a_callback_after_a_restart_stops_the_resend_whatever_was_saved(
     await drain(sender)
     await after.aclose()
     assert target.requests == []
-    assert after.records == []
+    # Kept until the poller saves an outbox without its delivery.
+    assert [r.state for r in after.records] == ["confirmed"]
 
 
 @pytest.mark.anyio
@@ -873,6 +877,82 @@ async def test_a_deadline_is_stamped_by_the_clock_the_poller_trusts(
     assert sent["delivery"]["callback"]["expires_at"] == due.strftime("%Y-%m-%dT%H:%M:%SZ")
     (record,) = poller.callbacks.records
     assert record.expires_at == due
+
+
+@pytest.mark.anyio
+async def test_a_confirmation_is_on_disk_until_the_outbox_has_let_its_delivery_go(
+    data_dir: Path,
+) -> None:
+    poller = poller_for(data_dir, answering(), Target())
+    held = delivery(in_flight=True, attempts=1)
+    poller.sender._pending.append(held)
+    await poller.callbacks.sending(held.id, ABOUT, NOW)
+    assert await poller.callbacks.receive(token(data_dir), "succeeded", None)
+    seen: list[list[str] | None] = []
+    write = poller._write
+
+    def look(text: str) -> None:
+        seen.append(states(data_dir))
+        write(text)
+
+    poller._write = look  # type: ignore[method-assign]
+    assert await poller.sender._confirmed(held)
+    await poller.aclose()
+    # Were the confirmation gone first, a restart in between would send it again.
+    assert seen == [["confirmed"]]
+    assert states(data_dir) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("ended", ["answered", "gave up"])
+async def test_a_try_that_ends_after_its_callback_keeps_the_confirmation(
+    data_dir: Path, ended: str
+) -> None:
+    # Called back while the try was under way; the try then ended either way.
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    await callbacks.sending(DLV, ABOUT, NOW)
+    assert await callbacks.receive(token(data_dir), "succeeded", None)
+    if ended == "answered":
+        await callbacks.answered(DLV)
+    else:
+        await callbacks.gave_up(DLV, ABOUT, "The receiver answered 503")
+    await callbacks.aclose()
+    assert states(data_dir) == ["confirmed"]
+    assert reported == []
+
+
+@pytest.mark.anyio
+async def test_a_confirmation_outlives_an_outbox_save_that_failed(data_dir: Path) -> None:
+    poller = poller_for(data_dir, answering(), Target())
+    await poller.callbacks.sending(DLV, ABOUT, NOW)
+    assert await poller.callbacks.receive(token(data_dir), "succeeded", None)
+
+    def full(text: str) -> None:
+        raise OSError("no space left on device")
+
+    poller._write = full  # type: ignore[method-assign]
+    await poller._save()
+    await poller.aclose()
+    assert [r.state for r in poller.callbacks.records] == ["confirmed"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("pending", "left"), [(True, ["confirmed"]), (False, [])])
+async def test_a_callback_before_the_restart_is_checked_against_the_outbox_confirms(
+    data_dir: Path, pending: bool, left: list[str]
+) -> None:
+    # Taken before the first good poll, when it is not yet known whether the outbox
+    # will send the delivery again.
+    before = callbacks_in(data_dir)
+    await answered(before)
+    await before.aclose()
+    after = callbacks_in(data_dir)
+    assert await after.receive(token(data_dir), "succeeded", None)
+    assert [r.state for r in after.records] == ["confirmed"]
+    after.start([DLV] if pending else [])
+    await after.aclose()
+    assert [r.state for r in after.records] == left
 
 
 @pytest.mark.anyio

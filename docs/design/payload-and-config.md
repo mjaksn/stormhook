@@ -315,15 +315,16 @@ every try of one delivery carries the same token, and a callback for a try whose
 was lost still counts. Each try's `expires_at` is that try's `sent_at` plus
 `callbacks.timeout_seconds`, both by the time alerts are judged by, and the timeout runs
 from the try that was answered. A callback that comes while the delivery is still being
-tried stops the tries: sending again could run the automation twice. What is awaited is
-kept in `callbacks.json`, so a restart neither forgets a wait nor turns away its
-callback, and one whose timeout passed while stormhook was stopped is emailed at the
-first good poll, by the time alerts are judged by. If the outbox itself was lost, by a
-changed location or a state file that could not be read, a try that was under way is
-still waited for, and its miss says it is not known whether the receiver answered.
-Within a run every deadline counts on the monotonic clock, so NTP putting the clock
-right moves none of them. A `base_url` ending in `/` gives the same URL as one without.
-The token is never logged, and uvicorn's access log shows a callback's path as
+tried stops the tries: sending again could run the automation twice. It stays on disk
+until the outbox is saved without the delivery, so a restart in between does not send it
+either. What is awaited is kept in `callbacks.json`, so a restart neither forgets a wait
+nor turns away its callback, and one whose timeout passed while stormhook was stopped is
+emailed at the first good poll, by the time alerts are judged by. If the outbox itself
+was lost, by a changed location or a state file that could not be read, a try that was
+under way is still waited for, and its miss says it is not known whether the receiver
+answered. Within a run every deadline counts on the monotonic clock, so NTP putting the
+clock right moves none of them. A `base_url` ending in `/` gives the same URL as one
+without. The token is never logged, and uvicorn's access log shows a callback's path as
 `/callbacks/[redacted]`.
 
 A minimal Home Assistant automation, for illustration only (check the syntax against

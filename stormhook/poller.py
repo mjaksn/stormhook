@@ -386,13 +386,17 @@ class AlertsPoller:
         the text is taken only once it is this save's turn. The write and its fsyncs
         happen off the event loop, so a slow SD card cannot stall /health.
         """
-        # A callback record the sender dropped goes off disk before its delivery does.
+        # A callback record the sender dropped goes off disk before its delivery does;
+        # a confirmed one only after: see Callbacks.settled.
         await self.callbacks.flush()
         async with self._save_lock:
             try:
+                outbox = [d.id for d in self.sender.pending]
                 await asyncio.to_thread(self._write, self._state_text())
                 self._unsaved = False
                 self._save_warned = False
+                # Only now may a confirmation whose delivery has gone be forgotten.
+                self.callbacks.settled(outbox)
             except OSError as e:
                 # Polling and delivering go on, and the save is retried on every poll
                 # until it succeeds; until then a restart would report these changes
