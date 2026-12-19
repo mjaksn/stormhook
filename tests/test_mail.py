@@ -4,7 +4,9 @@ import logging
 import smtplib
 import socket
 import ssl
+import sys
 import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
@@ -489,11 +491,16 @@ def test_starttls_is_never_given_up_for_the_clear(smtp_stub: SmtpServerStub) -> 
 class FakeSmtp:
     """Records how smtplib is used, without a network."""
 
-    def __init__(self, made: list[FakeSmtp], host: str, port: int, **kw: Any) -> None:
+    def __init__(self, made: list[FakeSmtp], **kw: Any) -> None:
         """Record the connection in ``made``."""
-        self.host, self.port, self.kw = host, port, kw
+        self.kw = kw
+        self.host, self.port = "", 0
+        self.sock = None
         self.calls: list[tuple[str, Any]] = []
         made.append(self)
+
+    def connect(self, host: str, port: int) -> None:
+        self.host, self.port = host, port
 
     def __enter__(self) -> FakeSmtp:
         """Use it as smtplib's own is used."""
@@ -535,6 +542,7 @@ def test_the_security_setting_decides_how_tls_is_used(
     assert verbs == [*(["starttls"] if starttls else []), "login", "send", "quit"]
     assert smtp.kw.get("tls", False) is tls
     assert smtp.kw["timeout"] == mail.SOCKET_TIMEOUT_SECONDS
+    assert (smtp.host, smtp.port) == (server(security).smtp_host, server(security).smtp_port)
     if tls:
         assert smtp.kw["context"].verify_mode == ssl.CERT_REQUIRED
     if starttls:
@@ -827,3 +835,109 @@ async def test_email_times_hold_when_ntp_puts_the_system_clock_right_mid_outage(
     await poller.aclose()
     (stale,) = recorder.reported
     assert stale.at == NOW + timedelta(minutes=18)
+
+
+class StallingSmtp:
+    """An SMTP server on localhost that stops answering at one point and holds on."""
+
+    def __init__(self, stall: str) -> None:
+        """Listen on a free port; stop answering at ``stall``."""
+        self.stall = stall
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        connection, _ = self.listener.accept()
+        with connection, connection.makefile("rwb") as stream:
+
+            def say(line: str) -> None:
+                stream.write(line.encode() + b"\r\n")
+                stream.flush()
+
+            if self.stall != "greeting":
+                say("220 smtp.example.com ready")
+                while line := stream.readline().decode():
+                    verb = line.split(" ", 1)[0].strip().upper()
+                    if verb in {"EHLO", "HELO"}:
+                        if self.stall == "ehlo":
+                            break
+                        say("250 smtp.example.com")
+                    elif verb == "DATA":
+                        say("354 go ahead")
+                        while stream.readline().decode() not in {".\r\n", ""}:
+                            pass
+                        break
+                    else:
+                        say("250 ok")
+            # Hold the connection open, answering nothing, until the test is over.
+            self.done.wait(60)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a shutdown does not wake a blocked read on Windows"
+)
+@pytest.mark.parametrize("stall", ["greeting", "ehlo", "data"])
+def test_a_try_is_cut_off_at_its_deadline_wherever_the_server_stalls(stall: str) -> None:
+    stub = StallingSmtp(stall)
+    message = mail.compose([], account(), now=NOW, test=True)
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            mail.send(
+                message,
+                SmtpServer.model_validate(
+                    {"smtp_host": "127.0.0.1", "smtp_port": stub.port, "security": "none"}
+                ),
+                account(login=False),
+                deadline=0.5,
+            )
+    finally:
+        stub.done.set()
+        stub.listener.close()
+        stub.thread.join(5)
+    # Well inside the 30 second socket timeout, which would otherwise end it.
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.anyio
+async def test_a_retry_never_starts_while_the_try_before_it_is_still_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A deadline the mailer would once have kept by leaving the try running.
+    monkeypatch.setattr(mail, "DEADLINE_SECONDS", 0.05)
+    release = threading.Event()
+    running = [0]
+    most = [0]
+    sends = Sends(failures=1)
+
+    def slow(message: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+        try:
+            if sends.tries == 0:
+                release.wait(5)
+            sends(message, s, a)
+        finally:
+            running[0] -= 1
+
+    async def no_wait(seconds: float) -> None:
+        await asyncio.sleep(0)
+
+    mailer = mail.Mailer(
+        server(), account(), send=slow, sleep=no_wait, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
+    running_task = asyncio.create_task(mailer.run())
+    mailer.report(mail.stale("NWS alerts", 10, at=NOW))
+    asyncio.get_running_loop().call_later(0.3, release.set)
+    await settle(lambda: sends.tries >= 2)
+    # Time for any try left running beside the others to land too.
+    await asyncio.sleep(0.3)
+    running_task.cancel()
+    await asyncio.gather(running_task, return_exceptions=True)
+    assert most[0] == 1
+    assert sends.tries == 2
+    assert len(sends.messages) == 1
+    assert mailer.failed == 0

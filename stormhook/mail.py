@@ -15,9 +15,12 @@ are logged by type only, since their text can quote the server's reply.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import smtplib
+import socket
 import ssl
+import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -33,7 +36,7 @@ GATHER_SECONDS = 60.0
 # Three tries: at once, then after a minute and after five more.
 RETRY_SECONDS = (60.0, 300.0)
 # Each socket operation, and the whole of one try, which a slow server could otherwise
-# stretch one operation at a time.
+# stretch one operation at a time. A try is cut off at its deadline, not abandoned.
 SOCKET_TIMEOUT_SECONDS = 30.0
 DEADLINE_SECONDS = 120.0
 # A receiver's reason for a failed callback is kept to this many characters.
@@ -191,26 +194,70 @@ def compose(
     return message
 
 
-def send(message: EmailMessage, server: SmtpServer, account: EmailAccount) -> None:
+def send(
+    message: EmailMessage,
+    server: SmtpServer,
+    account: EmailAccount,
+    *,
+    deadline: float = DEADLINE_SECONDS,
+) -> None:
     """Send ``message`` through the configured server. Blocking: run it in a thread.
 
     ``starttls`` refuses a server that does not offer it rather than going on in the
-    clear. Certificates are checked against the system's store.
+    clear. Certificates are checked against the system's store. A try still going at
+    ``deadline`` seconds is cut off and raises ``TimeoutError``. That works where a
+    socket's shutdown wakes a read blocked in another thread, as on Linux, where the
+    image runs; on Windows it does not, and a server that stops answering is ended by
+    the socket timeout instead.
     """
     context = ssl.create_default_context()
-    smtp: smtplib.SMTP
-    if server.security == "tls":
-        smtp = smtplib.SMTP_SSL(
-            server.smtp_host, server.smtp_port, timeout=SOCKET_TIMEOUT_SECONDS, context=context
+    smtp: smtplib.SMTP | None = None
+    lock = threading.Lock()
+    late = False
+
+    def cut_off() -> None:
+        nonlocal late
+        with lock:
+            late = True
+            sock = smtp.sock if smtp is not None else None
+        if sock is not None:
+            # The plain socket's shutdown, even under TLS: on Linux it wakes a read or
+            # write blocked in the sending thread. A close does not, since the reply
+            # reader's file still holds the socket open.
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+    timer = threading.Timer(deadline, cut_off)
+    timer.daemon = True
+    timer.start()
+    try:
+        # Made without a host, so the timer can reach the socket from the moment it
+        # opens: a server that never sends its greeting is cut off too.
+        connected = (
+            smtplib.SMTP_SSL(timeout=SOCKET_TIMEOUT_SECONDS, context=context)
+            if server.security == "tls"
+            else smtplib.SMTP(timeout=SOCKET_TIMEOUT_SECONDS)
         )
-    else:
-        smtp = smtplib.SMTP(server.smtp_host, server.smtp_port, timeout=SOCKET_TIMEOUT_SECONDS)
-    with smtp:
-        if server.security == "starttls":
-            smtp.starttls(context=context)
-        if account.username is not None and account.password is not None:
-            smtp.login(account.username, account.password.get_secret_value())
-        smtp.send_message(message)
+        with lock:
+            smtp = connected
+        with connected:
+            connected.connect(server.smtp_host, server.smtp_port)
+            if server.security == "starttls":
+                connected.starttls(context=context)
+                with lock:
+                    # The handshake hands the connection to a new socket, so a cut-off
+                    # during it can miss, and only the socket timeout ends it.
+                    if late:
+                        raise TimeoutError
+            if account.username is not None and account.password is not None:
+                connected.login(account.username, account.password.get_secret_value())
+            connected.send_message(message)
+    except Exception as e:
+        if late:
+            raise TimeoutError from e
+        raise
+    finally:
+        timer.cancel()
 
 
 class Mailer:
@@ -288,8 +335,9 @@ class Mailer:
         while True:
             attempt += 1
             try:
-                async with asyncio.timeout(DEADLINE_SECONDS):
-                    await asyncio.to_thread(self._send, message, self._server, self._account)
+                # Awaited to the end, never abandoned: a try left running could still
+                # deliver while the next one starts. ``send`` keeps to its own deadline.
+                await asyncio.to_thread(self._send, message, self._server, self._account)
             except Exception as e:
                 # The type only: the text can quote the server, and the server the
                 # addresses.
