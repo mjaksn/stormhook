@@ -1,0 +1,674 @@
+"""Sending what triggers report to their targets.
+
+A transition a trigger reports becomes a :class:`Delivery`. The poller saves it in the
+alert state file before it is first sent, so a restart sends it again with the same
+``delivery.id`` rather than forgetting it: delivery is at least once, and the id is
+the receiver's way to recognise a repeat. The sender keeps the deliveries for one
+trigger, item and target in order and lets each go at its own pace, so one target that
+does not answer holds up nothing else.
+
+A target URL is a secret, and a Home Assistant webhook id is the whole of its key. It
+is looked up when a request is made and is never stored with a delivery, logged, or
+quoted from an exception.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import httpx2
+from pydantic import BaseModel, ConfigDict, Field
+
+from stormhook.config import NwsAlertsTrigger, Settings, Transition
+from stormhook.sources.nws_alerts import AlertItem
+from stormhook.tracking import Change, EndReason
+
+SCHEMA = "stormhook.delivery/1"
+# Three attempts over about two minutes: at once, then after each of these waits.
+BACKOFF_SECONDS = (30.0, 90.0)
+ATTEMPTS = len(BACKOFF_SECONDS) + 1
+TIMEOUT_SECONDS = 10.0
+# The whole request, beyond any one read, so a receiver that answers a byte at a time
+# cannot hold an item's later deliveries back for ever.
+DEADLINE_SECONDS = 20.0
+# Statuses worth asking again. Any other 4xx is a configuration error that a retry
+# will not fix: a 404 or 405 from Home Assistant is a wrong URL or method.
+RETRY_STATUSES = frozenset({408, 429})
+
+log = logging.getLogger("stormhook.delivery")
+
+# httpx2 logs every request's URL at INFO, and a target's URL is its key.
+for _name in ("httpx2", "httpcore2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+# Why an item ended for a trigger: the alert's own end, or a change to the trigger
+# (pointed elsewhere, disabled, removed, held or no longer watching the event).
+DeliveryEndReason = EndReason | Literal["trigger_changed"]
+# Requests that failed before any of the request could reach the receiver. Any other
+# failure, a timeout after the request was written say, may hide one that arrived.
+_UNSENT = (
+    httpx2.ConnectError,
+    httpx2.ConnectTimeout,
+    httpx2.PoolTimeout,
+    httpx2.ProxyError,
+    httpx2.UnsupportedProtocol,
+    httpx2.LocalProtocolError,
+)
+
+
+class Opened(BaseModel):
+    """One alert a trigger has started, and where."""
+
+    target: str
+    # Whether the trigger reported both ``started`` and ``ended`` when it started the
+    # alert: its target heard the start and waits for the end. Only then does it get
+    # the trigger's own early end, which to a receiver that hears only ends would be
+    # an all-clear for a live warning.
+    expects_end: bool
+
+
+class Started(BaseModel):
+    """What one trigger has started, kept so it can be ended even after it is removed."""
+
+    name: str
+    report: list[Transition]
+    # By item id.
+    items: dict[str, Opened] = Field(default_factory=dict)
+
+
+Sent = dict[str, Started]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id() -> str:
+    """Return a fresh delivery id: random, so it says nothing about the alert."""
+    return "dlv_" + secrets.token_urlsafe(15)
+
+
+def _stamp(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Delivery(BaseModel):
+    """One transition for one trigger, kept until its target has answered or refused.
+
+    ``target`` is the target's id. ``attempts`` counts the requests made so far,
+    across restarts as far as the state file was saved. ``in_flight`` is saved before
+    each request and cleared only while every request so far is known not to have
+    arrived, so a delivery that has it may have reached its receiver.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    trigger: str
+    target: str
+    transition: Transition
+    item: AlertItem
+    end_reason: DeliveryEndReason | None = None
+    # As it was when planned, for a trigger removed before the delivery is made.
+    trigger_name: str = ""
+    attempts: int = Field(default=0, ge=0)
+    in_flight: bool = False
+
+    @property
+    def lane(self) -> tuple[str, str, str]:
+        """What this delivery keeps its order within: its trigger, item and target."""
+        return self.trigger, self.item.id, self.target
+
+    @property
+    def unannounced(self) -> bool:
+        """Whether this is a ``started`` known not to have reached its receiver."""
+        return self.transition == "started" and not self.in_flight
+
+
+def body(delivery: Delivery, trigger_name: str, sent_at: datetime) -> dict[str, Any]:
+    """Return the JSON payload for one attempt at ``delivery``.
+
+    Every time is UTC with a ``Z``; the item's own times are converted from the
+    offsets the NWS gives them. The configured location is not in it.
+    """
+    item = delivery.item.model_dump(mode="json")
+    for name in ("issued_at", "expires_at", "ends_at"):
+        value = getattr(delivery.item, name)
+        item[name] = None if value is None else _stamp(value)
+    if delivery.transition == "ended":
+        item["end_reason"] = delivery.end_reason
+    return {
+        "schema": SCHEMA,
+        "delivery": {
+            "id": delivery.id,
+            "attempt": delivery.attempts,
+            "sent_at": _stamp(sent_at),
+            "test": False,
+            "callback": None,
+        },
+        "trigger": {"id": delivery.trigger, "name": trigger_name},
+        "transition": delivery.transition,
+        "item": item,
+    }
+
+
+def _matches(trigger: NwsAlertsTrigger, item: AlertItem) -> bool:
+    return item.event.casefold() in {e.casefold() for e in trigger.events}
+
+
+def held(triggers: Iterable[object]) -> list[NwsAlertsTrigger]:
+    """Return the enabled alert triggers that expect a callback.
+
+    They start nothing until callbacks are built: sent without one, the
+    automation would skip its confirmation, and a failure would go unreported.
+    """
+    return [
+        t for t in triggers if isinstance(t, NwsAlertsTrigger) and t.enabled and t.expect_callback
+    ]
+
+
+def plan(
+    changes: Iterable[Change],
+    tracked: Mapping[str, AlertItem],
+    sent: Sent,
+    triggers: Iterable[object],
+) -> tuple[list[Delivery], Sent]:
+    """Turn one poll's changes into deliveries, and update each trigger's memory.
+
+    A trigger starts for an item when the item first matches it while it delivers,
+    and that includes an item already in force when the trigger is added, enabled or
+    pointed at another target: it catches up with ``started`` rather than staying
+    silent until the next alert. It ends for an item, at the target it started it
+    at, when the item ends, and with ``trigger_changed`` when the trigger stops
+    reporting the item while it is in force: pointed at another target, disabled,
+    removed, held, no longer watching the event, or the alert updated into an event
+    it does not watch. That early end goes only to a target that heard the start
+    and was set to hear the end when it did. So no ``ended`` goes out with no
+    ``started`` before it, and no target is left with a ``started`` that never ends.
+    Only the transitions a trigger reports are delivered; its memory follows the
+    others too.
+    """
+    changes = list(changes)
+    ended = {c.item.id: c for c in changes if c.transition == "ended"}
+    configured = {t.id: t for t in triggers if isinstance(t, NwsAlertsTrigger)}
+    active = [t for t in configured.values() if t.enabled and not t.expect_callback]
+    memory: Sent = {}
+    out: list[Delivery] = []
+
+    def add(
+        trigger: str,
+        name: str,
+        reports: bool,
+        target: str,
+        transition: Transition,
+        item: AlertItem,
+        reason: DeliveryEndReason | None = None,
+    ) -> None:
+        if reports:
+            out.append(
+                Delivery(
+                    id=new_id(),
+                    trigger=trigger,
+                    target=target,
+                    transition=transition,
+                    item=item,
+                    end_reason=reason,
+                    trigger_name=name,
+                )
+            )
+
+    # A trigger that no longer delivers ends what it started, so its targets can
+    # stand down. What it reports is as configured, or as remembered if it is gone.
+    for key, memo in sent.items():
+        if any(t.id == key for t in active):
+            continue
+        gone = configured.get(key)
+        name = memo.name if gone is None else gone.name
+        report = memo.report if gone is None else gone.report
+        for item_id, was in memo.items.items():
+            if item_id in ended:
+                change = ended[item_id]
+                add(
+                    key,
+                    name,
+                    "ended" in report,
+                    was.target,
+                    "ended",
+                    change.item,
+                    change.end_reason,
+                )
+            elif item_id in tracked:
+                add(
+                    key,
+                    name,
+                    was.expects_end,
+                    was.target,
+                    "ended",
+                    tracked[item_id],
+                    "trigger_changed",
+                )
+
+    def say(
+        trigger: NwsAlertsTrigger,
+        transition: Transition,
+        item: AlertItem,
+        target: str,
+        reason: DeliveryEndReason | None = None,
+    ) -> None:
+        add(
+            trigger.id,
+            trigger.name,
+            transition in trigger.report,
+            target,
+            transition,
+            item,
+            reason,
+        )
+
+    def start(trigger: NwsAlertsTrigger, item: AlertItem, mine: dict[str, Opened]) -> None:
+        mine[item.id] = Opened(
+            target=trigger.target, expects_end={"started", "ended"} <= set(trigger.report)
+        )
+        say(trigger, "started", item, trigger.target)
+
+    def stop(trigger: NwsAlertsTrigger, item: AlertItem, opened: Opened) -> None:
+        # The trigger's own end, while the alert is still in force.
+        add(
+            trigger.id,
+            trigger.name,
+            opened.expects_end,
+            opened.target,
+            "ended",
+            item,
+            "trigger_changed",
+        )
+
+    touched = {c.item.id for c in changes}
+    for trigger in active:
+        before = sent.get(trigger.id)
+        mine = dict(before.items) if before else {}
+        for change in changes:
+            item = change.item
+            opened = mine.get(item.id)
+            if change.transition == "ended":
+                if opened is not None:
+                    del mine[item.id]
+                    say(trigger, "ended", item, opened.target, change.end_reason)
+            elif opened is None:
+                if _matches(trigger, item):
+                    start(trigger, item, mine)
+            elif not _matches(trigger, item):
+                # No longer watched: its events were edited, or the alert was updated
+                # into another event. Either way its target hears it stand down.
+                del mine[item.id]
+                stop(trigger, item, opened)
+            elif opened.target == trigger.target:
+                say(trigger, "updated", item, opened.target)
+            else:
+                stop(trigger, item, opened)
+                start(trigger, item, mine)
+        # Items in force with no change this poll: one this trigger has not started
+        # (a new, re-enabled or retargeted trigger, or one whose events now include
+        # it), or one it started that it no longer watches or sends elsewhere.
+        for item in tracked.values():
+            if item.id in touched:
+                continue
+            opened = mine.get(item.id)
+            if opened is None:
+                if _matches(trigger, item):
+                    start(trigger, item, mine)
+            elif not _matches(trigger, item):
+                del mine[item.id]
+                stop(trigger, item, opened)
+            elif opened.target != trigger.target:
+                stop(trigger, item, opened)
+                start(trigger, item, mine)
+        # Anything it remembers that is no longer tracked has ended without an
+        # ``ended`` it could send, as when the state was emptied.
+        for key in [k for k in mine if k not in tracked]:
+            del mine[key]
+        if mine:
+            memory[trigger.id] = Started(name=trigger.name, report=list(trigger.report), items=mine)
+    return out, memory
+
+
+class Sender:
+    """Sends deliveries to their targets, in order within a trigger, item and target."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        save: Callable[[], Awaitable[None]],
+        client: httpx2.AsyncClient | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        deadline: float = DEADLINE_SECONDS,
+    ) -> None:
+        """Set up with nothing pending. ``save`` writes the pending list to disk."""
+        self._settings = settings
+        self._save = save
+        # Its own client, never the one that carries the contact address to the NWS.
+        self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
+        self._clock = clock
+        self._sleep = sleep
+        self._deadline = deadline
+        # Released to be sent, oldest first. Added deliveries wait in _staged until
+        # wake() releases them, which the poller does only after saving them, so no
+        # stray wake can send one before it is on disk. Lanes in _held stay staged
+        # through a wake: see settle.
+        self._pending: list[Delivery] = []
+        self._staged: list[Delivery] = []
+        self._held: set[tuple[str, str, str]] = set()
+        # The items in force as of the last good poll, by id, or None before the
+        # first: see settle.
+        self._tracked: dict[str, AlertItem] | None = None
+        self._busy: set[tuple[str, str, str]] = set()
+        self._lanes: set[asyncio.Task[None]] = set()
+        self._wake = asyncio.Event()
+        self.failed = 0
+
+    @property
+    def pending(self) -> list[Delivery]:
+        """The deliveries not yet answered or refused, oldest first."""
+        return self._pending + self._staged
+
+    @property
+    def idle(self) -> bool:
+        """Whether nothing is due to be sent and no request or save is under way.
+
+        Deliveries held by :meth:`settle` do not count: they wait on the feed.
+        """
+        return (
+            not self._pending and not self._busy and all(d.lane in self._held for d in self._staged)
+        )
+
+    def add(self, deliveries: Iterable[Delivery]) -> None:
+        """Queue deliveries. They go out only after the next :meth:`wake`."""
+        self._staged.extend(deliveries)
+
+    def settle(self, tracked: Mapping[str, AlertItem], listed: Iterable[str]) -> list[Delivery]:
+        """Decide what is queued for an item the feed has not just shown in force.
+
+        Called at each good poll, before :meth:`wake`. ``tracked`` holds the items in
+        force, as they stand now, and ``listed`` the ids of those this response itself
+        shows in force. A queued
+        ``started`` known not to have reached its receiver, saved before a restart or
+        planned by a trigger catching up, is for an alert that may already be over:
+        cancelled while stormhook was down, say, and so still tracked until two
+        responses have left it out. So its lane is held while the item is neither
+        listed nor over. Once its ``ended`` is queued too, or the item is no longer
+        tracked, it is dropped with everything queued after it in the lane, rather
+        than sent late, followed at once by its end: an alarm for weather that is
+        over. Return what was dropped.
+        """
+        self._tracked = now = dict(tracked)
+        listed = set(listed)
+        lanes: dict[tuple[str, str, str], list[Delivery]] = {}
+        for d in self._staged:
+            lanes.setdefault(d.lane, []).append(d)
+        drop: set[str] = set()
+        self._held = set()
+        for lane, queue in lanes.items():
+            group: list[str] = []
+            for d in queue:
+                if group:
+                    group.append(d.id)
+                    if d.transition == "ended":
+                        drop.update(group)
+                        group = []
+                elif d.unannounced:
+                    group = [d.id]
+            if group and lane[1] not in now:
+                drop.update(group)
+            elif group and lane[1] not in listed:
+                self._held.add(lane)
+        dropped = [d for d in self._staged if d.id in drop]
+        self._staged = [d for d in self._staged if d.id not in drop]
+        return dropped
+
+    def wake(self) -> None:
+        """Release whatever is queued and not held, and start sending it."""
+        self._pending.extend(d for d in self._staged if d.lane not in self._held)
+        self._staged = [d for d in self._staged if d.lane in self._held]
+        self._wake.set()
+
+    async def run(self) -> None:
+        """Send until cancelled, starting a lane for each trigger, item and target queued."""
+        try:
+            while True:
+                await self._wake.wait()
+                self._wake.clear()
+                for delivery in self._pending:
+                    lane = delivery.lane
+                    if lane not in self._busy:
+                        self._busy.add(lane)
+                        task = asyncio.create_task(self._lane(lane))
+                        self._lanes.add(task)
+                        task.add_done_callback(self._lanes.discard)
+        finally:
+            for task in list(self._lanes):
+                task.cancel()
+            await asyncio.gather(*self._lanes, return_exceptions=True)
+
+    async def aclose(self) -> None:
+        """Release the HTTP client."""
+        await self._client.aclose()
+
+    async def _lane(self, lane: tuple[str, str, str]) -> None:
+        try:
+            while True:
+                head = next((d for d in self._pending if d.lane == lane), None)
+                if head is None:
+                    return
+                try:
+                    await self._deliver(head)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    # A bug must not leave the lane stuck behind one delivery. The
+                    # type only: the text could quote the URL.
+                    log.error("Delivery %s failed (%s); not retried", head.id, type(e).__name__)
+                    self.failed += 1
+                    await self._done(head)
+        finally:
+            self._busy.discard(lane)
+
+    async def _deliver(self, delivery: Delivery) -> None:
+        trigger = next(
+            (t for t in self._settings.config.triggers if t.id == delivery.trigger), None
+        )
+        # Whether any try so far, in this run or before a restart, may have arrived.
+        # A later try that was refused does not undo that.
+        reached = delivery.in_flight
+        if await self._stale(delivery, trigger, reached):
+            return
+        name = trigger.name if trigger else delivery.trigger_name or delivery.trigger
+        url = self._settings.target_url(delivery.target)
+        current = trigger is not None and trigger.target == delivery.target
+        if url is None and delivery.transition == "ended" and not current:
+            # An end for a target the trigger has left, which has since been removed
+            # itself: there is nobody to tell.
+            log.info(
+                "Dropped delivery %s: target %s has no URL to tell that trigger %s is done with %s",
+                delivery.id,
+                delivery.target,
+                delivery.trigger,
+                delivery.item.id,
+            )
+            await self._done(delivery)
+            return
+        if url is None:
+            log.warning(
+                "Delivery %s for trigger %s failed: target %s has no URL",
+                delivery.id,
+                delivery.trigger,
+                delivery.target,
+            )
+            self.failed += 1
+            await self._done(delivery)
+            return
+        # The limit is checked after each try, so a delivery a restart interrupted
+        # gets one more however many were counted before it.
+        waits = iter(BACKOFF_SECONDS)
+        while True:
+            # On disk before the request, so a restart knows it may have arrived.
+            delivery = self._replace(delivery, attempts=delivery.attempts + 1, in_flight=True)
+            await self._save()
+            # Again just before the request: a poll may have planned the alert's end,
+            # or seen it change, during the save.
+            if await self._stale(delivery, trigger, reached):
+                return
+            outcome, retry, unsent = await self._attempt(url, delivery, name)
+            reached = reached or not unsent
+            if outcome is None:
+                log.info(
+                    "Delivered %s: trigger %s reported %s to target %s, %s",
+                    delivery.id,
+                    delivery.trigger,
+                    delivery.transition,
+                    delivery.target,
+                    delivery.item.id,
+                )
+                await self._done(delivery)
+                return
+            if not retry or delivery.attempts >= ATTEMPTS:
+                log.warning(
+                    "Delivery %s for trigger %s to target %s failed (%s)%s",
+                    delivery.id,
+                    delivery.trigger,
+                    delivery.target,
+                    outcome,
+                    f" after {delivery.attempts} attempts" if retry else "; not retried",
+                )
+                self.failed += 1
+                await self._done(delivery)
+                return
+            if not reached:
+                delivery = self._replace(delivery, in_flight=False)
+                await self._save()
+            await self._sleep(next(waits, BACKOFF_SECONDS[-1]))
+            # The alert may have ended or changed during the wait.
+            if await self._stale(delivery, trigger, reached):
+                return
+
+    async def _stale(self, delivery: Delivery, trigger: object, reached: bool) -> bool:
+        """Drop ``delivery`` if it is overtaken or obsolete, and say so.
+
+        Overtaken first: a start dropped alone as obsolete would leave its end to go
+        to a target that never heard the start.
+        """
+        return await self._overtaken(delivery, reached) or await self._obsolete(delivery, trigger)
+
+    async def _obsolete(self, delivery: Delivery, trigger: object) -> bool:
+        """Drop a start or update the trigger no longer reports there, and say so.
+
+        Saved before a restart, perhaps under another configuration, or waiting to be
+        tried again while the alert changed: what the trigger and the alert are now
+        decides. So a trigger disabled, removed, held, no longer reporting the
+        transition, pointed elsewhere or not watching the alert's event now starts and
+        updates nothing; the payload is still the one planned. An ``ended`` always
+        goes, so the target it started at can stand down.
+        """
+        # The alert as tracked now, or as planned once it is no longer tracked.
+        item = (self._tracked or {}).get(delivery.item.id, delivery.item)
+        why = (
+            None
+            if delivery.transition == "ended"
+            else "is no longer configured"
+            if trigger is None
+            else "now reads another source"
+            if not isinstance(trigger, NwsAlertsTrigger)
+            else "is disabled"
+            if not trigger.enabled
+            else "now expects a callback"
+            if trigger.expect_callback
+            else f"no longer reports {delivery.transition}"
+            if delivery.transition not in trigger.report
+            else f"now sends to target {trigger.target}"
+            if trigger.target != delivery.target
+            else f"does not watch {item.event}"
+            if not _matches(trigger, item)
+            else None
+        )
+        if why is None:
+            return False
+        log.warning("Dropped delivery %s: trigger %s %s", delivery.id, delivery.trigger, why)
+        await self._done(delivery)
+        return True
+
+    async def _attempt(
+        self, url: str, delivery: Delivery, trigger_name: str
+    ) -> tuple[str | None, bool, bool]:
+        """Make one request.
+
+        Return what went wrong, if anything, whether to retry, and whether the
+        request is known not to have reached the receiver.
+        """
+        try:
+            async with asyncio.timeout(self._deadline):
+                response = await self._client.post(
+                    url, json=body(delivery, trigger_name, self._clock())
+                )
+        except TimeoutError:
+            return "no answer in time", True, False
+        except httpx2.TransportError as e:
+            # Refused, timed out, reset: the request itself failed.
+            return type(e).__name__, True, isinstance(e, _UNSENT)
+        except httpx2.HTTPError as e:
+            # A URL httpx2 will not use, say. Asking again changes nothing.
+            return type(e).__name__, False, True
+        status = response.status_code
+        if 200 <= status < 300:
+            return None, False, False
+        # An error status is no proof the receiver missed it: a proxy in front of it
+        # can answer 502 or 504 after passing the request on.
+        return f"HTTP {status}", status >= 500 or status in RETRY_STATUSES, False
+
+    async def _overtaken(self, delivery: Delivery, reached: bool) -> bool:
+        """Drop a start known not to have arrived once its alert is over.
+
+        Say its target was down when it was first tried, and the alert was cancelled
+        during the wait. Sent now, the start would be an alarm for weather that is
+        over. So it goes, with what is queued for it up to its end, as :meth:`settle`
+        does for what has not been released. Over means its ``ended`` is queued,
+        released or not, or, for a trigger that reports none, that the alert is no
+        longer tracked. ``reached`` says whether any try may have arrived, which the
+        saved mark cannot once it is set for the next.
+        """
+        if delivery.transition != "started" or reached:
+            return False
+        # Released ones first: whatever is still staged was queued after them.
+        lane = [d for d in self._pending + self._staged if d.lane == delivery.lane]
+        end = next((i for i, d in enumerate(lane) if d.transition == "ended"), None)
+        if end is None:
+            if self._tracked is None or delivery.item.id in self._tracked:
+                return False
+            end = len(lane) - 1
+        dropped = {d.id for d in lane[: end + 1]}
+        self._pending = [d for d in self._pending if d.id not in dropped]
+        self._staged = [d for d in self._staged if d.id not in dropped]
+        log.warning(
+            "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended before"
+            " its start could be sent",
+            len(dropped),
+            delivery.trigger,
+            delivery.item.id,
+            delivery.target,
+        )
+        await self._save()
+        return True
+
+    def _replace(self, delivery: Delivery, **update: Any) -> Delivery:
+        updated = delivery.model_copy(update=update)
+        self._pending = [updated if d.id == delivery.id else d for d in self._pending]
+        return updated
+
+    async def _done(self, delivery: Delivery) -> None:
+        self._pending = [d for d in self._pending if d.id != delivery.id]
+        await self._save()

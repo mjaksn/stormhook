@@ -85,7 +85,7 @@ def create_app(
     app.state.polling = None
 
     @app.get("/health", summary="Is the service up")
-    async def health(response: Response) -> dict[str, str]:
+    async def health(response: Response) -> dict[str, str | int]:
         """Say whether the service is up and polling, and which version it is.
 
         It answers 503 once polling has stopped, and while the alerts are stale (no
@@ -93,17 +93,28 @@ def create_app(
         stale alerts look exactly like calm weather. Without a poller it answers 503
         if a trigger watches NWS alerts, which are then not being read, and 200 if
         none does, since there is nothing to stop or go stale.
+
+        With a poller it also counts the deliveries that have failed since the start,
+        after their retries or at once for an error a retry cannot fix. A failed
+        delivery does not change the status: the service itself is still working.
         """
         if poller is None and needs_polling:
             response.status_code = 503
             return {"status": "not polling", "version": __version__}
+        status = "ok"
         task = app.state.polling
         if task is not None and task.done():
             response.status_code = 503
-            return {"status": "polling stopped", "version": __version__}
-        if poller is not None and poller.stale:
+            status = "polling stopped"
+        elif poller is not None and poller.stale:
             response.status_code = 503
-            return {"status": "stale", "version": __version__}
-        return {"status": "ok", "version": __version__}
+            status = "stale"
+        if poller is None:
+            return {"status": status, "version": __version__}
+        return {
+            "status": status,
+            "version": __version__,
+            "failed_deliveries": poller.sender.failed,
+        }
 
     return app

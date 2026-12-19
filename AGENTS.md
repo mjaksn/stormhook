@@ -13,15 +13,18 @@ Assistant webhook automations as the usual receiver.
 
 **Status: early.** The service runs and answers `GET /health`, with a 503 while the
 alerts are stale or while a trigger watches alerts that cannot be polled; if alert
-polling ever stops, that answers 503 and the process exits with an error. At start it
-loads `config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`),
-refuses to run if either is invalid, and logs what is missing. Once a location and a
-contact address are set it polls NWS alerts for the point, waiting 30 seconds after each
-request (`stormhook/poller.py`), tracks each alert across its updates, and logs the
-transitions each `nws.alerts` trigger would report. No target is called yet, and no
-other source is read.
-The research round is recorded in `docs/research/`. The decisions below describe what
-is to be built, not behaviour that exists; the Commands section covers what does.
+polling or delivery ever stops, that answers 503 and the process exits with an error. It
+also counts the deliveries that have failed since the start. At start it loads
+`config.toml` and `secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to
+run if either is invalid, and logs what is missing. Once a location and a contact
+address are set it polls NWS alerts for the point, waiting 30 seconds after each request
+(`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
+an `nws.alerts` trigger reports to its target as the documented payload
+(`stormhook/delivery.py`). A trigger that expects a callback starts nothing yet, because
+callbacks and the failure email are not built; what it would report is logged. No other
+source is read. The research round is recorded in `docs/research/`. The decisions below
+describe what is to be built, not behaviour that exists; the Commands section covers
+what does.
 
 ## The one action
 
@@ -102,20 +105,21 @@ Two collisions to keep straight:
 - **A mesoscale discussion trigger starts when a discussion covers the point and ends
   when it expires**, optionally only when it states a watch probability at least as
   high as the one set. A discussion that states none does not match that minimum.
-- **The configuration lives in a data directory**, `--data-dir`: `/data` in the image,
-  a volume owned by the service user, and the current directory when run locally. A
+- **The configuration lives in a data directory**, `--data-dir`: `/data` in the image, a
+  volume owned by the service user, and the current directory when run locally. A
   directory that does not exist, or a file that is invalid or unreadable, stops
   stormhook at start rather than letting it run as an empty first run. The same
-  directory holds `nws-alerts.json`, the alerts already seen, written owner-only
-  because the alerts name the counties around the location, and `nws-alerts.point`,
-  the point they were kept for, owner-only like `secrets.toml`. The coordinates are
-  never in the state file: a hash of them would sit beside the county names, which
-  narrow a search for the point enough to recover it. When the location changes the
-  state is emptied and the new point recorded. A point file that cannot be read is
-  not taken as a change: the state is kept, and a move made at the same time shows
-  only as the old point's alerts ending.
-- **The HTTP client is `httpx2`**, for polling now and for deliveries later: async,
-  with per-request timeouts and a mock transport for tests.
+  directory holds `nws-alerts.json`, the alerts already seen and the deliveries not yet
+  made, written owner-only because the alerts name the counties around the location, and
+  `nws-alerts.point`, the point they were kept for, owner-only like `secrets.toml`. The
+  coordinates are never in the state file: a hash of them would sit beside the county
+  names, which narrow a search for the point enough to recover it. When the location
+  changes the state is emptied and the new point recorded. A point file that cannot be
+  read is not taken as a change: the state is kept, and a move made at the same time
+  shows only as the old point's alerts ending.
+- **The HTTP client is `httpx2`**, for polling and for deliveries: async, with
+  per-request timeouts and a mock transport for tests. Each has its own client, so the
+  contact address in the NWS User-Agent can never go to a target.
 - **Point-in-polygon is done locally**, on the products' own GeoJSON, by a small
   hand-written even-odd test. No geometry library (shapely has no 32-bit arm wheel) and
   no dependence on NOAA's ArcGIS point query service.
@@ -177,6 +181,41 @@ Two collisions to keep straight:
   be recognised. It never carries the configured coordinates: the receiver knows
   where home is. Units are US customary by default, with a per-trigger override.
   `docs/design/payload-and-config.md` holds the schema and the configuration model.
+- **Delivery is at least once.** A transition a trigger reports is saved with the alert
+  state before its first request, by target id and never by URL, and sent again after a
+  restart with the same `delivery.id`, which is how a receiver recognises a repeat. A
+  failed save does not hold it back, since a failing disk must not silence a warning; a
+  restart before a later save succeeds may then send it again under a new id. A request
+  is retried only when it fails (refused, timed out, or a 5xx, 408 or 429): three
+  attempts, at once and then after 30 and 90 seconds. Deliveries for one trigger, alert
+  and target go in order, and each such set at its own pace, so a target that does not
+  answer holds up no other. After a restart, saved deliveries wait for the first good
+  poll. A `started` known not to have reached its receiver (never tried, or refused at
+  every try before any of it was sent; the mark that tells is saved before each request,
+  since even an error status may come from a proxy that passed the request on) is held
+  while the feed has not just listed its alert, and dropped with what follows it, its
+  `ended` included, once the alert is over: a cancelled alert is otherwise still tracked
+  for one more poll. The same goes for one waiting between attempts when its alert's
+  `ended` is queued, or when its alert is over and the trigger reports no `ended`. One
+  that may have arrived is sent again before its `ended`. If the save before a request
+  fails too, a restart may then drop a `started` that did arrive.
+- **A trigger reports an alert from when it first matches it.** A trigger added, enabled
+  or pointed at another target while a matching alert is in force sends `started` for it
+  at the next poll. It sends `ended` only for an alert it started, to the target it
+  started it at, and with `"end_reason": "trigger_changed"` when it stops reporting an
+  alert still in force: pointed at another target, disabled, removed, made to expect a
+  callback, no longer watching the event, or the alert updated into an event it does not
+  watch. That early end goes only where the trigger reported both `started` and `ended`
+  when it started the alert, so a receiver that hears only ends never takes one for the
+  all-clear. A removed trigger's name and what it reported are remembered for this. A
+  saved `started` or `updated` goes only where the trigger reports the alert, and that
+  transition, now. It still sends `updated` and `ended` after a `started` that failed,
+  since hearing about the alert matters more than the order.
+- **A trigger that expects a callback starts nothing until callbacks are built.** Sent
+  without one, the receiving automation would skip its confirmation and a failure would
+  go unreported. stormhook warns at start, naming each such trigger. An alert a trigger
+  started before it was set to expect one still gets its `ended`, with `"end_reason":
+  "trigger_changed"`.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.
@@ -307,7 +346,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 314 passed on Linux; 308 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
+| Test | `pytest` | 380 passed on Linux; 374 passed and 6 skipped on Windows (three POSIX file mode checks and three directory sync checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -347,10 +386,16 @@ short sequence of responses drawn from a set of invented feature shapes and chec
 each poll, what must hold whatever the feed did; a random sample of the sequences also
 runs through the real poller, with fixed ones that restart while an ending waits, reach
 a memory that has lapsed, end as gone and come back, or are kept in force by another
-alert, so the walk cannot drift from it. A new alert rule gets a shape or a property
-there, not only a hand-built scenario. Async tests use anyio's pytest plugin, which
-comes with anyio; they check that the coordinates, the contact address and the API's URL
-never reach the log, on success or failure.
+alert, so the walk cannot drift from it. The same walk gives the poller a trigger on
+every event and checks that each item's deliveries come as whole runs of `started`,
+updates and `ended`. A new alert rule gets a shape or a property there, not only a
+hand-built scenario. The delivery tests (`tests/test_delivery.py`) send to a stand-in
+receiver through `MockTransport` with an injected sleep, so retries take no time, and
+check the payload against the documented shape, that a delivery is in the state file
+before its first request, and that no target URL or exception text reaches the log.
+Async tests use anyio's pytest plugin, which comes with anyio; they check that the
+coordinates, the contact address and the API's URL never reach the log, on success or
+failure.
 
 ## Secrets in code
 
