@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -30,6 +30,11 @@ def _utcnow() -> datetime:
 
 class Source(Protocol):
     """One source's poller, as the service runs it."""
+
+    @property
+    def source(self) -> str:
+        """The source's name, as its items and callback records carry it."""
+        ...
 
     @property
     def sender(self) -> Sender:
@@ -90,6 +95,7 @@ class Service:
         )
         self.callbacks.event_clock = self.clock.now
         self.sources: list[Source] = []
+        self._unpolled_started = False
 
     @property
     def stale(self) -> bool:
@@ -100,6 +106,23 @@ class Service:
     def failed_deliveries(self) -> int:
         """The deliveries that have failed since the start, over every source."""
         return sum(source.sender.failed for source in self.sources)
+
+    def start_callbacks(self, source: str, pending: Iterable[str]) -> None:
+        """Time what ``source`` waited for before a restart, at its first good poll.
+
+        ``pending`` is the ids in its outbox: see
+        :meth:`stormhook.callbacks.Callbacks.start`. The first call also times the
+        records kept for a source that has no poller this run, such as one no trigger
+        reads any more, as if its outbox were empty, since nothing will send them now:
+        otherwise their misses would never be reported and they would never be dropped.
+        """
+        self.callbacks.start(pending, source=source)
+        if self._unpolled_started:
+            return
+        self._unpolled_started = True
+        polled = {s.source for s in self.sources}
+        for other in sorted({r.source for r in self.callbacks.records} - polled):
+            self.callbacks.start([], source=other)
 
     async def run(self) -> None:
         """Run every source, and the failure email if set up, until cancelled.

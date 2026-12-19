@@ -216,8 +216,9 @@ class Callbacks:
 
         Called once for each source, by a clock that can be trusted: its poller calls it
         at its first good poll, before anything is sent. Records kept for another
-        source's outbox are left to that source's own call. A delivery still in the
-        outbox is tried again with the same token, so its record goes back to
+        source's outbox are left to that source's own call, made for a source with no
+        poller by :meth:`stormhook.service.Service.start_callbacks`. A delivery still in
+        the outbox is tried again with the same token, so its record goes back to
         ``sending``, however old and whatever state a stop between its save and the
         outbox's left it in, and a callback before the next try stops that try. One that
         is not in the outbox was answered before the restart: its timeout runs from its

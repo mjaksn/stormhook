@@ -107,6 +107,7 @@ class AlertsPoller:
         elif (clock, monotonic, mailer, callback_key) != (None, None, None, None):
             raise TypeError("clock, monotonic, mailer and callback_key come from the service")
         self.service = service
+        self.source = SOURCE
         self._settings = settings
         self._latitude, self._longitude = location.latitude, location.longitude
         self._contact = contact.email
@@ -265,7 +266,7 @@ class AlertsPoller:
             # the way of sending: a fault here must not hold deliveries back.
             self._callbacks_started = True
             try:
-                self.callbacks.start((d.id for d in self.sender.pending), source=SOURCE)
+                self.service.start_callbacks(SOURCE, (d.id for d in self.sender.pending))
             except Exception as e:
                 log.error(
                     "Could not time the callbacks due from before the restart (%s)",

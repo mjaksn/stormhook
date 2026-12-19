@@ -1,7 +1,8 @@
 """The service: what the sources share, and running them together."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import json
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -12,6 +13,7 @@ from test_delivery import CONFIG_TOML, SECRETS_TOML
 from test_nws_alerts import NOW, collection
 
 from stormhook import config
+from stormhook.callbacks import CALLBACKS_FILE
 from stormhook.delivery import Sender
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service, Source
@@ -46,9 +48,11 @@ class Stand:
         run: Callable[[], Awaitable[None]] = forever,
         failed: int = 0,
         close_error: Exception | None = None,
+        source: str = "stand",
     ) -> None:
         """Start fresh, with ``failed`` deliveries counted."""
         self.name = name
+        self.source = source
         self.log = log
         self._run = run
         self._close_error = close_error
@@ -143,3 +147,39 @@ async def test_a_poller_joins_the_service_it_is_given(data_dir: Path) -> None:
         AlertsPoller(settings, data_dir, service=service, clock=lambda: NOW)
     assert service.sources == [poller]
     await service.aclose()
+
+
+def test_the_first_start_also_times_the_sources_no_poller_reads(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = {
+        "delivery": "dlv_invented1111111111111",
+        "trigger": "freeze",
+        "trigger_name": "Freeze",
+        "transition": "started",
+        "item": "min_temperature/2026-12-06",
+        "target": "ha-tornado",
+        "state": "waiting",
+        "expires_at": "2026-12-05T23:00:30Z",
+        "source": "nws.forecast",
+    }
+    # One kept for the alerts' outbox too, which only the alerts' own call may time.
+    alerts_record = record | {"delivery": "dlv_invented0000000000000", "source": "nws.alerts"}
+    (data_dir / CALLBACKS_FILE).write_text(
+        json.dumps({"records": [alerts_record, record]}), encoding="utf-8"
+    )
+    service = service_in(data_dir)
+    service.sources.append(cast(Source, Stand("alerts", [], source="nws.alerts")))
+    calls: list[tuple[str, list[str]]] = []
+
+    def start(pending: Iterable[str], *, source: str = "") -> None:
+        calls.append((source, list(pending)))
+
+    monkeypatch.setattr(service.callbacks, "start", start)
+    service.start_callbacks("nws.alerts", ["dlv_invented0000000000000"])
+    service.start_callbacks("nws.alerts", [])
+    assert calls == [
+        ("nws.alerts", ["dlv_invented0000000000000"]),
+        ("nws.forecast", []),
+        ("nws.alerts", []),
+    ]

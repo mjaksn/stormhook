@@ -1145,6 +1145,25 @@ async def test_a_restart_times_each_sources_callbacks_at_its_own_first_poll(
 
 
 @pytest.mark.anyio
+async def test_records_kept_for_a_source_with_no_poller_are_timed_at_the_first_poll(
+    data_dir: Path, target: Target
+) -> None:
+    write_records(data_dir, NOW - timedelta(minutes=5), ids=(DLV, OTHER))
+    path = data_dir / CALLBACKS_FILE
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["records"][1]["source"] = SECOND
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    poller = poller_for(data_dir, answering(collection()), target)
+    await poller.poll_once()
+    # Nothing polls the second source, so its miss is reported now too.
+    await settle(lambda: poller.callbacks.missed == 2)
+    # A callback for it is late: taken, and the record let go, not kept confirmed.
+    assert await poller.callbacks.receive(token(data_dir, OTHER), "succeeded", None)
+    assert [r.delivery for r in poller.callbacks.records] == [DLV]
+    await poller.aclose()
+
+
+@pytest.mark.anyio
 async def test_a_record_names_the_source_whose_outbox_holds_it(data_dir: Path) -> None:
     callbacks = callbacks_in(data_dir)
     await callbacks.sending(OTHER, ABOUT, NOW, source=SECOND)
