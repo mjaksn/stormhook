@@ -216,15 +216,14 @@ class Callbacks:
 
         Called once for each source, by a clock that can be trusted: its poller calls it
         at its first good poll, before anything is sent. Records kept for another
-        source's outbox are left to that source's own call, made for a source with no
-        poller by :meth:`stormhook.service.Service.start_callbacks`. A delivery still in
-        the outbox is tried again with the same token, so its record goes back to
-        ``sending``, however old and whatever state a stop between its save and the
-        outbox's left it in, and a callback before the next try stops that try. One that
-        is not in the outbox was answered before the restart: its timeout runs from its
-        last try, and if that passed while stormhook was down, the failure email goes
-        now. A record past the late window is dropped, after that email if it never
-        went.
+        source's outbox are left to that source's own call, or for a source with no
+        poller to :meth:`start_unpolled`. A delivery still in the outbox is tried again
+        with the same token, so its record goes back to ``sending``, however old and
+        whatever state a stop between its save and the outbox's left it in, and a
+        callback before the next try stops that try. One that is not in the outbox was
+        answered before the restart: its timeout runs from its last try, and if that
+        passed while stormhook was down, the failure email goes now. A record past the
+        late window is dropped, after that email if it never went.
 
         A ``sending`` record whose delivery is not in the outbox means the outbox was
         lost (a changed location, or a state file that could not be read), since a
@@ -260,6 +259,28 @@ class Callbacks:
             else:
                 self._time_drop(record.delivery, deadline - mono)
         self._save_soon()
+
+    def start_unpolled(self, source: str) -> None:
+        """Time what ``source`` waited for before a restart, for a source with no poller.
+
+        Its outbox is not read, so what was answered or reported is timed as by
+        :meth:`start`, and a record still being sent, or confirmed, is left as it is,
+        since its delivery may still be in that outbox: dropped, a confirmation would
+        let a later run send the delivery again. Such a record's token still stops
+        working at the end of its late window, counted from its ``expires_at``. Its
+        source's poller resets that if it sends the delivery again.
+        """
+        held = [
+            r.delivery
+            for r in self._records.values()
+            if r.source == source and r.state in {"sending", "confirmed"}
+        ]
+        self.start(held, source=source)
+        now = self.event_clock()
+        mono = self._monotonic()
+        for delivery in held:
+            left = (self._records[delivery].expires_at - now).total_seconds()
+            self._deadline.setdefault(delivery, mono + left)
 
     def stop(self) -> None:
         """Stop the timers. What is waited for stays on disk for the next start."""

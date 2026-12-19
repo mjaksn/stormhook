@@ -1149,13 +1149,17 @@ async def test_records_kept_for_a_source_with_no_poller_are_timed_at_the_first_p
     data_dir: Path, target: Target
 ) -> None:
     sending, confirmed = "dlv_invented2222222222222", "dlv_invented3333333333333"
-    write_records(data_dir, NOW - timedelta(minutes=5), ids=(DLV, OTHER, sending, confirmed))
+    old = "dlv_invented4444444444444"
+    write_records(data_dir, NOW - timedelta(minutes=5), ids=(DLV, OTHER, sending, confirmed, old))
     path = data_dir / CALLBACKS_FILE
     saved = json.loads(path.read_text(encoding="utf-8"))
     for record in saved["records"][1:]:
         record["source"] = SECOND
     saved["records"][2]["state"] = "sending"
     saved["records"][3]["state"] = "confirmed"
+    # Being sent too, but its late window ended an hour ago.
+    saved["records"][4]["state"] = "sending"
+    saved["records"][4]["expires_at"] = (NOW - timedelta(hours=25)).isoformat()
     path.write_text(json.dumps(saved), encoding="utf-8")
     poller = poller_for(data_dir, answering(collection()), target)
     await poller.poll_once()
@@ -1166,10 +1170,13 @@ async def test_records_kept_for_a_source_with_no_poller_are_timed_at_the_first_p
     # What its outbox may still send is left for its poller: a callback for the one
     # being sent confirms it, and the confirmed one stays.
     assert await poller.callbacks.receive(token(data_dir, sending), "succeeded", None)
+    # One whose late window has ended no longer takes a callback, though it stays.
+    assert not poller.callbacks.known(token(data_dir, old))
     assert {r.delivery: r.state for r in poller.callbacks.records} == {
         DLV: "missed",
         sending: "confirmed",
         confirmed: "confirmed",
+        old: "sending",
     }
     await poller.aclose()
 

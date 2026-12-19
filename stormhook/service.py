@@ -11,6 +11,7 @@ NWS alerts is the only source so far.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -22,6 +23,8 @@ from stormhook.callbacks import Callbacks, load_key
 from stormhook.clock import TrustedClock
 from stormhook.config import Settings
 from stormhook.delivery import Sender
+
+log = logging.getLogger("stormhook.callbacks")
 
 
 def _utcnow() -> datetime:
@@ -112,13 +115,12 @@ class Service:
 
         ``pending`` is the ids in its outbox: see
         :meth:`stormhook.callbacks.Callbacks.start`. The first call also times the
-        records kept for a source that has no poller this run, such as one no trigger
-        reads any more, even if timing ``source``'s own fails: otherwise their misses
-        would never be reported and they would never be dropped. Its outbox is not
-        read, so only what was answered or reported is timed. A record still being
-        sent, or confirmed, is left as it is for that source's own poller, since its
-        delivery may still be in that outbox: dropped now, a confirmation would let a
-        later run send the delivery again.
+        records kept for each source that has no poller this run, such as one no
+        trigger reads any more (see
+        :meth:`stormhook.callbacks.Callbacks.start_unpolled`), even if timing
+        ``source``'s own fails: otherwise their misses would never be reported and
+        they would never be dropped. A fault timing one of them is logged, and the rest
+        are still timed.
         """
         try:
             self.callbacks.start(pending, source=source)
@@ -129,15 +131,17 @@ class Service:
 
     def _start_unpolled(self) -> None:
         polled = {s.source for s in self.sources}
-        records = self.callbacks.records
-        for other in sorted({r.source for r in records} - polled):
-            # Passed as still in the outbox, which start() leaves untouched.
-            held = [
-                r.delivery
-                for r in records
-                if r.source == other and r.state in {"sending", "confirmed"}
-            ]
-            self.callbacks.start(held, source=other)
+        for other in sorted({r.source for r in self.callbacks.records} - polled):
+            try:
+                self.callbacks.start_unpolled(other)
+            except Exception as e:
+                # Its records wait for the next start. The type only: the text could
+                # quote anything.
+                log.error(
+                    "Could not time the callbacks kept for %s, which nothing polls (%s)",
+                    other,
+                    type(e).__name__,
+                )
 
     async def run(self) -> None:
         """Run every source, and the failure email if set up, until cancelled.

@@ -150,7 +150,7 @@ async def test_a_poller_joins_the_service_it_is_given(data_dir: Path) -> None:
 
 
 def records_file(data_dir: Path) -> None:
-    """Save callback records: one for the alerts, three for a source with no poller."""
+    """Save callback records: one for the alerts, the rest for sources with no poller."""
     record = {
         "trigger": "freeze",
         "trigger_name": "Freeze",
@@ -166,19 +166,21 @@ def records_file(data_dir: Path) -> None:
         record | {"delivery": "dlv_invented1111111111111", "state": "waiting"},
         record | {"delivery": "dlv_invented2222222222222", "state": "sending"},
         record | {"delivery": "dlv_invented3333333333333", "state": "confirmed"},
+        record | {"delivery": "dlv_invented4444444444444", "state": "waiting", "source": "spc.md"},
     ]
     (data_dir / CALLBACKS_FILE).write_text(json.dumps({"records": records}), encoding="utf-8")
 
 
 def recording(
-    service: Service, monkeypatch: pytest.MonkeyPatch, fail: str = ""
+    service: Service, monkeypatch: pytest.MonkeyPatch, fail: set[str] | None = None
 ) -> list[tuple[str, list[str]]]:
+    """Record each start of the callbacks, raising for the sources in ``fail``."""
     calls: list[tuple[str, list[str]]] = []
 
     def start(pending: Iterable[str], *, source: str = "") -> None:
         calls.append((source, list(pending)))
-        if source == fail:
-            raise RuntimeError("a bug")
+        if source in (fail or set()):
+            raise RuntimeError(f"a bug timing {source}")
 
     monkeypatch.setattr(service.callbacks, "start", start)
     return calls
@@ -193,23 +195,29 @@ def test_the_first_start_also_times_the_sources_no_poller_reads(
     calls = recording(service, monkeypatch)
     service.start_callbacks("nws.alerts", ["dlv_invented0000000000000"])
     service.start_callbacks("nws.alerts", [])
-    # The alerts' record is the alerts' own call's alone. Of the other source's, what
+    # The alerts' record is the alerts' own call's alone. Of the other sources', what
     # is still being sent or confirmed is passed as in its outbox, which start leaves
     # as it is: that outbox may still hold the deliveries.
     assert calls == [
         ("nws.alerts", ["dlv_invented0000000000000"]),
         ("nws.forecast", ["dlv_invented2222222222222", "dlv_invented3333333333333"]),
+        ("spc.md", []),
         ("nws.alerts", []),
     ]
 
 
-def test_sources_no_poller_reads_are_timed_even_if_the_polled_one_fails(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_fault_timing_one_source_leaves_the_others_timed(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     records_file(data_dir)
     service = service_in(data_dir)
     service.sources.append(cast(Source, Stand("alerts", [], source="nws.alerts")))
-    calls = recording(service, monkeypatch, fail="nws.alerts")
-    with pytest.raises(RuntimeError, match="a bug"):
+    calls = recording(service, monkeypatch, fail={"nws.alerts", "nws.forecast"})
+    # The polled source's own fault is the one raised, for its poller to log.
+    with pytest.raises(RuntimeError, match=r"a bug timing nws\.alerts"):
         service.start_callbacks("nws.alerts", [])
-    assert [source for source, _ in calls] == ["nws.alerts", "nws.forecast"]
+    assert [source for source, _ in calls] == ["nws.alerts", "nws.forecast", "spc.md"]
+    assert (
+        "Could not time the callbacks kept for nws.forecast, which nothing polls (RuntimeError)"
+        in caplog.text
+    )
