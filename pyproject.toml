@@ -28,6 +28,9 @@ dependencies = [
     "httpx2>=2.16.2,<3",
     "pydantic>=2.14.4,<3",
     "tomli-w>=1.2.0,<2",
+    # Time zone data for zoneinfo where the host has none, as on Windows; the
+    # forecast's local dates need it.
+    "tzdata>=2026.6",
     # Plain uvicorn, never the "standard" extra: its uvloop, httptools and
     # PyYAML publish no 32-bit arm wheel, and the image is built for arm/v7.
     "uvicorn>=0.54.0,<0.57",

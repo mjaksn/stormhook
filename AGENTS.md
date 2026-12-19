@@ -339,6 +339,10 @@ pip install --dry-run --ignore-installed --only-binary :all: --target <scratch> 
 and the same with `aarch64` and `x86_64`. That rules out `uvicorn[standard]`,
 anything needing cffi (argon2, cryptography) and shapely.
 
+`tzdata` gives `zoneinfo` its time zone database where the host has none, as on
+Windows; the image reads Debian's own first. It is pure data, one wheel for every
+platform, with no install-time code, and the forecast's local dates need it.
+
 FastAPI, from 0.165 on, requires `opentelemetry-api` outright, not as an extra. That
 is why it is in the runtime lock with nothing in the code using it.
 
@@ -393,7 +397,7 @@ test matrix on Ubuntu and Windows and the image probe, all summarised by one job
 `gate`, which is the only check the ruleset on `main` should require.
 
 Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
-the five direct runtime dependencies only; its first run here, in December 2026, did
+the six direct runtime dependencies only; its first run here, in December 2026, did
 just that. The dev tools and every transitive pin move by hand, and a Dependabot bump
 needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins `httpcore2`
 exactly, so a bump of one moves both pins in the same pull request.
