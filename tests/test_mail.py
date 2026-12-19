@@ -740,3 +740,43 @@ async def test_email_times_follow_the_api_while_the_system_clock_is_off(
     assert back.detail.endswith(
         "The last successful fetch before that was at 2026-12-05 23:06 UTC, 18 minutes earlier."
     )
+
+
+@pytest.mark.anyio
+async def test_email_times_hold_when_ntp_puts_the_system_clock_right_mid_outage(
+    data_dir: Path,
+) -> None:
+    # The clock starts five hours behind; NTP puts it right after the one good fetch,
+    # while the NWS is out of reach and no dated answer says so.
+    elapsed = [0.0]
+    behind = [timedelta(hours=5)]
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        date = email.utils.format_datetime(NOW + timedelta(seconds=elapsed[0]), usegmt=True)
+        return httpx2.Response(200, json=collection(), headers={"Date": date})
+
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        elapsed[0] += 360.0
+        behind[0] = timedelta(0)
+        raise httpx2.ConnectError("refused", request=request)
+
+    def stop(request: httpx2.Request) -> httpx2.Response:
+        raise asyncio.CancelledError
+
+    answers = [answer, refuse, refuse, stop]
+    recorder = Recorder()
+    poller = AlertsPoller(
+        config.load(data_dir),
+        data_dir,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(lambda r: answers.pop(0)(r))),
+        monotonic=lambda: elapsed[0],
+        clock=lambda: NOW - behind[0] + timedelta(seconds=elapsed[0]),
+        interval=0,
+        mailer=recorder,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.at == NOW + timedelta(minutes=18)

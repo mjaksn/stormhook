@@ -105,11 +105,12 @@ class AlertsPoller:
         self._interval = interval
         self.mailer = mailer
         self.watch_seconds = WATCH_SECONDS
-        # What the trusted time is ahead of the system clock: the API's lead while the
-        # system clock is off, else nothing. Kept so the failure email, which is sent
-        # when no answer is coming, still tells the time by the clock the alerts are
-        # judged by.
-        self._offset = timedelta(0)
+        # While the system clock is off: the API's time at the last answer, and the
+        # monotonic clock then. Kept so the failure email, sent when no answer is
+        # coming, still tells the time by the clock the alerts are judged by; carried
+        # forward on the monotonic clock, since NTP may put the system clock right
+        # before another answer says so.
+        self._anchor: tuple[datetime, float] | None = None
         if mailer is not None:
             mailer.clock = self.trusted_now
         self._timer: asyncio.TimerHandle | None = None
@@ -370,9 +371,12 @@ class AlertsPoller:
         """Return the time now by the clock the alerts are judged by.
 
         The system clock, or while it is off the NWS API's time as of the last answer,
-        carried forward on the system clock.
+        carried forward on the monotonic clock.
         """
-        return self._clock() + self._offset
+        if self._anchor is None:
+            return self._clock()
+        api, then = self._anchor
+        return api + timedelta(seconds=self._monotonic() - then)
 
     def _now(self, api: datetime | None) -> datetime:
         wall = self._clock()
@@ -391,7 +395,7 @@ class AlertsPoller:
             self._clock_off = False
         now = api if api is not None and self._clock_off else wall
         if api is not None:
-            self._offset = api - wall if self._clock_off else timedelta(0)
+            self._anchor = (api, self._monotonic()) if self._clock_off else None
         # Nor does the time step back by a little when one clock is traded for the
         # other: an alert ended a minute ago would be in force again, and start again.
         # A larger step back is a clock put right, and is followed.
