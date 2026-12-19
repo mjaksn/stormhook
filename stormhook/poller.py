@@ -154,6 +154,7 @@ class AlertsPoller:
             monotonic=monotonic,
         )
         self.callbacks.event_clock = self.trusted_now
+        self._callbacks_started = False
         self.sender = Sender(
             settings,
             save=self._save,
@@ -271,6 +272,11 @@ class AlertsPoller:
             self._unsaved = True
         self.sent = sent
         self.sender.add(deliveries)
+        if not self._callbacks_started:
+            # What was waited for before a restart, timed by the clock just checked
+            # against the API's, and before anything is sent.
+            self.callbacks.start(d.id for d in self.sender.pending)
+            self._callbacks_started = True
         self._settle(set(current) | listed)
         self._report(deliveries)
         if self._unsaved:
@@ -315,8 +321,6 @@ class AlertsPoller:
         }
         if self.mailer is not None:
             tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
-        # What was waited for before a restart, timed against what is still to send.
-        self.callbacks.start(d.id for d in self.sender.pending)
         loop = asyncio.get_running_loop()
         self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
         try:
@@ -373,6 +377,8 @@ class AlertsPoller:
         the text is taken only once it is this save's turn. The write and its fsyncs
         happen off the event loop, so a slow SD card cannot stall /health.
         """
+        # A callback record the sender dropped goes off disk before its delivery does.
+        await self.callbacks.flush()
         async with self._save_lock:
             try:
                 await asyncio.to_thread(self._write, self._state_text())

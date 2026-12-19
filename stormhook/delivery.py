@@ -592,8 +592,9 @@ class Sender:
                 await self._callbacks.sending(delivery.id, self._about(delivery, trigger), sent_at)
                 callback = self._callbacks.payload(delivery.id, sent_at)
             # Again just before the request: a poll may have planned the alert's end,
-            # or seen it change, during the saves.
-            if await self._stale(delivery, trigger, reached):
+            # or seen it change, and the automation may have called back, during the
+            # saves.
+            if await self._stale(delivery, trigger, reached) or await self._confirmed(delivery):
                 return
             outcome, retry, unsent = await self._attempt(url, delivery, name, sent_at, callback)
             reached = reached or not unsent

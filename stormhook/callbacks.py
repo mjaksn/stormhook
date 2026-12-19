@@ -24,10 +24,12 @@ late for :data:`LATE_WINDOW` after the last try's ``expires_at``. After that its
 is forgotten, and so is a token whose callback came.
 
 Two clocks, each for its own quantity. The wall clock, as the sender reads it, gives
-``sent_at`` and ``expires_at``, which are stored and sent; a timer in this process
-counts on the monotonic clock, so a clock put right by NTP does not move it. The stored
-deadline is read against the wall clock only at start. The failure email's times come
-from the clock the alerts are judged by, as the poller's own do.
+``sent_at`` and ``expires_at``, which are stored and sent. Within one run every
+deadline, the timeout and the late window alike, is kept on the monotonic clock, so a
+clock put right by NTP does not move it. A stored deadline is read against the wall
+clock only once, when :meth:`Callbacks.start` turns it into a monotonic one; the poller
+calls that at its first good poll, by the time it trusts, since a Raspberry Pi's clock
+can be far off until NTP syncs. The failure email's times come from that clock too.
 """
 
 from __future__ import annotations
@@ -78,14 +80,24 @@ def load_key(directory: Path) -> bytes:
     """Return the callback key, making it on the first start.
 
     A key file that exists but cannot be read, or does not hold a key, stops stormhook
-    rather than being replaced: a new key would turn away every callback still due.
+    rather than being replaced: a new key would turn away every callback still due. A
+    new key that cannot be saved is used for this run only, with a warning.
     """
     path = directory / KEY_FILE
     try:
         text = path.read_text(encoding="ascii")
     except FileNotFoundError:
         key = secrets.token_bytes(KEY_BYTES)
-        write_atomic(path, key.hex() + "\n", private=True)
+        try:
+            write_atomic(path, key.hex() + "\n", private=True)
+        except OSError as e:
+            # As with the state file, a failing disk must not stop stormhook. The key
+            # lasts this run; callbacks still due at a restart are then turned away.
+            log.warning(
+                "Could not save %s (%s); callbacks due at a restart will not be taken",
+                KEY_FILE,
+                type(e).__name__,
+            )
         return key
     except (OSError, UnicodeDecodeError) as e:
         raise CallbackKeyError(f"{KEY_FILE} cannot be read ({type(e).__name__})") from None
@@ -143,11 +155,13 @@ class Callbacks:
         """Load what was waited for before a restart. Nothing is timed until :meth:`start`.
 
         ``report`` raises a failure email, if email is set up. ``clock`` is the wall
-        clock the sender stamps its tries with.
+        clock the sender stamps its tries with. A restored record's callback is taken
+        before :meth:`start`, but is not judged late until then.
         """
         self._path = directory / CALLBACKS_FILE
         self._key = key
-        self._base_url = base_url
+        # Without a trailing slash, so the URL never has two before "callbacks".
+        self._base_url = None if base_url is None else base_url.rstrip("/")
         self._timeout = timeout
         self.report = report
         self._clock = clock
@@ -155,8 +169,9 @@ class Callbacks:
         self.event_clock: Callable[[], datetime] = clock
         self._monotonic = monotonic
         self._records: dict[str, Record] = {r.delivery: r for r in self._load()}
-        # When each delivery's latest try was sent, on the monotonic clock.
+        # When each delivery's latest try was sent, and its deadline: monotonic.
         self._sent: dict[str, float] = {}
+        self._deadline: dict[str, float] = {}
         self._timers: dict[str, asyncio.TimerHandle] = {}
         self._saves: set[asyncio.Task[None]] = set()
         self._save_lock = asyncio.Lock()
@@ -186,30 +201,34 @@ class Callbacks:
     def start(self, pending: Iterable[str]) -> None:
         """Time what was waited for before a restart. ``pending`` is the outbox's ids.
 
-        A delivery still in the outbox is tried again with the same token, so its record
-        waits for that. One that is not was answered, or may have been, before the
-        restart: its timeout runs from its last try, and if that passed while stormhook
-        was down, the failure email goes now. A record past the late window is dropped,
-        after that email if it never went.
+        Called once, by a clock that can be trusted: the poller calls it at its first
+        good poll, before anything is sent. A delivery still in the outbox is tried
+        again with the same token, so its record waits for that, however old. One that
+        is not was answered, or may have been, before the restart: its timeout runs
+        from its last try, and if that passed while stormhook was down, the failure
+        email goes now. A record past the late window is dropped, after that email if
+        it never went.
         """
         pending = set(pending)
-        now = self._clock()
+        now = self.event_clock()
+        mono = self._monotonic()
         for record in list(self._records.values()):
-            if now > record.expires_at + LATE_WINDOW:
-                if record.state in {"sending", "waiting"} and record.delivery not in pending:
+            if record.state in {"sending", "confirmed"} and record.delivery in pending:
+                continue
+            deadline = mono + (record.expires_at - now).total_seconds()
+            self._deadline[record.delivery] = deadline
+            if record.state == "confirmed":
+                self._remove(record.delivery)
+            elif mono > deadline + LATE_WINDOW.total_seconds():
+                if record.state in {"sending", "waiting"}:
                     # Missed while stormhook was down, too long ago to take a late
                     # callback, but the miss is still reported.
                     record.state = "waiting"
                     self._expire(record.delivery)
-                del self._records[record.delivery]
-            elif record.state in {"sending", "confirmed"} and record.delivery in pending:
-                continue
-            elif record.state == "confirmed":
-                del self._records[record.delivery]
+                self._remove(record.delivery)
             elif record.state in {"sending", "waiting"}:
                 record.state = "waiting"
-                left = (record.expires_at - now).total_seconds()
-                self._time(record.delivery, max(0.0, left))
+                self._time(record.delivery, max(0.0, deadline - mono))
         self._save_soon()
 
     def stop(self) -> None:
@@ -233,7 +252,8 @@ class Callbacks:
             state="sending",
             expires_at=sent_at + timedelta(seconds=self._timeout),
         )
-        self._sent[delivery] = self._monotonic()
+        self._sent[delivery] = sent = self._monotonic()
+        self._deadline[delivery] = sent + self._timeout
         self._cancel(delivery)
         await self._save()
 
@@ -244,11 +264,12 @@ class Callbacks:
             return
         if record.state == "confirmed":
             # The callback came first; nothing is left to wait for.
-            del self._records[delivery]
+            self._remove(delivery)
         else:
             record.state = "waiting"
-            since = self._monotonic() - self._sent.get(delivery, self._monotonic())
-            self._time(delivery, max(0.0, self._timeout - since))
+            mono = self._monotonic()
+            deadline = self._deadline.setdefault(delivery, mono + self._timeout)
+            self._time(delivery, max(0.0, deadline - mono))
         await self._save()
 
     async def gave_up(self, delivery: str, about: mail.About, outcome: str) -> None:
@@ -260,7 +281,7 @@ class Callbacks:
         """
         record = self._records.get(delivery)
         if record is not None and record.state == "confirmed":
-            del self._records[delivery]
+            self._remove(delivery)
             await self._save()
             return
         if record is not None:
@@ -273,8 +294,8 @@ class Callbacks:
         """Forget deliveries the sender dropped, or that no longer expect a callback."""
         changed = False
         for delivery in deliveries:
-            if self._records.pop(delivery, None) is not None:
-                self._cancel(delivery)
+            if delivery in self._records:
+                self._remove(delivery)
                 changed = True
         if changed:
             self._save_soon()
@@ -306,8 +327,7 @@ class Callbacks:
             # Called back between tries: the sender sees this before its next one.
             record.state = "confirmed"
         else:
-            del self._records[record.delivery]
-            self._cancel(record.delivery)
+            self._remove(record.delivery)
         if said == "failed":
             self._raise(mail.callback_failed(about, reason, at=at, late=late))
         elif late:
@@ -316,7 +336,6 @@ class Callbacks:
         return True
 
     def _find(self, token: str) -> Record | None:
-        now = self._clock()
         found = None
         # Every record is compared, in constant time, so the time taken says nothing
         # about which token was close.
@@ -325,9 +344,16 @@ class Callbacks:
                 found = record
         if found is None or found.state == "confirmed":
             return None
-        if now > found.expires_at + LATE_WINDOW:
+        deadline = self._deadline.get(found.delivery)
+        if deadline is not None and self._monotonic() > deadline + LATE_WINDOW.total_seconds():
             return None
         return found
+
+    def _remove(self, delivery: str) -> None:
+        self._records.pop(delivery, None)
+        self._sent.pop(delivery, None)
+        self._deadline.pop(delivery, None)
+        self._cancel(delivery)
 
     def _time(self, delivery: str, seconds: float) -> None:
         self._cancel(delivery)
@@ -415,6 +441,16 @@ class Callbacks:
                     self._save_warned = True
             else:
                 self._save_warned = False
+
+    async def flush(self) -> None:
+        """Wait for the saves already under way.
+
+        The poller calls this before it saves the outbox, so a record the sender
+        dropped is off disk before its delivery is: a restart between the two then
+        never takes a delivery that was never sent for one that was answered.
+        """
+        if self._saves:
+            await asyncio.gather(*list(self._saves), return_exceptions=True)
 
     async def aclose(self) -> None:
         """Stop the timers and finish any save under way."""

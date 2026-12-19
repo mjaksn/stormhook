@@ -1,4 +1,5 @@
 import asyncio
+import email.utils
 import json
 import logging
 import os
@@ -42,6 +43,7 @@ from stormhook.callbacks import (
 )
 from stormhook.delivery import Sender
 from stormhook.poller import AlertsPoller
+from stormhook.storage import write_atomic
 
 # Invented, like everything here.
 BASE = "http://192.0.2.10:5002"
@@ -120,6 +122,25 @@ def asgi(poller: AlertsPoller) -> httpx2.AsyncClient:
     )
 
 
+def write_records(
+    data_dir: Path, expires_at: datetime, ids: tuple[str, ...] = (DLV,), state: str = "waiting"
+) -> None:
+    records = [
+        {
+            "delivery": d,
+            "trigger": "tornado-warning",
+            "trigger_name": "Tornado warning",
+            "transition": "started",
+            "item": ITEM,
+            "target": "ha-tornado",
+            "state": state,
+            "expires_at": expires_at.isoformat(),
+        }
+        for d in ids
+    ]
+    (data_dir / CALLBACKS_FILE).write_text(json.dumps({"records": records}), encoding="utf-8")
+
+
 def states(data_dir: Path) -> list[str] | None:
     path = data_dir / CALLBACKS_FILE
     if not path.exists():
@@ -158,7 +179,40 @@ def test_a_key_file_without_a_key_stops_stormhook_by_name(data_dir: Path) -> Non
     assert stopped.value.code == "stormhook: callback.key does not hold a 32-byte key in hex"
 
 
+def test_a_key_that_cannot_be_saved_lasts_the_run(
+    data_dir: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A read-only or full data directory: stormhook ran before callbacks, so it still runs.
+    def refuse(path: Path, text: str, *, private: bool) -> None:
+        raise PermissionError(f"denied writing {path}")
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", refuse)
+    key = load_key(data_dir)
+    assert len(key) == 32
+    assert not (data_dir / KEY_FILE).exists()
+    assert [r.getMessage() for r in caplog.records] == [
+        "Could not save callback.key (PermissionError); callbacks due at a restart will not"
+        " be taken"
+    ]
+    poller_for(data_dir, answering(), Target())
+
+
 # The payload
+
+
+@pytest.mark.anyio
+async def test_a_base_url_ending_in_a_slash_makes_no_double_slash(
+    data_dir: Path, target: Target
+) -> None:
+    text = CONFIG_TOML.replace(*EXPECT) + CALLBACKS.replace(f'"{BASE}"', f'"{BASE}/"')
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    (sent,) = target.bodies
+    url = sent["delivery"]["callback"]["url"]
+    assert url == f"{BASE}/callbacks/{token(data_dir, sent['delivery']['id'])}"
 
 
 @pytest.mark.anyio
@@ -323,14 +377,15 @@ async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir
 
 @pytest.mark.anyio
 async def test_a_late_callback_counts_for_a_day_and_no_longer(data_dir: Path) -> None:
-    wall = [NOW]
+    # Counted on the monotonic clock, which NTP putting the wall clock right cannot move.
+    mono = [0.0]
     poller = poller_for(data_dir, answering(), Target())
-    poller.callbacks = callbacks = callbacks_in(data_dir, timeout=0.05, clock=lambda: wall[0])
+    poller.callbacks = callbacks = callbacks_in(data_dir, timeout=0.05, monotonic=lambda: mono[0])
     await answered(callbacks)
     await settle(lambda: callbacks.missed == 1)
-    wall[0] = NOW + timedelta(hours=23)
+    mono[0] = 23 * 3600.0
     assert callbacks.known(token(data_dir))
-    wall[0] = NOW + timedelta(hours=24, minutes=1)
+    mono[0] = 24 * 3600.0 + 60
     async with asgi(poller) as client:
         assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
     await poller.aclose()
@@ -382,6 +437,36 @@ async def test_a_callback_between_tries_stops_them(
         [] if said == "succeeded" else ["trigger tornado-warning's automation failed"]
     )
     assert "called back, so it is not sent again" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_callback_during_the_save_before_a_retry_stops_it(
+    data_dir: Path, target: Target
+) -> None:
+    callbacks = callbacks_in(data_dir)
+    target.answer(503)
+    saves = 0
+
+    async def save() -> None:
+        # The second save is the one before the second try.
+        nonlocal saves
+        saves += 1
+        if saves == 2:
+            assert await callbacks.receive(token(data_dir), "succeeded", None)
+
+    sender = Sender(
+        expecting(data_dir),
+        save=save,
+        client=client_for(target),
+        sleep=Sleeps(),
+        callbacks=callbacks,
+    )
+    sender.add([delivery()])
+    await drain(sender)
+    await callbacks.aclose()
+    assert saves >= 2
+    assert len(target.requests) == 1
+    assert callbacks.records == []
 
 
 @pytest.mark.anyio
@@ -586,20 +671,23 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("state", "pending", "hours", "emailed"),
+    ("state", "pending", "hours", "left", "emailed"),
     [
         # Confirmed, and the outbox has let it go since: nothing left to do.
-        ("confirmed", False, 0, []),
+        ("confirmed", False, 0, [], []),
+        # Confirmed, and the outbox still holds it, however long stormhook was down:
+        # kept, so the sender does not send it again.
+        ("confirmed", True, 25, ["confirmed"], []),
+        # To be sent again, which renews the record: kept until then.
+        ("sending", True, 25, ["sending"], []),
         # Missed while down, too long ago to take late: still emailed once.
-        ("waiting", False, 25, ["no callback for trigger tornado-warning"]),
+        ("waiting", False, 25, [], ["no callback for trigger tornado-warning"]),
         # Already emailed as missed, and the late window is over.
-        ("missed", False, 25, []),
-        # To be sent again, which makes a fresh record.
-        ("sending", True, 25, []),
+        ("missed", False, 25, [], []),
     ],
 )
-async def test_a_restart_drops_what_is_done_with(
-    data_dir: Path, state: str, pending: bool, hours: int, emailed: list[str]
+async def test_a_restart_keeps_what_the_outbox_needs_and_drops_what_is_done_with(
+    data_dir: Path, state: str, pending: bool, hours: int, left: list[str], emailed: list[str]
 ) -> None:
     # Long enough that a record left waiting is still waiting when this run stops.
     before = callbacks_in(data_dir, timeout=0.3)
@@ -618,9 +706,48 @@ async def test_a_restart_drops_what_is_done_with(
     )
     after.start([DLV] if pending else [])
     await after.aclose()
-    assert after.records == []
-    assert states(data_dir) == []
+    assert [r.state for r in after.records] == left
+    assert states(data_dir) == left
     assert [e.title for e in reported] == emailed
+
+
+@pytest.mark.anyio
+async def test_a_restart_times_the_waits_by_the_clock_the_poller_trusts(data_dir: Path) -> None:
+    # Due ten minutes ago by the true time. The system clock is two days behind, as a
+    # Pi's can be before NTP syncs; the API's Date header has the true time.
+    write_records(data_dir, NOW - timedelta(minutes=10))
+    date = email.utils.format_datetime(NOW, usegmt=True)
+    poller = poller_for(
+        data_dir,
+        lambda request: httpx2.Response(200, json=collection(), headers={"Date": date}),
+        Target(),
+        now=NOW - timedelta(days=2),
+    )
+    await asyncio.sleep(0.05)
+    # Nothing is timed before the first good poll.
+    assert poller.callbacks.missed == 0
+    await poller.poll_once()
+    await settle(lambda: poller.callbacks.missed == 1)
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_dropped_record_is_off_disk_before_the_outbox_lets_its_delivery_go(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    poller = poller_for(data_dir, answering(), Target())
+    await poller.callbacks.sending(DLV, ABOUT, NOW)
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        time.sleep(0.2)
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    poller.callbacks.dropped([DLV])
+    await poller._save()
+    # Were the outbox on disk first, a restart would take the record for an answer.
+    assert states(data_dir) == []
+    await poller.aclose()
 
 
 @pytest.mark.anyio
@@ -686,21 +813,7 @@ def test_main_keeps_tokens_out_of_the_access_log_it_sets_up(
 def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
     # Through the real server: TestClient writes no access log, so it could not tell.
     key = load_key(data_dir)
-    later = (NOW + timedelta(hours=1)).isoformat()
-    records = [
-        {
-            "delivery": d,
-            "trigger": "tornado-warning",
-            "trigger_name": "Tornado warning",
-            "transition": "started",
-            "item": ITEM,
-            "target": "ha-tornado",
-            "state": "waiting",
-            "expires_at": later,
-        }
-        for d in (DLV, OTHER)
-    ]
-    (data_dir / CALLBACKS_FILE).write_text(json.dumps({"records": records}), encoding="utf-8")
+    write_records(data_dir, NOW + timedelta(hours=1), (DLV, OTHER))
     poller = poller_for(data_dir, answering(), Target(), interval=3600)
     server = uvicorn.Server(uvicorn.Config(create_app(poller), host="127.0.0.1", port=0))
     redact_access_log()

@@ -122,7 +122,8 @@ Two collisions to keep straight:
   read is not taken as a change: the state is kept, and a move made at the same time
   shows only as the old point's alerts ending. It also holds `callback.key`, the key
   callback tokens are made with, made at the first start and owner-only; one that cannot
-  be read stops stormhook, since a new key would turn away every callback still due. And
+  be read stops stormhook, since a new key would turn away every callback still due. A
+  new key that cannot be saved is used for that run only, with a warning. And
   `callbacks.json`, owner-only, the deliveries whose callback is still awaited or still
   taken late.
 - **The HTTP client is `httpx2`**, for polling and for deliveries: async, with
@@ -172,7 +173,9 @@ Two collisions to keep straight:
     sends a short all-clear after the failure email; a late failure sends a follow-up
     with its reason. What is awaited is kept in `callbacks.json`, so a restart neither
     forgets a wait nor turns away its callback, and one whose timeout passed while
-    stormhook was stopped is emailed at start.
+    stormhook was stopped is emailed at the first good poll, whose time can be trusted.
+    Within a run every deadline counts on the monotonic clock, so NTP putting the clock
+    right moves none of them.
   - The receiver has to be able to reach stormhook's callback endpoint, which is the
     service's one inbound surface besides its own UI and health check.
 - **The failure email covers three things**: a callback that was missed or reported a
@@ -368,7 +371,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 463 passed on Linux; 453 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 469 passed on Linux; 459 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
