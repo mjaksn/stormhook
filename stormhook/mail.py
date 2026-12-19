@@ -214,6 +214,7 @@ def send(
     smtp: smtplib.SMTP | None = None
     lock = threading.Lock()
     late = False
+    sent = False
 
     def cut_off() -> None:
         nonlocal late
@@ -256,7 +257,12 @@ def send(
             if account.username is not None and account.password is not None:
                 connected.login(account.username, account.password.get_secret_value())
             connected.send_message(message)
+            sent = True
     except Exception as e:
+        if sent:
+            # The server took the message; only the goodbye failed. Trying again
+            # would send it twice.
+            return
         if late:
             raise TimeoutError from e
         raise

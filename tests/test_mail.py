@@ -418,8 +418,9 @@ async def test_stopping_with_reports_not_yet_sent_says_so(
 class SmtpServerStub:
     """A minimal SMTP server on localhost: takes one message and keeps it."""
 
-    def __init__(self) -> None:
-        """Listen on a free port."""
+    def __init__(self, quit_reply: str = "221 bye") -> None:
+        """Listen on a free port; answer QUIT with ``quit_reply``."""
+        self.quit_reply = quit_reply
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         self.commands: list[str] = []
@@ -449,7 +450,7 @@ class SmtpServerStub:
                     self.data = "".join(lines)
                     say("250 queued")
                 elif verb == "QUIT":
-                    say("221 bye")
+                    say(self.quit_reply)
                     return
                 else:
                     say("250 ok")
@@ -1038,3 +1039,21 @@ async def test_an_undated_answer_keeps_the_api_time_while_the_system_clock_is_of
     assert back.detail.endswith(
         "The last successful fetch before that was at 2026-12-05 23:12 UTC, 18 minutes earlier."
     )
+
+
+def test_a_message_the_server_took_is_sent_even_if_its_goodbye_fails() -> None:
+    stub = SmtpServerStub(quit_reply="421 closing")
+    message = mail.compose([], account(), now=NOW, test=True)
+    try:
+        mail.send(
+            message,
+            SmtpServer.model_validate(
+                {"smtp_host": "127.0.0.1", "smtp_port": stub.port, "security": "none"}
+            ),
+            account(login=False),
+        )
+    finally:
+        stub.listener.close()
+        stub.thread.join(5)
+    assert stub.commands[-1] == "QUIT"
+    assert "Subject: stormhook: test email" in stub.data
