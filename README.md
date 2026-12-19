@@ -28,6 +28,15 @@ docker build -t stormhook .
 docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
+With `[email]` set in both files, stormhook emails the address in `secrets.toml` when
+NWS alerts go stale and again when they are current. To check the email settings, send
+a test email; it says whether that worked and exits:
+
+```
+stormhook --test-email --data-dir .
+docker run --rm --volume stormhook-data:/data stormhook --test-email
+```
+
 The configuration is two files in the data directory: `config.toml`, which holds
 nothing secret, and `secrets.toml`, which holds the location, webhook URLs and email
 credentials. Neither has to exist for a first run. The same directory holds
@@ -45,7 +54,8 @@ the contact address is not set, it answers 503 with `"status": "not polling"`. I
 alert polling ever stops, it answers 503 with `"status": "polling stopped"` and
 stormhook exits with an error, which is what the restart policy above acts on; Docker
 does not restart a container for failing its health check alone. stormhook also exits
-with an error if the server never starts.
+with an error if the server never starts. The answer also counts `failed_deliveries`
+and, with email set up, `failed_emails`; neither changes the status.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
 NTP first syncs, so once the system clock is more than five minutes from the time the

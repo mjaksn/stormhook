@@ -370,6 +370,9 @@ oldest first, so an outage is one email. It is plain text, with each event's tim
 UTC, and never carries the location, a target URL, a callback token or the contact
 address. A send that fails is tried again after one minute and after five more; one that
 still fails is logged by its error's type and counted in `/health` as `failed_emails`.
+The all-clear says when the last good fetch before the source went stale was, since an
+outage that took the source out of reach may have kept the stale email from going.
+Reports wait in memory, so a restart drops those not yet sent, with a log line.
 Staleness is checked after each poll and every 30 seconds besides, so a poll that hangs
 is still reported. `stormhook --test-email` sends one test email with the saved
 settings, says whether it worked, and exits.

@@ -169,10 +169,13 @@ Two collisions to keep straight:
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery. An email
   goes a minute after the first event, carrying every event in that minute. A source
-  that is current again after going stale gets an all-clear, batched the same way. A
-  send that fails is tried again after one minute and after five more; one that still
-  fails is logged and counted in `/health` as `failed_emails`, which does not change its
-  status. An email never carries the location, a target URL, a callback token or the
+  that is current again after going stale gets an all-clear, batched the same way,
+  saying when the last good fetch before it was: an outage that took the source out of
+  reach often takes the mail server too, so the stale email may never have gone. A send
+  that fails is tried again after one minute and after five more; one that still fails
+  is logged and counted in `/health` as `failed_emails`, which does not change its
+  status. Reports wait in memory, so a restart drops those not yet sent, with a log
+  line. An email never carries the location, a target URL, a callback token or the
   contact address. `stormhook --test-email` sends one test email with the saved
   settings, says whether it worked, and exits.
 - **The callback timeout, the email destination and the SMTP settings are global**,
@@ -361,7 +364,7 @@ only).
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and alert state in the current directory; `--data-dir` names another |
-| Test email | `stormhook --test-email` | on 2026-12-18, with `security = "none"` against a stand-in SMTP server on localhost: sent, exit 0, no address printed |
+| Test email | `stormhook --test-email`, or `docker run --rm --volume stormhook-data:/data stormhook --test-email` | on 2026-12-18, both with `security = "none"` against a stand-in SMTP server (the image's on a Docker network, with the data directory bound to `/data`): sent, exit 0, no address printed |
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
