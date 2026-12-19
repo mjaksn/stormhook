@@ -1048,6 +1048,31 @@ def test_the_poller_tells_callback_times_by_the_clock_it_trusts(data_dir: Path) 
     assert poller.callbacks.event_clock == poller.trusted_now
 
 
+# Written by stormhook as it was before callback records named their source, at commit
+# 6337e45, from the invented values here: an alert saved for delivery, and its callback
+# record written just before the first try, as a stop at that moment leaves them.
+SAVED = Path(__file__).parent / "saved" / "before-sources"
+
+
+@pytest.mark.anyio
+async def test_files_saved_before_sources_were_named_still_load(
+    data_dir: Path, target: Target
+) -> None:
+    for saved in SAVED.iterdir():
+        (data_dir / saved.name).write_bytes(saved.read_bytes())
+    poller = poller_for(data_dir, answering(collection(feature([TOR]))), target)
+    assert [(d.id, d.transition) for d in poller.sender.pending] == [(DLV, "started")]
+    assert [(r.delivery, r.source) for r in poller.callbacks.records] == [(DLV, "nws.alerts")]
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.callbacks.flush()
+    await poller.aclose()
+    # The saved delivery goes once, under its own id, and nothing starts the alert again.
+    assert [(b["transition"], b["delivery"]["id"]) for b in target.bodies] == [("started", DLV)]
+    assert target.bodies[0]["delivery"]["callback"]["url"].endswith(token(data_dir, DLV))
+    assert states(data_dir) == ["waiting"]
+
+
 # More than one source
 
 
