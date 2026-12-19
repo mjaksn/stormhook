@@ -391,6 +391,35 @@ def test_memory_of_an_item_no_longer_tracked_is_dropped(data_dir: Path) -> None:
 # The payload
 
 
+# The tornado trigger's id, given to a forecast trigger that reports only starts.
+TO_FORECAST = (
+    'name = "Tornado warning"\ntarget = "ha-tornado"\nreport = ["started", "updated", "ended"]\n'
+    'source = "nws.alerts"\nevents = ["Tornado Warning"]',
+    'name = "Freeze"\ntarget = "ha-tornado"\nreport = ["started"]\nsource = "nws.forecast"\n'
+    'metric = "min_temperature"\nbelow = 32\nwithin_hours = 24',
+)
+
+
+def test_a_trigger_now_reading_another_source_ends_alerts_as_it_was_configured(
+    data_dir: Path,
+) -> None:
+    triggers = settings_with(data_dir, replace=TO_FORECAST).config.triggers
+    assert [t.source for t in triggers] == ["nws.forecast"]
+    item = alert()
+    sent = memory({item.id: "ha-tornado"})
+    # Gone from NWS alerts: the alert's own end still goes where it was set to.
+    real, _ = plan([Change("ended", item, "expired")], {}, sent, triggers)
+    assert [(d.transition, d.end_reason, d.trigger_name) for d in real] == [
+        ("ended", "expired", "Tornado warning")
+    ]
+    # Still in force: the trigger's own end, and nothing started by the new one.
+    deliveries, sent = plan([], {item.id: item}, sent, triggers)
+    assert [(d.transition, d.end_reason, d.trigger_name) for d in deliveries] == [
+        ("ended", "trigger_changed", "Tornado warning")
+    ]
+    assert sent == {}
+
+
 def test_the_payload_is_the_documented_shape_in_utc() -> None:
     # Central time, as the NWS writes it; the payload gives UTC.
     central = timezone(timedelta(hours=-6))
@@ -582,6 +611,22 @@ async def test_order_is_kept_per_item_and_a_stuck_one_holds_up_nothing_else(
 # With the poller
 
 
+@pytest.mark.anyio
+async def test_a_start_for_a_trigger_now_reading_another_source_is_dropped(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = settings_with(data_dir, replace=TO_FORECAST)
+    sender = Sender(settings, save=nothing, client=client_for(target))
+    sender.add([delivery()])
+    await drain(sender)
+    await sender.aclose()
+    assert target.requests == []
+    assert (
+        "Dropped delivery dlv_invented0000000000000: trigger tornado-warning now reads"
+        " another source"
+    ) in caplog.text
+
+
 def poller_for(
     data_dir: Path,
     feed: Callable[[httpx2.Request], httpx2.Response],
@@ -720,7 +765,7 @@ def test_health_counts_failed_deliveries(data_dir: Path) -> None:
     # Mocked both ways and polling once an hour, so nothing leaves the machine.
     poller = poller_for(data_dir, answering(), Target(), interval=3600)
     poller.sender.failed = 2
-    with TestClient(create_app(poller)) as client:
+    with TestClient(create_app(poller.service)) as client:
         answer = client.get("/health").json()
     assert answer["failed_deliveries"] == 2
     assert answer["status"] == "ok"
@@ -737,7 +782,7 @@ async def test_a_sender_that_dies_stops_the_poller_with_its_own_error(
 
     monkeypatch.setattr(poller.sender, "run", boom)
     with pytest.raises(LookupError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
 
 

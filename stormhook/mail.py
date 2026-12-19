@@ -298,7 +298,7 @@ class Mailer:
         self._server = server
         self._account = account
         self._send = send
-        # Stamps each email's Date; the poller replaces it with the time it trusts.
+        # Stamps each email's Date; the service replaces it with the time it trusts.
         self.clock = clock
         self._sleep = sleep
         self._gather = gather

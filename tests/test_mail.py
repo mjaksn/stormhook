@@ -605,7 +605,7 @@ async def test_the_poller_reports_staleness_and_recovery_to_the_mailer(
         mailer=recorder,
     )
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     assert [e.title for e in recorder.reported] == [
         "NWS alerts are stale",
@@ -640,7 +640,7 @@ async def test_alerts_turn_stale_and_are_reported_while_a_poll_hangs(data_dir: P
         mailer=recorder,
     )
     poller.watch_seconds = 0.01
-    running = asyncio.create_task(poller.run())
+    running = asyncio.create_task(poller.service.run())
     await asyncio.wait_for(hung.wait(), 5)
     elapsed[0] = 3600.0
     await settle(lambda: recorder.reported)
@@ -663,7 +663,7 @@ def test_health_counts_emails_that_could_not_be_sent(data_dir: Path) -> None:
         interval=0.01,
         mailer=recorder,
     )
-    with TestClient(create_app(poller)) as http:
+    with TestClient(create_app(poller.service)) as http:
         health = http.get("/health")
     assert health.status_code == 200
     assert health.json()["failed_emails"] == 2
@@ -679,24 +679,24 @@ def test_health_says_nothing_of_email_when_it_is_not_set_up(data_dir: Path) -> N
         client=httpx2.AsyncClient(transport=httpx2.MockTransport(feed)),
         interval=0.01,
     )
-    with TestClient(create_app(poller)) as http:
+    with TestClient(create_app(poller.service)) as http:
         assert "failed_emails" not in http.get("/health").json()
 
 
 # From the command line
 
 
-def test_the_poller_gets_a_mailer_once_email_is_set_up(data_dir: Path) -> None:
-    poller = cli.make_poller(config.load(data_dir), data_dir)
-    assert poller is not None
-    assert isinstance(poller.mailer, mail.Mailer)
+def test_the_service_gets_a_mailer_once_email_is_set_up(data_dir: Path) -> None:
+    service = cli.make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert isinstance(service.mailer, mail.Mailer)
     (data_dir / config.CONFIG_FILE).write_text(
         CONFIG_TOML.split("[email]")[0] + "[[targets]]" + CONFIG_TOML.split("[[targets]]", 1)[1],
         encoding="utf-8",
     )
-    poller = cli.make_poller(config.load(data_dir), data_dir)
-    assert poller is not None
-    assert poller.mailer is None
+    service = cli.make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert service.mailer is None
 
 
 def test_a_test_email_is_sent_and_said_to_be(
@@ -788,7 +788,7 @@ async def test_email_times_follow_the_api_while_the_system_clock_is_off(
     )
     assert recorder.clock == poller.trusted_now
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     stale, back = recorder.reported
     assert stale.at == NOW + timedelta(minutes=18)
@@ -832,7 +832,7 @@ async def test_email_times_hold_when_ntp_puts_the_system_clock_right_mid_outage(
         mailer=recorder,
     )
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     (stale,) = recorder.reported
     assert stale.at == NOW + timedelta(minutes=18)
@@ -1031,7 +1031,7 @@ async def test_an_undated_answer_keeps_the_api_time_while_the_system_clock_is_of
         mailer=recorder,
     )
     with pytest.raises(asyncio.CancelledError):
-        await poller.run()
+        await poller.service.run()
     await poller.aclose()
     stale, back = recorder.reported
     assert stale.at == NOW + timedelta(minutes=24)

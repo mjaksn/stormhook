@@ -375,7 +375,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 486 passed on Linux; 476 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 500 passed on Linux; 490 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -404,7 +404,7 @@ invented values (example.com hosts, made-up webhook ids, a public place rather t
 home) and check, among the rules, that no secret reaches an error message, a `repr` or
 `config.toml`. The start-up tests run `python -m stormhook` as a subprocess only where
 it exits before serving (a bad `--data-dir`, an invalid file), and call `load_settings`
-and `make_poller` directly, checking that the log names what is missing and never a
+and `make_service` directly, checking that the log names what is missing and never a
 value. The exit paths after that (polling stopped, Ctrl-C, a server that never started,
 what the application is told about triggers) run `main` in the test process with a
 stand-in for `uvicorn.Server`; one runs it through the real uvicorn server with an
@@ -430,9 +430,14 @@ security setting decides how TLS is used. The callback tests (`tests/test_callba
 post to the endpoint through httpx2's ASGI transport, run the waits with timeouts of a
 fraction of a second and an injected wall clock, check that no token, reason or address
 reaches the log, and send one request of each kind through the real uvicorn server to
-check that its access log holds no token. Async tests use anyio's pytest plugin, which
-comes with anyio; they check that the coordinates, the contact address and the API's URL
-never reach the log, on success or failure.
+check that its access log holds no token; with a second source's outbox beside the
+alerts', they check that each source's callbacks are timed and let go only by its own
+polls and saves, and that the first poll times those of a source no poller reads,
+leaving any its outbox may still send. The service tests (`tests/test_service.py`) run
+stand-in sources, to check that one ending stops the others with its error and that
+closing reaches every source even when one fails. Async tests use anyio's pytest plugin,
+which comes with anyio; they check that the coordinates, the contact address and the
+API's URL never reach the log, on success or failure.
 
 ## Secrets in code
 

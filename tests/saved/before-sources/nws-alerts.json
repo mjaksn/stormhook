@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "items": {
+    "KOUN.TO.W.0042.2026": {
+      "source": "nws.alerts",
+      "id": "KOUN.TO.W.0042.2026",
+      "event": "Tornado Warning",
+      "significance": "warning",
+      "headline": "Tornado Warning issued by NWS Example",
+      "severity": "Extreme",
+      "urgency": "Immediate",
+      "certainty": "Observed",
+      "issued_at": "2026-12-05T22:47:00Z",
+      "expires_at": "2026-12-05T23:45:00Z",
+      "ends_at": "2026-12-05T23:45:00Z",
+      "office": "KOUN",
+      "area": "Example County, OK",
+      "description": "An invented storm over an invented town.",
+      "instruction": "Take shelter.",
+      "tags": {
+        "tornado_detection": null,
+        "max_hail_size_in": null,
+        "max_wind_gust_mph": null
+      },
+      "vtec_action": "NEW",
+      "message_id": "urn:oid:2.49.0.1.840.0.test001.001.1",
+      "url": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.test001.001.1"
+    }
+  },
+  "ended": {},
+  "waiting": {},
+  "outbox": [
+    {
+      "id": "dlv_invented0000000000000",
+      "trigger": "tornado-warning",
+      "target": "ha-tornado",
+      "transition": "started",
+      "item": {
+        "source": "nws.alerts",
+        "id": "KOUN.TO.W.0042.2026",
+        "event": "Tornado Warning",
+        "significance": "warning",
+        "headline": "Tornado Warning issued by NWS Example",
+        "severity": "Extreme",
+        "urgency": "Immediate",
+        "certainty": "Observed",
+        "issued_at": "2026-12-05T22:47:00Z",
+        "expires_at": "2026-12-05T23:45:00Z",
+        "ends_at": "2026-12-05T23:45:00Z",
+        "office": "KOUN",
+        "area": "Example County, OK",
+        "description": "An invented storm over an invented town.",
+        "instruction": "Take shelter.",
+        "tags": {
+          "tornado_detection": null,
+          "max_hail_size_in": null,
+          "max_wind_gust_mph": null
+        },
+        "vtec_action": "NEW",
+        "message_id": "urn:oid:2.49.0.1.840.0.test001.001.1",
+        "url": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.840.0.test001.001.1"
+      },
+      "end_reason": null,
+      "trigger_name": "Tornado warning",
+      "attempts": 0,
+      "in_flight": false
+    }
+  ],
+  "sent": {
+    "tornado-warning": {
+      "name": "Tornado warning",
+      "report": [
+        "started",
+        "updated",
+        "ended"
+      ],
+      "items": {
+        "KOUN.TO.W.0042.2026": {
+          "target": "ha-tornado",
+          "expects_end": true
+        }
+      }
+    }
+  }
+}

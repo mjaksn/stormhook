@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "delivery": "dlv_invented0000000000000",
+      "trigger": "tornado-warning",
+      "trigger_name": "Tornado warning",
+      "transition": "started",
+      "item": "Tornado Warning KOUN.TO.W.0042.2026",
+      "target": "ha-tornado",
+      "state": "sending",
+      "expires_at": "2026-12-05T23:00:30Z",
+      "answered": true
+    }
+  ]
+}

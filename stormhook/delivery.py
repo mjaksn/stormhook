@@ -29,7 +29,9 @@ import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 
 from stormhook import mail
-from stormhook.config import NwsAlertsTrigger, Settings, Transition
+from stormhook.clock import stamp
+from stormhook.config import NwsAlertsTrigger, Settings, Transition, Trigger
+from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem
 from stormhook.tracking import Change, EndReason
 
@@ -54,6 +56,8 @@ log = logging.getLogger("stormhook.delivery")
 for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
+# What a delivery is about: an item from one source, which its ``source`` names.
+Item = AlertItem
 # Why an item ended for a trigger: the alert's own end, or a change to the trigger
 # (pointed elsewhere, disabled, removed or no longer watching the event).
 DeliveryEndReason = EndReason | Literal["trigger_changed"]
@@ -101,10 +105,6 @@ def new_id() -> str:
     return "dlv_" + secrets.token_urlsafe(15)
 
 
-def _stamp(value: datetime) -> str:
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 class Delivery(BaseModel):
     """One transition for one trigger, kept until its target has answered or refused.
 
@@ -120,7 +120,7 @@ class Delivery(BaseModel):
     trigger: str
     target: str
     transition: Transition
-    item: AlertItem
+    item: Item
     end_reason: DeliveryEndReason | None = None
     # As it was when planned, for a trigger removed before the delivery is made.
     trigger_name: str = ""
@@ -146,14 +146,11 @@ def body(
 ) -> dict[str, Any]:
     """Return the JSON payload for one attempt at ``delivery``.
 
-    Every time is UTC with a ``Z``; the item's own times are converted from the
-    offsets the NWS gives them. The configured location is not in it. ``callback`` is
-    the callback's URL and deadline, for a trigger that expects one.
+    Every time is UTC with a ``Z``; the item gives its own fields, its times converted
+    the same way. The configured location is not in it. ``callback`` is the callback's
+    URL and deadline, for a trigger that expects one.
     """
-    item = delivery.item.model_dump(mode="json")
-    for name in ("issued_at", "expires_at", "ends_at"):
-        value = getattr(delivery.item, name)
-        item[name] = None if value is None else _stamp(value)
+    item = delivery.item.payload()
     if delivery.transition == "ended":
         item["end_reason"] = delivery.end_reason
     return {
@@ -161,7 +158,7 @@ def body(
         "delivery": {
             "id": delivery.id,
             "attempt": delivery.attempts,
-            "sent_at": _stamp(sent_at),
+            "sent_at": stamp(sent_at),
             "test": False,
             "callback": callback,
         },
@@ -171,17 +168,26 @@ def body(
     }
 
 
-def _matches(trigger: NwsAlertsTrigger, item: AlertItem) -> bool:
-    return item.event.casefold() in {e.casefold() for e in trigger.events}
+def _matches(trigger: Trigger, item: Item) -> bool:
+    """Whether ``trigger`` watches ``item`` now. A trigger on another source never does."""
+    if isinstance(trigger, NwsAlertsTrigger):
+        return item.event.casefold() in {e.casefold() for e in trigger.events}
+    return False
 
 
 def plan(
     changes: Iterable[Change],
-    tracked: Mapping[str, AlertItem],
+    tracked: Mapping[str, Item],
     sent: Sent,
-    triggers: Iterable[object],
+    triggers: Iterable[Trigger],
+    *,
+    source: str = nws_alerts.SOURCE,
 ) -> tuple[list[Delivery], Sent]:
     """Turn one poll's changes into deliveries, and update each trigger's memory.
+
+    ``changes``, ``tracked`` and ``sent`` are one source's, which ``source`` names;
+    only the triggers that read it take part, and a trigger that now reads another
+    source counts as gone from this one.
 
     A trigger starts for an item when the item first matches it while it delivers,
     and that includes an item already in force when the trigger is added, enabled or
@@ -198,7 +204,7 @@ def plan(
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
-    configured = {t.id: t for t in triggers if isinstance(t, NwsAlertsTrigger)}
+    configured = {t.id: t for t in triggers if t.source == source}
     active = [t for t in configured.values() if t.enabled]
     memory: Sent = {}
     out: list[Delivery] = []
@@ -209,7 +215,7 @@ def plan(
         reports: bool,
         target: str,
         transition: Transition,
-        item: AlertItem,
+        item: Item,
         reason: DeliveryEndReason | None = None,
     ) -> None:
         if reports:
@@ -257,9 +263,9 @@ def plan(
                 )
 
     def say(
-        trigger: NwsAlertsTrigger,
+        trigger: Trigger,
         transition: Transition,
-        item: AlertItem,
+        item: Item,
         target: str,
         reason: DeliveryEndReason | None = None,
     ) -> None:
@@ -273,13 +279,13 @@ def plan(
             reason,
         )
 
-    def start(trigger: NwsAlertsTrigger, item: AlertItem, mine: dict[str, Opened]) -> None:
+    def start(trigger: Trigger, item: Item, mine: dict[str, Opened]) -> None:
         mine[item.id] = Opened(
             target=trigger.target, expects_end={"started", "ended"} <= set(trigger.report)
         )
         say(trigger, "started", item, trigger.target)
 
-    def stop(trigger: NwsAlertsTrigger, item: AlertItem, opened: Opened) -> None:
+    def stop(trigger: Trigger, item: Item, opened: Opened) -> None:
         # The trigger's own end, while the alert is still in force.
         add(
             trigger.id,
@@ -357,8 +363,8 @@ class Sender:
         """Set up with nothing pending. ``save`` writes the pending list to disk.
 
         ``clock`` stamps each try's ``sent_at``, and with it a callback's deadline; the
-        poller gives the time it trusts. ``callbacks`` hands out callback URLs and is
-        told how each try went, for the triggers that expect a callback.
+        poller gives the service's, the time it trusts. ``callbacks`` hands out callback
+        URLs and is told how each try went, for the triggers that expect a callback.
         """
         self._settings = settings
         self._callbacks = callbacks
@@ -377,7 +383,7 @@ class Sender:
         self._held: set[tuple[str, str, str]] = set()
         # The items in force as of the last good poll, by id, or None before the
         # first: see settle.
-        self._tracked: dict[str, AlertItem] | None = None
+        self._tracked: dict[str, Item] | None = None
         self._busy: set[tuple[str, str, str]] = set()
         self._lanes: set[asyncio.Task[None]] = set()
         self._wake = asyncio.Event()
@@ -402,7 +408,7 @@ class Sender:
         """Queue deliveries. They go out only after the next :meth:`wake`."""
         self._staged.extend(deliveries)
 
-    def settle(self, tracked: Mapping[str, AlertItem], listed: Iterable[str]) -> list[Delivery]:
+    def settle(self, tracked: Mapping[str, Item], listed: Iterable[str]) -> list[Delivery]:
         """Decide what is queued for an item the feed has not just shown in force.
 
         Called at each good poll, before :meth:`wake`. ``tracked`` holds the items in
@@ -495,10 +501,10 @@ class Sender:
         finally:
             self._busy.discard(lane)
 
-    def _trigger(self, delivery: Delivery) -> object:
+    def _trigger(self, delivery: Delivery) -> Trigger | None:
         return next((t for t in self._settings.config.triggers if t.id == delivery.trigger), None)
 
-    def _expects(self, trigger: object, delivery: Delivery) -> bool:
+    def _expects(self, trigger: Trigger | None, delivery: Delivery) -> bool:
         """Whether ``delivery`` carries a callback, by ``trigger`` as it is now.
 
         Only while the trigger is enabled and still reports to the delivery's target:
@@ -507,23 +513,24 @@ class Sender:
         """
         return (
             self._callbacks is not None
-            and isinstance(trigger, NwsAlertsTrigger)
+            and trigger is not None
+            and trigger.source == delivery.item.source
             and trigger.expect_callback
             and trigger.enabled
             and trigger.target == delivery.target
         )
 
-    def _about(self, delivery: Delivery, trigger: object) -> mail.About:
+    def _about(self, delivery: Delivery, trigger: Trigger | None) -> mail.About:
         name = getattr(trigger, "name", None) or delivery.trigger_name or delivery.trigger
         return mail.About(
             delivery.trigger,
             name,
             delivery.transition,
-            f"{delivery.item.event} {delivery.item.id}",
+            delivery.item.describe(),
             delivery.target,
         )
 
-    async def _gave_up(self, delivery: Delivery, trigger: object, outcome: str) -> None:
+    async def _gave_up(self, delivery: Delivery, trigger: Trigger | None, outcome: str) -> None:
         if self._callbacks is not None:
             await self._callbacks.gave_up(delivery.id, self._about(delivery, trigger), outcome)
 
@@ -597,7 +604,12 @@ class Sender:
             if expects and self._callbacks is not None:
                 # Its record is on disk before the request too, so a restart still
                 # takes the callback for it.
-                await self._callbacks.sending(delivery.id, self._about(delivery, trigger), sent_at)
+                await self._callbacks.sending(
+                    delivery.id,
+                    self._about(delivery, trigger),
+                    sent_at,
+                    source=delivery.item.source,
+                )
                 callback = self._callbacks.payload(delivery.id, sent_at)
             # Again just before the request: a poll may have planned the alert's end,
             # or seen it change, and the automation may have called back, during the
@@ -644,7 +656,7 @@ class Sender:
             if await self._stale(delivery, trigger, reached) or await self._confirmed(delivery):
                 return
 
-    async def _stale(self, delivery: Delivery, trigger: object, reached: bool) -> bool:
+    async def _stale(self, delivery: Delivery, trigger: Trigger | None, reached: bool) -> bool:
         """Drop ``delivery`` if it is overtaken or obsolete, and say so.
 
         Overtaken first: a start dropped alone as obsolete would leave its end to go
@@ -652,7 +664,7 @@ class Sender:
         """
         return await self._overtaken(delivery, reached) or await self._obsolete(delivery, trigger)
 
-    async def _obsolete(self, delivery: Delivery, trigger: object) -> bool:
+    async def _obsolete(self, delivery: Delivery, trigger: Trigger | None) -> bool:
         """Drop a start or update the trigger no longer reports there, and say so.
 
         Saved before a restart, perhaps under another configuration, or waiting to be
@@ -670,7 +682,7 @@ class Sender:
             else "is no longer configured"
             if trigger is None
             else "now reads another source"
-            if not isinstance(trigger, NwsAlertsTrigger)
+            if trigger.source != delivery.item.source
             else "is disabled"
             if not trigger.enabled
             else f"no longer reports {delivery.transition}"

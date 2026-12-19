@@ -1,4 +1,4 @@
-"""The HTTP application: a health check, the callback endpoint, and the alerts poller.
+"""The HTTP application: a health check, the callback endpoint, and the polling service.
 
 A callback's token is in its path and is the whole of its authentication. uvicorn's
 access log prints every request's path, so :func:`redact_access_log` rewrites a
@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request, Response
 
 from stormhook import __version__
 from stormhook.callbacks import Said
-from stormhook.poller import AlertsPoller
+from stormhook.service import Service
 
 log = logging.getLogger("stormhook.nws_alerts")
 
@@ -104,21 +104,21 @@ def _report_end(task: asyncio.Task[None]) -> None:
 
 
 def create_app(
-    poller: AlertsPoller | None = None,
+    service: Service | None = None,
     *,
     on_stop: Callable[[], None] | None = None,
     needs_polling: bool = False,
 ) -> FastAPI:
-    """Build the application, running ``poller`` in the background while it serves.
+    """Build the application, running ``service`` in the background while it serves.
 
     If polling ends other than at shutdown, the end is logged, ``/health`` answers
     503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.main`
     passes one that stops the server and exits with an error, which is what a
     container's restart policy acts on; a failing health check alone restarts
     nothing. ``needs_polling`` says a trigger watches NWS alerts, so that running
-    without a poller is reported rather than looking healthy.
+    without a service is reported rather than looking healthy.
 
-    The application can be started once: stopping it closes the poller's client.
+    The application can be started once: stopping it closes the service's clients.
     """
     shutting_down = False
     started = False
@@ -135,13 +135,13 @@ def create_app(
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         nonlocal shutting_down, started
-        if poller is None:
+        if service is None:
             yield
             return
         if started:
-            raise RuntimeError("an application with a poller can be started only once")
+            raise RuntimeError("an application with a service can be started only once")
         started = True
-        task = asyncio.create_task(poller.run(), name="nws-alerts")
+        task = asyncio.create_task(service.run(), name="polling")
         task.add_done_callback(ended)
         app.state.polling = task
         try:
@@ -155,7 +155,7 @@ def create_app(
                 # aimed at this shutdown itself still propagates.
                 await asyncio.gather(task, return_exceptions=True)
             finally:
-                await poller.aclose()
+                await service.aclose()
 
     app = FastAPI(title="stormhook", version=__version__, lifespan=lifespan)
     app.state.polling = None
@@ -166,17 +166,17 @@ def create_app(
 
         It answers 503 once polling has stopped, and while the alerts are stale (no
         successful fetch for longer than ``staleness.nws_alerts_minutes``), since
-        stale alerts look exactly like calm weather. Without a poller it answers 503
+        stale alerts look exactly like calm weather. Without a service it answers 503
         if a trigger watches NWS alerts, which are then not being read, and 200 if
         none does, since there is nothing to stop or go stale.
 
-        With a poller it also counts, since the start, the deliveries that have failed
+        With a service it also counts, since the start, the deliveries that have failed
         (after their retries, or at once for an error a retry cannot fix), the
         callbacks that did not come within the timeout, and, if email is set up, the
         failure emails that could not be sent after their retries. None of them
         changes the status: the service itself is still working.
         """
-        if poller is None and needs_polling:
+        if service is None and needs_polling:
             response.status_code = 503
             return {"status": "not polling", "version": __version__}
         status = "ok"
@@ -184,19 +184,19 @@ def create_app(
         if task is not None and task.done():
             response.status_code = 503
             status = "polling stopped"
-        elif poller is not None and poller.stale:
+        elif service is not None and service.stale:
             response.status_code = 503
             status = "stale"
-        if poller is None:
+        if service is None:
             return {"status": status, "version": __version__}
         body: dict[str, str | int] = {
             "status": status,
             "version": __version__,
-            "failed_deliveries": poller.sender.failed,
-            "missed_callbacks": poller.callbacks.missed,
+            "failed_deliveries": service.failed_deliveries,
+            "missed_callbacks": service.callbacks.missed,
         }
-        if poller.mailer is not None:
-            body["failed_emails"] = poller.mailer.failed
+        if service.mailer is not None:
+            body["failed_emails"] = service.mailer.failed
         return body
 
     @app.post(
@@ -214,13 +214,13 @@ def create_app(
         body. 422 is a body that cannot be read; the token is not used up, so a
         corrected call still counts.
         """
-        if poller is None or not poller.callbacks.known(token):
+        if service is None or not service.callbacks.known(token):
             return Response(status_code=404)
         body = await _read(request)
         said = None if body is None else _said(body)
         if said is None:
             return Response(status_code=422)
-        if not await poller.callbacks.receive(token, *said):
+        if not await service.callbacks.receive(token, *said):
             return Response(status_code=404)
         return Response(status_code=204)
 

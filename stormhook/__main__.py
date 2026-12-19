@@ -16,6 +16,7 @@ from stormhook import __version__, config, mail
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError
 from stormhook.poller import AlertsPoller
+from stormhook.service import Service
 
 # Not 5001, which readerboard uses and which is likely to be on the same Pi.
 DEFAULT_PORT = 5002
@@ -101,11 +102,11 @@ def main(argv: list[str] | None = None) -> None:
         isinstance(t, config.NwsAlertsTrigger) and t.enabled for t in settings.config.triggers
     )
     try:
-        poller = make_poller(settings, args.data_dir)
+        service = make_service(settings, args.data_dir)
     except CallbackKeyError as e:
         # The message names the file, never a key.
         sys.exit(f"stormhook: {e}")
-    app = create_app(poller, on_stop=stop, needs_polling=needs_polling)
+    app = create_app(service, on_stop=stop, needs_polling=needs_polling)
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
     # After the Config, which sets up uvicorn's loggers.
     redact_access_log()
@@ -121,17 +122,19 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("stormhook: the server did not start")
 
 
-def make_poller(settings: config.Settings, directory: Path) -> AlertsPoller | None:
-    """Build the alerts poller, or say why there is none.
+def make_service(settings: config.Settings, directory: Path) -> Service | None:
+    """Build the service with its alerts poller, or say why there is none.
 
-    No source is polled without both a location and a contact address. The poller
+    No source is polled without both a location and a contact address. The service
     sends the failure email if email is set up. A ``callback.key`` that cannot be used
     raises :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling NWS alerts until a location and a contact address are set")
         return None
-    return AlertsPoller(settings, directory, mailer=make_mailer(settings))
+    service = Service(settings, directory, mailer=make_mailer(settings))
+    AlertsPoller(settings, directory, service=service)
+    return service
 
 
 def make_mailer(settings: config.Settings) -> mail.Mailer | None:
