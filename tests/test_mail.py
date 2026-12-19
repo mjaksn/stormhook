@@ -240,7 +240,9 @@ async def test_events_within_the_minute_go_as_one_email(
 ) -> None:
     caplog.set_level(logging.INFO, logger="stormhook")
     sends, waits = Sends(), Waits()
-    mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
+    mailer = mail.Mailer(
+        server(), account(), send=sends, sleep=waits, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
     running = asyncio.create_task(mailer.run())
     mailer.report(mail.stale("NWS alerts", 10, at=NOW))
     await asyncio.wait_for(waits.gathering.wait(), 5)
@@ -261,7 +263,9 @@ async def test_events_within_the_minute_go_as_one_email(
 async def test_an_event_reported_while_one_is_sent_goes_in_the_next() -> None:
     sends, waits = Sends(), Waits()
     waits.open.set()
-    mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
+    mailer = mail.Mailer(
+        server(), account(), send=sends, sleep=waits, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
     first = mail.stale("NWS alerts", 10, at=NOW)
     second = mail.current("NWS alerts", at=NOW, last=None)
 
@@ -283,12 +287,49 @@ async def test_an_event_reported_while_one_is_sent_goes_in_the_next() -> None:
 
 
 @pytest.mark.anyio
+async def test_an_event_waits_a_minute_from_itself_not_from_the_send_before_it() -> None:
+    # Each wait moves the clock on; the second event comes during a refused send.
+    now = [0.0]
+    waited: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waited.append(seconds)
+        now[0] += seconds
+
+    sends = Sends(failures=1)
+    mailer = mail.Mailer(
+        server(), account(), send=sends, sleep=wait, clock=lambda: NOW, monotonic=lambda: now[0]
+    )
+
+    def report_during(message: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
+        if sends.tries == 0:
+            mailer.report(mail.current("NWS alerts", at=NOW, last=None))
+        sends(message, s, a)
+
+    mailer._send = report_during
+    running = asyncio.create_task(mailer.run())
+    mailer.report(mail.stale("NWS alerts", 10, at=NOW))
+    await settle(lambda: len(sends.messages) == 2)
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    # The gather, then the retry, which takes the second event past its minute: it
+    # goes at once rather than after another.
+    assert waited == [mail.GATHER_SECONDS, mail.RETRY_SECONDS[0]]
+    assert [m["Subject"] for m in sends.messages] == [
+        "stormhook: NWS alerts are stale",
+        "stormhook: NWS alerts are current again",
+    ]
+
+
+@pytest.mark.anyio
 async def test_a_failed_send_is_tried_again_after_a_minute_and_then_five(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     sends, waits = Sends(failures=2), Waits()
     waits.open.set()
-    mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
+    mailer = mail.Mailer(
+        server(), account(), send=sends, sleep=waits, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
     running = asyncio.create_task(mailer.run())
     mailer.report(mail.stale("NWS alerts", 10, at=NOW))
     await settle(lambda: sends.messages)
@@ -307,7 +348,9 @@ async def test_an_email_that_cannot_be_sent_is_counted_and_logged_by_type(
 ) -> None:
     sends, waits = Sends(failures=3), Waits()
     waits.open.set()
-    mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
+    mailer = mail.Mailer(
+        server(), account(), send=sends, sleep=waits, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
     running = asyncio.create_task(mailer.run())
     mailer.report(mail.stale("NWS alerts", 10, at=NOW))
     await settle(lambda: mailer.failed)
@@ -333,7 +376,9 @@ async def test_an_email_that_cannot_be_written_is_counted_and_the_mailer_goes_on
     monkeypatch.setattr(mail, "compose", broken)
     sends, waits = Sends(), Waits()
     waits.open.set()
-    mailer = mail.Mailer(server(), account(), send=sends, sleep=waits, clock=lambda: NOW)
+    mailer = mail.Mailer(
+        server(), account(), send=sends, sleep=waits, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
     running = asyncio.create_task(mailer.run())
     mailer.report(mail.stale("NWS alerts", 10, at=NOW))
     await settle(lambda: mailer.failed)
@@ -354,7 +399,9 @@ async def test_stopping_with_reports_not_yet_sent_says_so(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     waits = Waits()
-    mailer = mail.Mailer(server(), account(), send=Sends(), sleep=waits, clock=lambda: NOW)
+    mailer = mail.Mailer(
+        server(), account(), send=Sends(), sleep=waits, clock=lambda: NOW, monotonic=lambda: 0.0
+    )
     running = asyncio.create_task(mailer.run())
     mailer.report(mail.stale("NWS alerts", 10, at=NOW))
     await asyncio.wait_for(waits.gathering.wait(), 5)

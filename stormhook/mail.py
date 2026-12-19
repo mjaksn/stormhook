@@ -18,6 +18,7 @@ import asyncio
 import logging
 import smtplib
 import ssl
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -223,6 +224,7 @@ class Mailer:
         send: SendEmail = send,
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
         gather: float = GATHER_SECONDS,
     ) -> None:
         """Set up with nothing to send."""
@@ -233,12 +235,18 @@ class Mailer:
         self.clock = clock
         self._sleep = sleep
         self._gather = gather
+        self._monotonic = monotonic
+        # When the first event not yet taken for an email was reported: its email goes
+        # a minute after, however long the one before took to send.
+        self._first: float | None = None
         self._events: list[Event] = []
         self._wake = asyncio.Event()
         self.failed = 0
 
     def report(self, event: Event) -> None:
         """Queue ``event`` for the next email."""
+        if self._first is None:
+            self._first = self._monotonic()
         self._events.append(event)
         self._wake.set()
 
@@ -248,11 +256,14 @@ class Mailer:
         try:
             while True:
                 await self._wake.wait()
-                await self._sleep(self._gather)
+                first = self._first if self._first is not None else self._monotonic()
+                wait = self._gather - (self._monotonic() - first)
+                if wait > 0:
+                    await self._sleep(wait)
                 # Together, with nothing awaited between: an event reported later
-                # sets the wake again and waits for the next email.
+                # sets the wake again, and its time, and waits for the next email.
                 self._wake.clear()
-                batch, self._events = self._events, []
+                batch, self._events, self._first = self._events, [], None
                 await self._deliver(batch)
                 batch = []
         finally:
