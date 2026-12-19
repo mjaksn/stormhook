@@ -22,17 +22,18 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 
 from stormhook import mail
 from stormhook.clock import stamp
-from stormhook.config import NwsAlertsTrigger, Settings, Transition, Trigger
-from stormhook.sources import nws_alerts
+from stormhook.config import NwsAlertsTrigger, NwsForecastTrigger, Settings, Transition, Trigger
+from stormhook.sources import nws_alerts, nws_forecast
 from stormhook.sources.nws_alerts import AlertItem
+from stormhook.sources.nws_forecast import ForecastItem, Unit
 from stormhook.tracking import Change, EndReason
 
 if TYPE_CHECKING:
@@ -57,10 +58,13 @@ for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 # What a delivery is about: an item from one source, which its ``source`` names.
-Item = AlertItem
-# Why an item ended for a trigger: the alert's own end, or a change to the trigger
-# (pointed elsewhere, disabled, removed or no longer watching the event).
-DeliveryEndReason = EndReason | Literal["trigger_changed"]
+Item = Annotated[AlertItem | ForecastItem, Field(discriminator="source")]
+# One poll's change, from whichever source.
+AnyChange = Change | nws_forecast.Change
+# Why an item ended for a trigger: the item's own end; a change to the trigger
+# (pointed elsewhere, disabled, removed or no longer watching the event); or, for a
+# forecast, a later forecast no longer past the trigger's threshold.
+DeliveryEndReason = EndReason | Literal["trigger_changed", "forecast_changed"]
 # Requests that failed before any of the request could reach the receiver. Any other
 # failure, a timeout after the request was written say, may hide one that arrived.
 _UNSENT = (
@@ -82,6 +86,10 @@ class Opened(BaseModel):
     # the trigger's own early end, which to a receiver that hears only ends would be
     # an all-clear for a live warning.
     expects_end: bool
+    # For a forecast, the unit the trigger reported in when it started the item, so
+    # its end is in the same unit even if the trigger is removed. Left out of the
+    # state file for an alert, whose memory is saved as it was before forecasts.
+    unit: Unit | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Started(BaseModel):
@@ -168,20 +176,50 @@ def body(
     }
 
 
-def _matches(trigger: Trigger, item: Item) -> bool:
-    """Whether ``trigger`` watches ``item`` now. A trigger on another source never does."""
-    if isinstance(trigger, NwsAlertsTrigger):
+def _unit(trigger: Trigger, default: Unit) -> Unit:
+    """Return the unit a forecast trigger reports in: its own, or the default."""
+    return getattr(trigger, "unit", None) or default
+
+
+def _matches(trigger: Trigger, item: Item, now: datetime | None, default_unit: Unit) -> bool:
+    """Whether ``trigger`` watches ``item`` now. A trigger on another source never does.
+
+    A forecast trigger watches a low or high of its metric whose value, in its unit and
+    as a whole degree, is past its threshold (strictly: ``below = 32`` is 31 or lower),
+    and whose range overlaps the next ``within_hours`` from ``now``.
+    """
+    if isinstance(trigger, NwsAlertsTrigger) and isinstance(item, AlertItem):
         return item.event.casefold() in {e.casefold() for e in trigger.events}
+    if isinstance(trigger, NwsForecastTrigger) and isinstance(item, ForecastItem):
+        if trigger.metric != item.metric or now is None:
+            return False
+        value = item.value(_unit(trigger, default_unit))
+        past = (
+            value < trigger.below
+            if trigger.below is not None
+            else trigger.above is not None and value > trigger.above
+        )
+        window = now + timedelta(hours=trigger.within_hours)
+        return past and item.valid_to > now and item.valid_from < window
     return False
 
 
+def _in_unit(item: Item, unit: Unit | None) -> Item:
+    """Return the copy of ``item`` a delivery carries, a forecast in the given unit."""
+    if isinstance(item, ForecastItem) and unit is not None:
+        return item.model_copy(update={"unit": unit})
+    return item
+
+
 def plan(
-    changes: Iterable[Change],
+    changes: Iterable[AnyChange],
     tracked: Mapping[str, Item],
     sent: Sent,
     triggers: Iterable[Trigger],
     *,
     source: str = nws_alerts.SOURCE,
+    now: datetime | None = None,
+    temperature_unit: Unit = "F",
 ) -> tuple[list[Delivery], Sent]:
     """Turn one poll's changes into deliveries, and update each trigger's memory.
 
@@ -201,6 +239,12 @@ def plan(
     ``started`` before it, and no target is left with a ``started`` that never ends.
     Only the transitions a trigger reports are delivered; its memory follows the
     others too.
+
+    A forecast trigger also depends on ``now``, the time the poll was judged by, since
+    an item enters its window as time passes, and on ``temperature_unit``, the default
+    for a trigger that names none. Its ``updated`` goes only when the whole-degree value
+    in its unit has changed, and a later forecast that takes an item it started back
+    past its threshold ends it with ``forecast_changed``, as an item's own end does.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -217,6 +261,7 @@ def plan(
         transition: Transition,
         item: Item,
         reason: DeliveryEndReason | None = None,
+        unit: Unit | None = None,
     ) -> None:
         if reports:
             out.append(
@@ -225,11 +270,14 @@ def plan(
                     trigger=trigger,
                     target=target,
                     transition=transition,
-                    item=item,
+                    item=_in_unit(item, unit),
                     end_reason=reason,
                     trigger_name=name,
                 )
             )
+
+    def matches(trigger: Trigger, item: Item) -> bool:
+        return _matches(trigger, item, now, temperature_unit)
 
     # A trigger that no longer delivers ends what it started, so its targets can
     # stand down. What it reports is as configured, or as remembered if it is gone.
@@ -250,6 +298,7 @@ def plan(
                     "ended",
                     change.item,
                     change.end_reason,
+                    was.unit,
                 )
             elif item_id in tracked:
                 add(
@@ -260,6 +309,7 @@ def plan(
                     "ended",
                     tracked[item_id],
                     "trigger_changed",
+                    was.unit,
                 )
 
     def say(
@@ -268,6 +318,7 @@ def plan(
         item: Item,
         target: str,
         reason: DeliveryEndReason | None = None,
+        unit: Unit | None = None,
     ) -> None:
         add(
             trigger.id,
@@ -277,16 +328,20 @@ def plan(
             transition,
             item,
             reason,
+            unit,
         )
 
     def start(trigger: Trigger, item: Item, mine: dict[str, Opened]) -> None:
+        unit = _unit(trigger, temperature_unit) if isinstance(item, ForecastItem) else None
         mine[item.id] = Opened(
-            target=trigger.target, expects_end={"started", "ended"} <= set(trigger.report)
+            target=trigger.target,
+            expects_end={"started", "ended"} <= set(trigger.report),
+            unit=unit,
         )
-        say(trigger, "started", item, trigger.target)
+        say(trigger, "started", item, trigger.target, unit=unit)
 
     def stop(trigger: Trigger, item: Item, opened: Opened) -> None:
-        # The trigger's own end, while the alert is still in force.
+        # The trigger's own end, while the item is still in force.
         add(
             trigger.id,
             trigger.name,
@@ -295,6 +350,7 @@ def plan(
             "ended",
             item,
             "trigger_changed",
+            opened.unit,
         )
 
     touched = {c.item.id for c in changes}
@@ -307,17 +363,24 @@ def plan(
             if change.transition == "ended":
                 if opened is not None:
                     del mine[item.id]
-                    say(trigger, "ended", item, opened.target, change.end_reason)
+                    say(trigger, "ended", item, opened.target, change.end_reason, opened.unit)
             elif opened is None:
-                if _matches(trigger, item):
+                if matches(trigger, item):
                     start(trigger, item, mine)
-            elif not _matches(trigger, item):
-                # No longer watched: its events were edited, or the alert was updated
-                # into another event. Either way its target hears it stand down.
+            elif not matches(trigger, item):
                 del mine[item.id]
-                stop(trigger, item, opened)
+                if isinstance(item, ForecastItem) and change.transition == "updated":
+                    # A later forecast is back past the threshold: the item's own end
+                    # for this trigger, which hears it as it hears any end.
+                    say(trigger, "ended", item, opened.target, "forecast_changed", opened.unit)
+                else:
+                    # No longer watched: its events were edited, or the alert was
+                    # updated into another event. Either way its target hears it stand
+                    # down.
+                    stop(trigger, item, opened)
             elif opened.target == trigger.target:
-                say(trigger, "updated", item, opened.target)
+                if not _same_value(change, opened.unit):
+                    say(trigger, "updated", item, opened.target, unit=opened.unit)
             else:
                 stop(trigger, item, opened)
                 start(trigger, item, mine)
@@ -329,9 +392,9 @@ def plan(
                 continue
             opened = mine.get(item.id)
             if opened is None:
-                if _matches(trigger, item):
+                if matches(trigger, item):
                     start(trigger, item, mine)
-            elif not _matches(trigger, item):
+            elif not matches(trigger, item):
                 del mine[item.id]
                 stop(trigger, item, opened)
             elif opened.target != trigger.target:
@@ -344,6 +407,15 @@ def plan(
         if mine:
             memory[trigger.id] = Started(name=trigger.name, report=list(trigger.report), items=mine)
     return out, memory
+
+
+def _same_value(change: AnyChange, unit: Unit | None) -> bool:
+    """Whether a forecast's update leaves the whole-degree value in ``unit`` as it was."""
+    before = getattr(change, "before", None)
+    if not isinstance(before, ForecastItem) or not isinstance(change.item, ForecastItem):
+        return False
+    shown = unit or "F"
+    return before.value(shown) == change.item.value(shown)
 
 
 class Sender:
@@ -689,8 +761,8 @@ class Sender:
             if delivery.transition not in trigger.report
             else f"now sends to target {trigger.target}"
             if trigger.target != delivery.target
-            else f"does not watch {item.event}"
-            if not _matches(trigger, item)
+            else f"does not watch {getattr(item, 'event', None) or item.describe()}"
+            if not _matches(trigger, item, self._clock(), self._settings.config.units.temperature)
             else None
         )
         if why is None:

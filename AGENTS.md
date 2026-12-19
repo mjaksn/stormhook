@@ -26,7 +26,12 @@ deliveries carry a callback URL, and `POST /callbacks/{token}` takes the call
 (`stormhook/callbacks.py`). If email is set up, it emails the owner when NWS alerts go
 stale and again when they are current, and when a callback is missed or reports a
 failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
-`stormhook --test-email` checks the settings. No other source is read. The research
+`stormhook --test-email` checks the settings. While an enabled trigger reads the NWS
+forecast, it also looks the point up in `/points` and polls its gridpoint forecast every
+15 minutes with `If-Modified-Since` (`stormhook/forecast_poller.py`), tracks each daily
+low and high (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast`
+triggers report the same way, with its own staleness email. No other source is read. The
+research
 round is recorded in `docs/research/`. The decisions below describe what is to be built,
 not behaviour that exists; the Commands section covers what does.
 
@@ -375,7 +380,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 500 passed on Linux; 490 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 548 passed on Linux (3.15, with the forecast); 490 passed and 10 skipped on Windows before the forecast (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

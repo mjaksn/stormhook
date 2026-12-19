@@ -94,13 +94,13 @@ def _report_end(task: asyncio.Task[None]) -> None:
     # quiet failure that matters most, so it is logged at once. The type only: the
     # text of an unexpected exception could quote anything.
     if task.cancelled():
-        log.error("NWS alerts polling stopped (cancelled)")
+        log.error("Polling stopped (cancelled)")
         return
     error = task.exception()
     if error is not None:
-        log.error("NWS alerts polling stopped (%s)", type(error).__name__)
+        log.error("Polling stopped (%s)", type(error).__name__)
     else:
-        log.error("NWS alerts polling stopped")
+        log.error("Polling stopped")
 
 
 def create_app(
@@ -115,7 +115,7 @@ def create_app(
     503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.main`
     passes one that stops the server and exits with an error, which is what a
     container's restart policy acts on; a failing health check alone restarts
-    nothing. ``needs_polling`` says a trigger watches NWS alerts, so that running
+    nothing. ``needs_polling`` says an enabled trigger reads a source, so that running
     without a service is reported rather than looking healthy.
 
     The application can be started once: stopping it closes the service's clients.
@@ -167,7 +167,7 @@ def create_app(
         It answers 503 once polling has stopped, and while the alerts are stale (no
         successful fetch for longer than ``staleness.nws_alerts_minutes``), since
         stale alerts look exactly like calm weather. Without a service it answers 503
-        if a trigger watches NWS alerts, which are then not being read, and 200 if
+        if an enabled trigger reads a source, which is then not being read, and 200 if
         none does, since there is nothing to stop or go stale.
 
         With a service it also counts, since the start, the deliveries that have failed

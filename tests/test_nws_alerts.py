@@ -723,7 +723,7 @@ def test_polling_that_dies_is_logged_and_the_client_closed(
         health = http.get("/health")
     assert health.status_code == 503
     assert health.json()["status"] == "polling stopped"
-    assert "NWS alerts polling stopped (RuntimeError)" in caplog.text
+    assert "Polling stopped (RuntimeError)" in caplog.text
     assert client.is_closed
 
 
@@ -1182,7 +1182,7 @@ def test_a_stray_cancellation_of_polling_is_a_stop(
     with TestClient(create_app(poller.service, on_stop=lambda: calls.append(None))) as http:
         assert http.get("/health").status_code == 503
     assert calls == [None]
-    assert "NWS alerts polling stopped (cancelled)" in caplog.text
+    assert "Polling stopped (cancelled)" in caplog.text
 
 
 def _late_update(reference_sent: str) -> dict[str, Any]:

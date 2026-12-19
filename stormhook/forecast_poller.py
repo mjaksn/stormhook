@@ -1,0 +1,442 @@
+"""Polling the NWS forecast for the configured point and delivering what triggers report.
+
+The point is looked up in ``/points`` at the first poll, again once a day, and again
+whenever its gridpoint answers that it has moved; the gridpoint forecast is then fetched
+every 15 minutes, asking only for a version newer than the last one seen. The lows and
+highs in it are tracked as items (:mod:`stormhook.sources.nws_forecast`), and each
+transition a forecast trigger reports is queued as a delivery, saved in the state file
+with the items, and sent by :class:`stormhook.delivery.Sender`, exactly as for alerts.
+
+The poller runs as one source of a :class:`stormhook.service.Service`, beside the
+alerts, and only while an enabled trigger reads the forecast. Neither the ``/points``
+URL nor the gridpoint's is logged or written to disk: the one holds the coordinates,
+the other names the home's grid cell.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from pathlib import Path
+
+import httpx2
+from pydantic import TypeAdapter, ValidationError
+
+from stormhook import mail
+from stormhook.config import Settings
+from stormhook.delivery import Delivery, Sender, Sent, plan
+from stormhook.service import Service, run_together
+from stormhook.sources import nws_forecast
+from stormhook.sources.nws_forecast import FetchError, ForecastItem, Grid, GridMoved
+from stormhook.storage import write_atomic
+
+STATE_FILE = "nws-forecast.json"
+# The point the state was kept for, beside it, owner-only like nws-alerts.point.
+POINT_FILE = "nws-forecast.point"
+STATE_VERSION = 1
+# The gridpoint is cached for an hour and updated a few times a day; asking every 15
+# minutes, with If-Modified-Since, sees an update soon after it is served.
+POLL_SECONDS = 15 * 60.0
+# The point's grid cell and time zone change about twice a year.
+LOOKUP_SECONDS = 24 * 60 * 60.0
+TIMEOUT_SECONDS = 20.0
+DEADLINE_SECONDS = 25.0
+WATCH_SECONDS = 60.0
+# What the staleness email and the log call this source.
+NAME = "NWS forecasts"
+
+log = logging.getLogger("stormhook.nws_forecast")
+
+_SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
+
+# httpx2 logs every request's URL at INFO, and both of these place the home.
+for _name in ("httpx2", "httpcore2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+
+class ForecastPoller:
+    """Keeps the forecast's lows and highs, and the triggers' view of them, up to date."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        data_dir: Path,
+        *,
+        service: Service,
+        client: httpx2.AsyncClient | None = None,
+        delivery_client: httpx2.AsyncClient | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        interval: float = POLL_SECONDS,
+    ) -> None:
+        """Set up from loaded settings, which must hold a location and a contact.
+
+        The poller joins ``service``, whose clock, callbacks and failure email it uses.
+        ``client`` fetches the forecast and ``delivery_client`` calls the targets; they
+        are kept apart so the contact address can only ever go to the NWS.
+        """
+        location, contact = settings.secrets.location, settings.secrets.contact
+        if location is None or contact is None:
+            raise ValueError("polling needs a location and a contact address")
+        self.service = service
+        self.source = nws_forecast.SOURCE
+        self._settings = settings
+        self._latitude, self._longitude = location.latitude, location.longitude
+        self._contact = contact.email
+        self._state_path = data_dir / STATE_FILE
+        self._point_path = data_dir / POINT_FILE
+        self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
+        self._monotonic = monotonic = service.monotonic
+        self._interval = interval
+        self.mailer = service.mailer
+        self.callbacks = service.callbacks
+        self.trusted_now = service.clock.now
+        self.watch_seconds = WATCH_SECONDS
+        self._timer: asyncio.TimerHandle | None = None
+        self._grid: Grid | None = None
+        self._looked_up = 0.0
+        self._last_modified: str | None = None
+        self._stale_after: datetime | None = None
+        self._fresh_at = monotonic()
+        self._answered = self._fresh_at
+        self._failures = 0
+        self._last_reason: str | None = None
+        self._stale = False
+        self._unsaved = False
+        self._save_warned = False
+        self._skipped: list[str] = []
+        self.last_success: datetime | None = None
+        self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
+        self._point_recorded = True
+        self._point_warned = False
+        self._save_lock = asyncio.Lock()
+        self._callbacks_started = False
+        self.sender = Sender(
+            settings,
+            save=self._save,
+            client=delivery_client,
+            clock=self.trusted_now,
+            sleep=sleep,
+            callbacks=self.callbacks,
+        )
+        self.items: dict[str, ForecastItem] = {}
+        self.sent: Sent = {}
+        self.items, outbox, self.sent = self._load()
+        # Not sent before the first good poll: see Sender.settle.
+        self.sender.add(outbox)
+        service.sources.append(self)
+
+    async def poll_once(self) -> list[nws_forecast.Change]:
+        """Fetch once, record what changed, and queue what the triggers report.
+
+        A failed fetch raises :class:`FetchError` and changes nothing. A 304 is a good
+        fetch with no new forecast: items whose range has passed still end, and a
+        trigger still starts for one its window has reached.
+        """
+        try:
+            if self._grid is None or self._monotonic() - self._looked_up > LOOKUP_SECONDS:
+                self._grid = await nws_forecast.fetch_point(
+                    self._client,
+                    latitude=self._latitude,
+                    longitude=self._longitude,
+                    contact=self._contact,
+                    deadline=DEADLINE_SECONDS,
+                )
+                self._looked_up = self._monotonic()
+                # A new cell's forecast is a new document.
+                self._last_modified = None
+            grid = self._grid
+            try:
+                fetched = await nws_forecast.fetch_grid(
+                    self._client,
+                    grid.url,
+                    contact=self._contact,
+                    last_modified=self._last_modified,
+                    deadline=DEADLINE_SECONDS,
+                )
+            except GridMoved:
+                # Looked up again at the next poll.
+                self._grid = None
+                raise
+        finally:
+            self._answered = self._monotonic()
+        now = self.service.clock.judge(fetched.served)
+        current = None
+        if fetched.body is not None:
+            skipped: list[str] = []
+            current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
+            skipped.sort()
+            if skipped and skipped != self._skipped:
+                log.warning(
+                    "Left out %d forecast value(s) that could not be read (%s)",
+                    len(skipped),
+                    ", ".join(sorted(set(skipped))),
+                )
+            self._skipped = skipped
+            self._last_modified = fetched.last_modified
+        result = nws_forecast.diff(self.items, current, now=now)
+        if result.changes or result.tracked != self.items:
+            self._unsaved = True
+        self.items = result.tracked
+        self.last_success = now
+        self._fresh_at = self._monotonic()
+        deliveries, sent = plan(
+            result.changes,
+            self.items,
+            self.sent,
+            self._settings.config.triggers,
+            source=nws_forecast.SOURCE,
+            now=now,
+            temperature_unit=self._settings.config.units.temperature,
+        )
+        if deliveries or sent != self.sent:
+            self._unsaved = True
+        self.sent = sent
+        self.sender.add(deliveries)
+        if not self._callbacks_started:
+            self._callbacks_started = True
+            try:
+                self.service.start_callbacks(
+                    nws_forecast.SOURCE, (d.id for d in self.sender.pending)
+                )
+            except Exception as e:
+                log.error(
+                    "Could not time the forecast callbacks due from before the restart (%s)",
+                    type(e).__name__,
+                )
+        listed = set(self.items) if current is None else set(current) & set(self.items)
+        self._settle(listed)
+        self._report(deliveries)
+        if self._unsaved:
+            await self._save()
+        self.sender.wake()
+        if not self._point_recorded and not self._unsaved:
+            try:
+                await asyncio.to_thread(self._record_point)
+            except OSError as e:
+                self._point_failed(e)
+        return result.changes
+
+    @property
+    def stale(self) -> bool:
+        """Whether no fetch has succeeded for longer than the configured limit."""
+        limit = 60.0 * self._settings.config.staleness.nws_forecast_minutes
+        return self._monotonic() - self._fresh_at > limit
+
+    async def run(self) -> None:
+        """Poll, and send what the triggers report, until cancelled."""
+        tasks = {
+            asyncio.create_task(self.sender.run(), name="forecast deliveries"),
+            asyncio.create_task(self._poll(), name="forecast polls"),
+        }
+        loop = asyncio.get_running_loop()
+        self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
+
+        def stop_timer() -> None:
+            if self._timer is not None:
+                self._timer.cancel()
+
+        await run_together(tasks, stop_timer)
+
+    def _watch(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._timer = loop.call_later(self.watch_seconds, self._watch, loop)
+        try:
+            self._check_staleness()
+        except Exception as e:
+            log.error("Checking %s for staleness failed (%s)", NAME, type(e).__name__)
+
+    async def _poll(self) -> None:
+        while True:
+            try:
+                await self.poll_once()
+            except FetchError as e:
+                self._failed(f"Could not fetch the NWS forecast: {e}")
+            except Exception as e:
+                # The type only: the text of an unexpected exception could quote a URL.
+                self._failed(f"Polling the NWS forecast failed ({type(e).__name__})")
+            else:
+                self._succeeded()
+            self._check_staleness()
+            waited = self._monotonic() - self._answered
+            await asyncio.sleep(max(0.0, self._interval - waited))
+
+    async def aclose(self) -> None:
+        """Release the HTTP clients."""
+        try:
+            await self._client.aclose()
+        finally:
+            await self.sender.aclose()
+
+    async def _save(self) -> None:
+        """Write the state file, deliveries included, and say once if it fails."""
+        await self.callbacks.flush()
+        async with self._save_lock:
+            try:
+                outbox = [d.id for d in self.sender.pending]
+                await asyncio.to_thread(self._write, self._state_text())
+                self._unsaved = False
+                self._save_warned = False
+                self.callbacks.settled(outbox, source=nws_forecast.SOURCE)
+            except OSError as e:
+                self._unsaved = True
+                if not self._save_warned:
+                    log.warning("Could not save %s (%s)", STATE_FILE, type(e).__name__)
+                self._save_warned = True
+
+    def _settle(self, listed: set[str]) -> None:
+        dropped = self.sender.settle(self.items, listed)
+        if dropped:
+            self._unsaved = True
+        for trigger, item, target in sorted({d.lane for d in dropped}):
+            lane = [d for d in dropped if d.lane == (trigger, item, target)]
+            log.warning(
+                "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended before"
+                " its start could be sent",
+                len(lane),
+                trigger,
+                item,
+                target,
+            )
+
+    def _report(self, deliveries: list[Delivery]) -> None:
+        for d in deliveries:
+            log.info(
+                "Trigger %s reports %s to target %s: %s%s (delivery %s)",
+                d.trigger,
+                d.transition,
+                d.target,
+                d.item.describe(),
+                f" ({d.end_reason})" if d.end_reason else "",
+                d.id,
+            )
+
+    def _failed(self, message: str) -> None:
+        self._failures += 1
+        if message != self._last_reason:
+            log.warning("%s", message)
+        self._last_reason = message
+
+    def _succeeded(self) -> None:
+        if self._failures:
+            log.info(
+                "Polling the NWS forecast works again after %d failed attempt%s",
+                self._failures,
+                "" if self._failures == 1 else "s",
+            )
+        self._failures = 0
+        self._last_reason = None
+
+    def _check_staleness(self) -> None:
+        stale = self.stale
+        minutes = self._settings.config.staleness.nws_forecast_minutes
+        event = None
+        if stale and not self._stale:
+            log.warning("%s are stale: no successful fetch for over %d minutes", NAME, minutes)
+            event = mail.stale(NAME, minutes, at=self.trusted_now())
+            self._stale_after = self.last_success
+        elif self._stale and not stale:
+            log.info("%s are current again", NAME)
+            event = mail.current(NAME, at=self.trusted_now(), last=self._stale_after)
+        self._stale = stale
+        if event is not None and self.mailer is not None:
+            self.mailer.report(event)
+
+    def _same_point(self) -> bool:
+        recorded = None
+        try:
+            recorded = self._point_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            # Unreadable is not a move: keep the state, as the alerts do.
+            log.warning(
+                "Could not read %s (%s); keeping the NWS forecast state",
+                POINT_FILE,
+                type(e).__name__,
+            )
+            self._point_recorded = False
+            return True
+        if recorded == self._point:
+            return True
+        # Another point, or none recorded: its lows and highs are not this one's.
+        self._point_recorded = False
+        try:
+            if self._state_path.exists():
+                log.warning(
+                    "%s %s; tracking the NWS forecast from nothing",
+                    STATE_FILE,
+                    "has no recorded location"
+                    if recorded is None
+                    else "was kept for another location",
+                )
+                self._write(self._state_text())
+            self._record_point()
+        except OSError as e:
+            self._unsaved = self._state_path.exists()
+            self._point_failed(e)
+        return False
+
+    def _record_point(self) -> None:
+        write_atomic(self._point_path, self._point + "\n", private=True)
+        self._point_recorded = True
+        self._point_warned = False
+
+    def _point_failed(self, error: OSError) -> None:
+        if not self._point_warned:
+            log.warning(
+                "Could not record the location for %s (%s)", STATE_FILE, type(error).__name__
+            )
+        self._point_warned = True
+
+    def _load(self) -> tuple[dict[str, ForecastItem], list[Delivery], Sent]:
+        if not self._same_point():
+            return {}, [], {}
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}, [], {}
+        except (OSError, ValueError, RecursionError) as e:
+            data = e
+        try:
+            if isinstance(data, Exception):
+                raise data
+            if data.get("version") != STATE_VERSION:
+                raise ValueError("unknown version")
+            return (
+                {k: ForecastItem.model_validate(v) for k, v in data["items"].items()},
+                [Delivery.model_validate(d) for d in data.get("outbox", [])],
+                _SENT.validate_python(data.get("sent", {})),
+            )
+        except (
+            OSError,
+            ValueError,
+            RecursionError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            ValidationError,
+        ) as e:
+            # Starting empty means lows and highs past a threshold now are reported
+            # as started again, which is better than not reporting them at all.
+            log.warning(
+                "Could not read %s (%s); tracking the NWS forecast from nothing",
+                STATE_FILE,
+                type(e).__name__,
+            )
+            return {}, [], {}
+
+    def _state_text(self) -> str:
+        state = {
+            "version": STATE_VERSION,
+            "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
+            # Target ids, never URLs.
+            "outbox": [d.model_dump(mode="json") for d in self.sender.pending],
+            "sent": _SENT.dump_python(self.sent, mode="json"),
+        }
+        return json.dumps(state, indent=2) + "\n"
+
+    def _write(self, text: str) -> None:
+        # Private, like the alert state: it is weather at the home.
+        write_atomic(self._state_path, text, private=True)

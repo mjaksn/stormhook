@@ -15,6 +15,7 @@ import uvicorn
 from stormhook import __version__, config, mail
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError
+from stormhook.forecast_poller import ForecastPoller
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service
 
@@ -36,8 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Describe the command line."""
     parser = argparse.ArgumentParser(
         prog="stormhook",
-        description="Watch NWS alerts for the configured point and serve stormhook's HTTP "
-        "interface.",
+        description="Watch NWS alerts and forecasts for the configured point and serve "
+        "stormhook's HTTP interface.",
     )
     parser.add_argument("--version", action="version", version=f"stormhook {__version__}")
     parser.add_argument(
@@ -99,7 +100,8 @@ def main(argv: list[str] | None = None) -> None:
         server.should_exit = True
 
     needs_polling = any(
-        isinstance(t, config.NwsAlertsTrigger) and t.enabled for t in settings.config.triggers
+        isinstance(t, config.NwsAlertsTrigger | config.NwsForecastTrigger) and t.enabled
+        for t in settings.config.triggers
     )
     try:
         service = make_service(settings, args.data_dir)
@@ -115,7 +117,7 @@ def main(argv: list[str] | None = None) -> None:
         server.run()
     if stopped:
         # An error exit, so a restart policy (Docker's included) starts it again.
-        sys.exit("stormhook: NWS alerts polling stopped; exiting so it can be restarted")
+        sys.exit("stormhook: polling stopped; exiting so it can be restarted")
     if not server.started:
         # As uvicorn.run checks: a server that never served must not end as if it had.
         # uvicorn exits on its own for the failures known; this is the backstop.
@@ -123,17 +125,22 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def make_service(settings: config.Settings, directory: Path) -> Service | None:
-    """Build the service with its alerts poller, or say why there is none.
+    """Build the service with its pollers, or say why there is none.
 
-    No source is polled without both a location and a contact address. The service
+    NWS alerts are always polled, and the NWS forecast while an enabled trigger reads
+    it. No source is polled without both a location and a contact address. The service
     sends the failure email if email is set up. A ``callback.key`` that cannot be used
     raises :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
-        log.warning("Not polling NWS alerts until a location and a contact address are set")
+        log.warning("Not polling any source until a location and a contact address are set")
         return None
     service = Service(settings, directory, mailer=make_mailer(settings))
     AlertsPoller(settings, directory, service=service)
+    if any(
+        isinstance(t, config.NwsForecastTrigger) and t.enabled for t in settings.config.triggers
+    ):
+        ForecastPoller(settings, directory, service=service)
     return service
 
 
