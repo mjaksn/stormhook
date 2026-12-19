@@ -762,3 +762,101 @@ def test_the_service_reads_the_forecast_only_while_a_trigger_does(data_dir: Path
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+# What review found
+
+
+def test_a_range_moved_later_keeps_the_item_going(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    # Past the first version's end, but the forecast now runs the night an hour longer.
+    late = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+    longer = grid_body(lows=[("2026-12-06T02:00:00+00:00/PT14H", 29)])
+    second = diff(first.tracked, items(longer), now=late, ended=first.ended)
+    assert [(c.transition, c.item.id) for c in second.changes] == [
+        ("ended", "max_temperature/2026-12-05"),
+        ("updated", "min_temperature/2026-12-06"),
+    ]
+    out, memory = planned(settings, second.changes, second.tracked, memory, now=late)
+    assert out == []
+    # It ends once, when the later range passes, and does not start again after.
+    done = datetime(2026, 12, 6, 16, tzinfo=UTC)
+    third = diff(second.tracked, items(longer), now=done, ended=second.ended)
+    out, memory = planned(settings, third.changes, third.tracked, memory, now=done)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "expired", 29)]
+    again = grid_body(lows=[("2026-12-06T03:00:00+00:00/PT14H", 29)])
+    fourth = diff(third.tracked, items(again), now=done, ended=third.ended)
+    assert fourth.changes == []
+
+
+def test_a_range_moved_out_of_the_window_ends_with_forecast_changed(data_dir: Path) -> None:
+    settings = edited(data_dir, "within_hours = 24", "within_hours = 6")
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    assert "min_temperature/2026-12-06" in memory["freeze-24h"].items
+    later = grid_body(lows=[("2026-12-06T08:00:00+00:00/PT10H", 29)])
+    second = diff(first.tracked, items(later), now=NOW)
+    out, _ = planned(settings, second.changes, second.tracked, memory)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "forecast_changed", 29)]
+
+
+def test_a_trigger_edited_as_the_forecast_changes_ends_as_trigger_changed(
+    data_dir: Path,
+) -> None:
+    ends_only = 'report = ["ended"]'
+    settings = edited(data_dir, 'report = ["started", "updated", "ended"]', ends_only)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    text = CONFIG_TOML.replace('report = ["started", "updated", "ended"]', ends_only)
+    (data_dir / config.CONFIG_FILE).write_text(text.replace("below = 32", "below = 20"), "utf-8")
+    warmer = first.tracked["min_temperature/2026-12-06"].model_copy(
+        update={"celsius": fahrenheit(26)}
+    )
+    second = diff(first.tracked, {**first.tracked, warmer.id: warmer}, now=NOW)
+    out, memory = planned(config.load(data_dir), second.changes, second.tracked, memory)
+    # A target that heard only ends never heard the start, so it gets no all-clear.
+    assert out == []
+    assert memory == {}
+
+
+def test_a_trigger_given_another_unit_starts_again_in_it(data_dir: Path) -> None:
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(config.load(data_dir), first.changes, first.tracked)
+    settings = edited(data_dir, "below = 32", 'below = 0\nunit = "C"')
+    again = diff(first.tracked, None, now=NOW)
+    out, memory = planned(settings, again.changes, again.tracked, memory)
+    assert out == [
+        ("freeze-24h", "ended", "min_temperature/2026-12-06", "trigger_changed", 29),
+        ("freeze-24h", "started", "min_temperature/2026-12-06", None, -2),
+    ]
+    assert memory["freeze-24h"].items["min_temperature/2026-12-06"].unit == "C"
+
+
+@pytest.mark.anyio
+async def test_a_trigger_disabled_while_stopped_still_ends_what_it_started(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert sum(isinstance(s, ForecastPoller) for s in service.sources) == 1
+    await service.aclose()
+    again = poller_for(data_dir, Api(ok(grid_body())), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "trigger_changed"),
+    ]
+    # Nothing left to finish: the next start polls no forecast.
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert [s.source for s in service.sources] == ["nws.alerts"]
+    await service.aclose()

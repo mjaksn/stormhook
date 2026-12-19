@@ -164,9 +164,10 @@ def create_app(
     async def health(response: Response) -> dict[str, str | int]:
         """Say whether the service is up and polling, and which version it is.
 
-        It answers 503 once polling has stopped, and while the alerts are stale (no
-        successful fetch for longer than ``staleness.nws_alerts_minutes``), since
-        stale alerts look exactly like calm weather. Without a service it answers 503
+        It answers 503 once polling has stopped, and while any source polled is stale
+        (no successful fetch for longer than its limit: ``staleness.nws_alerts_minutes``,
+        or ``staleness.nws_forecast_minutes`` while the forecast is polled), since a
+        stale source looks exactly like calm weather. Without a service it answers 503
         if an enabled trigger reads a source, which is then not being read, and 200 if
         none does, since there is nothing to stop or go stale.
 

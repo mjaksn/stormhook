@@ -353,6 +353,13 @@ def plan(
             opened.unit,
         )
 
+    def moved(trigger: Trigger, item: Item, opened: Opened) -> bool:
+        # Pointed at another target, or for a forecast now reporting in another unit:
+        # either way the trigger stops where it was and starts afresh.
+        if opened.target != trigger.target:
+            return True
+        return isinstance(item, ForecastItem) and opened.unit != _unit(trigger, temperature_unit)
+
     touched = {c.item.id for c in changes}
     for trigger in active:
         before = sent.get(trigger.id)
@@ -369,16 +376,23 @@ def plan(
                     start(trigger, item, mine)
             elif not matches(trigger, item):
                 del mine[item.id]
-                if isinstance(item, ForecastItem) and change.transition == "updated":
-                    # A later forecast is back past the threshold: the item's own end
-                    # for this trigger, which hears it as it hears any end.
+                prior = getattr(change, "before", None)
+                if (
+                    isinstance(item, ForecastItem)
+                    and isinstance(prior, ForecastItem)
+                    and not moved(trigger, item, opened)
+                    and matches(trigger, prior)
+                ):
+                    # A later forecast is back past the threshold, or moved the range
+                    # out of the window, while the trigger is as it was: the item's own
+                    # end for this trigger, which hears it as it hears any end.
                     say(trigger, "ended", item, opened.target, "forecast_changed", opened.unit)
                 else:
                     # No longer watched: its events were edited, or the alert was
                     # updated into another event. Either way its target hears it stand
                     # down.
                     stop(trigger, item, opened)
-            elif opened.target == trigger.target:
+            elif not moved(trigger, item, opened):
                 if not _same_value(change, opened.unit):
                     say(trigger, "updated", item, opened.target, unit=opened.unit)
             else:
@@ -397,7 +411,7 @@ def plan(
             elif not matches(trigger, item):
                 del mine[item.id]
                 stop(trigger, item, opened)
-            elif opened.target != trigger.target:
+            elif moved(trigger, item, opened):
                 stop(trigger, item, opened)
                 start(trigger, item, mine)
         # Anything it remembers that is no longer tracked has ended without an

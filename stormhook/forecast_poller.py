@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx2
-from pydantic import TypeAdapter, ValidationError
+from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from stormhook import mail
 from stormhook.config import Settings
@@ -51,10 +51,25 @@ NAME = "NWS forecasts"
 log = logging.getLogger("stormhook.nws_forecast")
 
 _SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
+_ENDED: TypeAdapter[AwareDatetime] = TypeAdapter(AwareDatetime)
 
 # httpx2 logs every request's URL at INFO, and both of these place the home.
 for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
+
+
+def has_unfinished(data_dir: Path) -> bool:
+    """Whether the saved state has deliveries to make or items a trigger started.
+
+    Then the forecast is polled even with no enabled trigger reading it, so that a
+    trigger disabled or removed while stormhook was stopped still ends what it started,
+    and what was queued still goes. An unreadable file counts as nothing to finish.
+    """
+    try:
+        data = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+        return bool(data.get("outbox")) or bool(data.get("sent"))
+    except OSError, ValueError, RecursionError, AttributeError:
+        return False
 
 
 class ForecastPoller:
@@ -122,8 +137,11 @@ class ForecastPoller:
             callbacks=self.callbacks,
         )
         self.items: dict[str, ForecastItem] = {}
+        # Items that have ended, by id, and until when a later forecast of them is
+        # not started again: see nws_forecast.diff.
+        self.ended: dict[str, datetime] = {}
         self.sent: Sent = {}
-        self.items, outbox, self.sent = self._load()
+        self.items, self.ended, outbox, self.sent = self._load()
         # Not sent before the first good poll: see Sender.settle.
         self.sender.add(outbox)
         service.sources.append(self)
@@ -176,10 +194,10 @@ class ForecastPoller:
                 )
             self._skipped = skipped
             self._last_modified = fetched.last_modified
-        result = nws_forecast.diff(self.items, current, now=now)
-        if result.changes or result.tracked != self.items:
+        result = nws_forecast.diff(self.items, current, now=now, ended=self.ended)
+        if result.changes or result.tracked != self.items or result.ended != self.ended:
             self._unsaved = True
-        self.items = result.tracked
+        self.items, self.ended = result.tracked, result.ended
         self.last_success = now
         self._fresh_at = self._monotonic()
         deliveries, sent = plan(
@@ -390,13 +408,15 @@ class ForecastPoller:
             )
         self._point_warned = True
 
-    def _load(self) -> tuple[dict[str, ForecastItem], list[Delivery], Sent]:
+    def _load(
+        self,
+    ) -> tuple[dict[str, ForecastItem], dict[str, datetime], list[Delivery], Sent]:
         if not self._same_point():
-            return {}, [], {}
+            return {}, {}, [], {}
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}, [], {}
+            return {}, {}, [], {}
         except (OSError, ValueError, RecursionError) as e:
             data = e
         try:
@@ -406,6 +426,7 @@ class ForecastPoller:
                 raise ValueError("unknown version")
             return (
                 {k: ForecastItem.model_validate(v) for k, v in data["items"].items()},
+                {k: _ENDED.validate_python(v) for k, v in data.get("ended", {}).items()},
                 [Delivery.model_validate(d) for d in data.get("outbox", [])],
                 _SENT.validate_python(data.get("sent", {})),
             )
@@ -425,12 +446,13 @@ class ForecastPoller:
                 STATE_FILE,
                 type(e).__name__,
             )
-            return {}, [], {}
+            return {}, {}, [], {}
 
     def _state_text(self) -> str:
         state = {
             "version": STATE_VERSION,
             "items": {k: v.model_dump(mode="json") for k, v in self.items.items()},
+            "ended": {k: v.isoformat() for k, v in self.ended.items()},
             # Target ids, never URLs.
             "outbox": [d.model_dump(mode="json") for d in self.sender.pending],
             "sent": _SENT.dump_python(self.sent, mode="json"),

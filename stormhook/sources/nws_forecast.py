@@ -355,10 +355,16 @@ class Change:
 
 @dataclass(frozen=True)
 class Diff:
-    """What changed, and the items now tracked."""
+    """What changed, the items now tracked, and those ended and until when remembered."""
 
     changes: list[Change]
     tracked: dict[str, ForecastItem]
+    ended: dict[str, datetime]
+
+
+# How long an ended item is remembered after its range, so a forecast that moves the
+# range of a night already over cannot start it again.
+REMEMBER_ENDED = timedelta(days=1)
 
 
 def diff(
@@ -366,36 +372,43 @@ def diff(
     current: Mapping[str, ForecastItem] | None,
     *,
     now: datetime,
+    ended: Mapping[str, datetime] | None = None,
 ) -> Diff:
     """Compare what was tracked with a good response, or with none for a 304.
 
     An item in the response whose range has not passed starts if it is new, and is
-    updated if its value changed; a newer forecast with the same value replaces the
-    version held without a change. An item the response leaves out is kept until its
-    range has passed, since a forecast's series starts at the current period and can
-    drop a value early. Any tracked item whose range has passed ends as expired.
+    updated if its value or its range changed; a newer forecast that changes neither
+    replaces the version held without a change. An item the response leaves out is
+    kept until its range has passed, since the series starts at the current period
+    and can drop a value early. A tracked item ends as expired once the range of the
+    latest version of it has passed: a forecast that moves the range later keeps it
+    going rather than ending it and starting it again. An item that has ended is not
+    started again while it is remembered, in ``ended``, until a day after its range.
     """
     changes: list[Change] = []
     tracked: dict[str, ForecastItem] = {}
-    for key, item in previous.items():
-        if item.is_over(now):
-            changes.append(Change("ended", item, "expired"))
-        else:
-            tracked[key] = item
+    memory = {k: until for k, until in (ended or {}).items() if until > now}
+    latest = dict(previous)
     if current is not None:
-        for key in sorted(current):
-            item = current[key]
-            if item.is_over(now):
-                continue
-            held = tracked.get(key)
-            if held is None:
-                if key in previous:
-                    # Over by the version held, which has just ended, but not by this
-                    # one: a forecast that moved the range later. It stays ended; the
-                    # date is the same, and starting it again would repeat an alarm.
-                    continue
-                changes.append(Change("started", item))
-            elif item.celsius != held.celsius:
-                changes.append(Change("updated", item, before=held))
+        latest.update({k: v for k, v in current.items() if k in previous})
+    for key in sorted(latest):
+        item, held = latest[key], previous[key]
+        if item.is_over(now):
+            changes.append(Change("ended", held, "expired"))
+            memory[key] = max(held.valid_to, item.valid_to) + REMEMBER_ENDED
+            continue
+        if item is not held and (
+            item.celsius != held.celsius
+            or item.valid_from != held.valid_from
+            or item.valid_to != held.valid_to
+        ):
+            changes.append(Change("updated", item, before=held))
+        tracked[key] = item
+    for key in sorted(current or {}):
+        if key in previous or key in memory:
+            continue
+        item = (current or {})[key]
+        if not item.is_over(now):
+            changes.append(Change("started", item))
             tracked[key] = item
-    return Diff(changes, tracked)
+    return Diff(changes, tracked, memory)

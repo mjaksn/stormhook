@@ -301,15 +301,21 @@ A trigger's condition holds while the item's value is strictly past its threshol
 the threshold, or a later forecast brings one below it; updates when the whole-degree
 value it reports changes, not on every refresh of the forecast; and ends with
 `"end_reason": "expired"` once the range has passed, with `"forecast_changed"` if a later
-forecast lifts the value back past the threshold, or with `"trigger_changed"` as for
-alerts. A value the forecast drops before its range ends is kept until then.
+forecast lifts the value back past the threshold or moves the range out of the window,
+or with `"trigger_changed"` as for alerts, which includes a new threshold, metric,
+window or unit. A trigger given another unit ends what it started and starts it again
+in the new one. A value the forecast drops before its range ends is kept until then; a
+range the forecast moves later keeps the item going, and an item that has ended is not
+started again until a day after its range, so one night never gives two alarms.
 
 The point is looked up at the first poll, again daily, and again when the gridpoint
 answers 301 or 404; the gridpoint is fetched every 15 minutes with `If-Modified-Since`,
 and a 304 counts as a good fetch. Neither URL is logged or written to disk: the state
-file, `nws-forecast.json`, holds the items, the deliveries not yet made and what each
-trigger has started, and `nws-forecast.point` the point it was kept for, both owner-only.
-The forecast is polled only while an enabled trigger reads it.
+file, `nws-forecast.json`, holds the items, those recently ended, the deliveries not
+yet made and what each trigger has started, and `nws-forecast.point` the point it was
+kept for, both owner-only. The forecast is polled only while an enabled trigger reads
+it, or while the state file holds something to finish for a trigger disabled or removed
+while stormhook was stopped, so that trigger still ends what it started.
 
 ## The callback
 

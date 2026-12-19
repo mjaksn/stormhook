@@ -15,7 +15,7 @@ import uvicorn
 from stormhook import __version__, config, mail
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError
-from stormhook.forecast_poller import ForecastPoller
+from stormhook.forecast_poller import ForecastPoller, has_unfinished
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service
 
@@ -128,7 +128,8 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
     """Build the service with its pollers, or say why there is none.
 
     NWS alerts are always polled, and the NWS forecast while an enabled trigger reads
-    it. No source is polled without both a location and a contact address. The service
+    it, or while its saved state holds something to finish for a trigger that no
+    longer does. No source is polled without both a location and a contact address. The service
     sends the failure email if email is set up. A ``callback.key`` that cannot be used
     raises :class:`stormhook.callbacks.CallbackKeyError`.
     """
@@ -137,7 +138,7 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
         return None
     service = Service(settings, directory, mailer=make_mailer(settings))
     AlertsPoller(settings, directory, service=service)
-    if any(
+    if has_unfinished(directory) or any(
         isinstance(t, config.NwsForecastTrigger) and t.enabled for t in settings.config.triggers
     ):
         ForecastPoller(settings, directory, service=service)
