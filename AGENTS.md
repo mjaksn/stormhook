@@ -206,8 +206,9 @@ Two collisions to keep straight:
 - **The failure email covers three things**: a callback that was missed or reported a
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
-  been fetched successfully for too long. Delivery failures on triggers that expect no
-  callback are not emailed; they show in the delivery history and the health check.
+  been fetched and read whole for too long, the email naming the part that went unread
+  where the rest was fetched. Delivery failures on triggers that expect no callback are
+  not emailed; they show in the delivery history and the health check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery. An email
   goes a minute after the first event, carrying every event in that minute. A source
@@ -272,8 +273,9 @@ Two collisions to keep straight:
   grid cell whose forecast is held is recorded on the second line of
   `nws-forecast.point`, owner-only beside the coordinates and written nowhere else, so
   that a forecast from another cell is read though it is the older, even after a
-  restart. A forecast `started` still being tried again when its range ends is sent all
-  the same, with its `ended` after it.
+  restart. A forecast `started` refused until its range has ended is still sent on its
+  next try, with its `ended` after it, if that try comes before the next poll. Once a
+  poll has queued its `ended`, the two are dropped together, as for an alert.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.

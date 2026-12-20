@@ -66,7 +66,7 @@ class Source(Protocol):
 
     @property
     def stale(self) -> bool:
-        """Whether no fetch has succeeded for longer than this source's limit."""
+        """Whether the source has gone unfetched, or unread in part, for too long."""
         ...
 
     async def run(self) -> None:
@@ -122,7 +122,7 @@ class Service:
 
     @property
     def stale(self) -> bool:
-        """Whether any source has gone without a successful fetch for too long."""
+        """Whether any source has gone too long without being fetched and read whole."""
         return any(source.stale for source in self.sources)
 
     @property
