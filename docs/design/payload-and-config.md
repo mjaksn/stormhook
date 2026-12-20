@@ -3,9 +3,11 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts`, `nws.forecast` and `spc.outlook` triggers, `[units]` for
-temperature, the staleness limits for NWS alerts and forecasts and SPC outlooks, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
-ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
+`nws.alerts`, `nws.forecast`, `spc.outlook` and `spc.md` triggers, `[units]` for
+temperature, the staleness limits for NWS alerts and forecasts, SPC outlooks and SPC
+mesoscale discussions, the email settings and `[callbacks]` are acted on yet; the `item`
+for `nws.alerts`, with its identity and ending rules and the alert state files
+(`stormhook/sources/nws_alerts.py`,
 `stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
 rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
 failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
