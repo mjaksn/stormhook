@@ -355,7 +355,7 @@ def plan(
     def matches(trigger: Trigger, item: Item, *, opened: bool = False) -> bool:
         return _matches(trigger, item, now, temperature_unit, today, opened=opened)
 
-    def matched(trigger: Trigger, prior: ForecastItem | OutlookItem) -> bool:
+    def matched(trigger: Trigger, prior: ForecastItem | OutlookItem | DiscussionItem) -> bool:
         # Whether the trigger as it is now watched the version a newer forecast
         # replaced, which it had started. One whose range has passed is judged at its
         # last moment, as a later forecast can extend a range that the poll comes
