@@ -606,9 +606,9 @@ async def test_a_stale_hazard_is_named_in_the_log_and_the_emails(
     assert current.title == "SPC outlooks are current again"
     assert current.detail.startswith("The tornado probabilities were read again.")
     if read_first:
-        assert "2026-12-05" in current.detail
+        assert "Everything was last read at 2026-12-05 23:00 UTC" in current.detail
     else:
-        assert "had not been read since stormhook started" in current.detail
+        assert "Not everything had been read since stormhook started." in current.detail
     for text in (stale.detail, current.detail, caplog.text):
         assert "successful fetch" not in text and "No fetch had succeeded" not in text
 

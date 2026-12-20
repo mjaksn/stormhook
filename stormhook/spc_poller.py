@@ -142,13 +142,14 @@ class SpcOutlookPoller(PolledSource):
             h for h in self.hazards() if now - self._hazard_fresh.get(h, self._started_at) > limit
         ]
 
-    def unread(self) -> str | None:
+    def unread(self) -> tuple[str, str] | None:
         """Name the hazards gone unread, while the outlook itself is still fetched."""
         hazards = self._stale_hazards()
         if super().stale or not hazards:
             return None
         names = hazards[0] if len(hazards) == 1 else f"{', '.join(hazards[:-1])} and {hazards[-1]}"
-        return f"{names} probabilities"
+        what = f"the {names} probabilities"
+        return f"{what} have not been read", f"{what} were read again"
 
     def last_good(self) -> datetime | None:
         """Return the last read of all that is now stale, the earliest of them.
