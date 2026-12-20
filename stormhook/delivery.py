@@ -273,6 +273,18 @@ def _matches(
 _INSTANT = timedelta(microseconds=1)
 
 
+def _moment(item: Item, now: datetime | None) -> datetime | None:
+    """Return the time to judge ``item`` at: ``now``, or its last moment once it is over.
+
+    A forecast's range passing is the item ending, which a poll reports as ``expired``.
+    It is not the trigger ceasing to watch it, so a range that has passed is judged as
+    it last stood.
+    """
+    if now is not None and isinstance(item, ForecastItem) and item.valid_to <= now:
+        return item.valid_to - _INSTANT
+    return now
+
+
 def _in_unit(item: Item, unit: Unit | None) -> Item:
     """Return the copy of ``item`` a delivery carries, a forecast in the given unit."""
     if isinstance(item, ForecastItem) and unit is not None:
@@ -360,10 +372,7 @@ def plan(
         # replaced, which it had started. One whose range has passed is judged at its
         # last moment, as a later forecast can extend a range that the poll comes
         # after: it still tells a changed forecast from an edited trigger.
-        at = now
-        if at is not None and prior.valid_to <= at:
-            at = prior.valid_to - _INSTANT
-        return _matches(trigger, prior, at, temperature_unit, today, opened=True)
+        return _matches(trigger, prior, _moment(prior, now), temperature_unit, today, opened=True)
 
     # A trigger that no longer delivers ends what it started, so its targets can
     # stand down. What it reports is as configured, or as remembered if it is gone.
@@ -858,9 +867,14 @@ class Sender:
         pointed elsewhere, moved to another day or not watching the alert's event now
         starts and updates nothing; the payload is still the one planned. An
         ``ended`` always goes, so the target it started at can stand down.
+
+        Time passing is not such a change. A forecast start tried again after its range
+        has passed still goes, since the next poll sends its ``ended``, which would
+        otherwise reach a target that never heard the start.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
+        now = _moment(item, self._clock())
         why = (
             None
             if delivery.transition == "ended"
@@ -880,7 +894,7 @@ class Sender:
             if not _matches(
                 trigger,
                 item,
-                self._clock(),
+                now,
                 self._settings.config.units.temperature,
                 opened=True,
             )
