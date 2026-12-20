@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -83,7 +83,9 @@ class SpcOutlookPoller(PolledSource):
         self._bodies: dict[tuple[OutlookDay, str], Mapping[str, Any]] = {}
         self._latest: dict[tuple[OutlookDay, str], OutlookItem] = {}
         # Per hazard: when it was last read whole (monotonic), and what went wrong since.
+        # Fresh counts from the start for a hazard not yet read; read only once it is.
         self._hazard_fresh: dict[Hazard, float] = {}
+        self._hazard_read_at: dict[Hazard, float] = {}
         self._hazard_reason: dict[Hazard, str] = {}
         # The hazards whose files could not be read whole at the last poll.
         self._unread: set[str] = set()
@@ -123,7 +125,7 @@ class SpcOutlookPoller(PolledSource):
         if hazard in self._hazard_reason:
             self.log.info("The SPC %s outlook is read again", hazard)
             del self._hazard_reason[hazard]
-        self._hazard_fresh[hazard] = self._monotonic()
+        self._hazard_fresh[hazard] = self._hazard_read_at[hazard] = self._monotonic()
 
     @property
     def stale(self) -> bool:
@@ -141,6 +143,26 @@ class SpcOutlookPoller(PolledSource):
         return any(
             now - self._hazard_fresh.get(h, self._started_at) > limit for h in self.hazards()
         )
+
+    def last_good(self) -> datetime | None:
+        """Return the last read of all that is now stale, the earliest of them.
+
+        The categorical files are read at every good poll, so a hazard that has gone
+        stale says when it was last read, or None if not since the start.
+        """
+        last = self.last_success
+        if last is None or self.retired:
+            return last
+        limit = 60.0 * self.staleness_minutes
+        now = self._monotonic()
+        for hazard in self.hazards():
+            if now - self._hazard_fresh.get(hazard, self._started_at) <= limit:
+                continue
+            read_at = self._hazard_read_at.get(hazard)
+            if read_at is None:
+                return None
+            last = min(last, self.trusted_now() - timedelta(seconds=now - read_at))
+        return last
 
     @property
     def staleness_minutes(self) -> int:

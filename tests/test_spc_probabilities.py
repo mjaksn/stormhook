@@ -518,6 +518,46 @@ async def test_a_hazard_that_never_reads_whole_makes_the_source_stale(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("read_first", [True, False])
+async def test_a_stale_hazard_says_when_it_was_last_read(
+    data_dir: Path, target: Target, read_first: bool
+) -> None:
+    # The categorical files read at every poll; the all-clear still says how long the
+    # tornado figures went unread, not when the last poll was.
+    ticks = [0.0]
+    files = every_file()
+    spc = Failing(files, set() if read_first else {"day2otlk_cigtorn"})
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = SpcOutlookPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    spc.failing.add("day2otlk_cigtorn")
+    ticks[0] = 60 * 60.0
+    await poller.poll_once()
+    ticks[0] = 121 * 60.0
+    await poller.poll_once()
+    await poller.aclose()
+    assert poller.stale
+    assert poller.last_success == NOW + timedelta(minutes=121)
+    expected = NOW if read_first else None
+    assert poller.last_good() == expected
+    poller._check_staleness()
+    assert poller._stale_after == expected
+
+
+@pytest.mark.anyio
 async def test_a_hazard_no_trigger_reads_any_more_is_forgotten(
     data_dir: Path, target: Target
 ) -> None:
