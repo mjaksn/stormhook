@@ -436,10 +436,11 @@ class PolledSource(ABC):
         event = None
         if stale:
             # Asked at every check, not once: more may go unread while the source is
-            # stale, and an email naming less than is unread would understate it. It
-            # is said again when something has gone unread that was not at the last
-            # check: another part, the source as a whole, or one of them a second
-            # time. Less being unread is not news while the source is still stale.
+            # stale, and an email naming less than is unread would understate it. It is
+            # said again when something is named that was not at the last check: another
+            # part, the source as a whole, one of them a second time, or a part still
+            # unread once the source is fetched again. One part of several being read
+            # again is not news while the source is still stale.
             unread = self.unread()
             parts = _WHOLE if unread is None else unread.parts
             if not self._stale:
