@@ -11,8 +11,8 @@ it also polls the point's gridpoint forecast and reports when a daily low or hig
 crosses a threshold within the next hours, and while a trigger reads the SPC
 outlook, it reports when today's, tomorrow's or the day after's risk at the point
 reaches a level, or today's or tomorrow's tornado, wind or hail probability reaches a
-percent, and when an SPC mesoscale discussion covers the point. If email is set up, it emails the owner
-when the alerts go stale and when they are current again. A trigger can expect a
+percent, and when an SPC mesoscale discussion covers the point. If email is set up, it
+emails the owner when a source goes stale and when it is current again. A trigger can expect a
 callback from the receiving automation, and one that does not come in time or reports
 a failure is emailed. `AGENTS.md` records the design decisions so far, and
 `docs/research/` records what the data sources and Home Assistant actually do.
@@ -34,7 +34,7 @@ docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:
 ```
 
 With `[email]` set in both files, stormhook emails the address in `secrets.toml` when
-NWS alerts go stale and again when they are current, and when a trigger that expects a
+a source it polls goes stale and again when it is current, and when a trigger that expects a
 callback does not get one in time, gets one reporting a failure, or cannot deliver. To
 check the email settings, send a test email; it says whether that worked and exits:
 
@@ -56,17 +56,20 @@ reaches stormhook at; the automation posts to the callback URL each delivery car
 The token in it is made with `callback.key`, created at the first start, and what is
 awaited is kept in `callbacks.json`.
 
-`GET /health` answers `{"status": "ok", "version": "..."}`. While no fetch of NWS
-alerts has succeeded for longer than `staleness.nws_alerts_minutes` (3 to 10080), it
-answers 503 with `"status": "stale"`, so Docker marks the container unhealthy. If an
-enabled trigger watches NWS alerts but they cannot be polled, because the location or
-the contact address is not set, it answers 503 with `"status": "not polling"`. If
-alert polling ever stops, it answers 503 with `"status": "polling stopped"` and
-stormhook exits with an error, which is what the restart policy above acts on; Docker
-does not restart a container for failing its health check alone. stormhook also exits
-with an error if the server never starts. The answer also counts `failed_deliveries`,
+`GET /health` answers `{"status": "ok", "version": "...", "stale_sources": []}`. While
+any source it polls has gone without a successful fetch for longer than its
+`[staleness]` limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
+`spc_outlook_minutes` and `spc_md_minutes`, 1 to 10080), it answers 503 with
+`"status": "stale"`, and `stale_sources` names them (`"nws.alerts"`, `"nws.forecast"`,
+`"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. If an enabled
+trigger reads a source but none can be polled, because the location or the contact
+address is not set, it answers 503 with `"status": "not polling"`. If polling ever
+stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with an
+error, which is what the restart policy above acts on; Docker does not restart a
+container for failing its health check alone. stormhook also exits with an error if
+the server never starts. The answer also counts `failed_deliveries`,
 `missed_callbacks` and, with email set up, `failed_emails`; none of them changes the
-status.
+status. At start, stormhook logs which sources it polls.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
 NTP first syncs, so once the system clock is more than five minutes from the time the

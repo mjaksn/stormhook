@@ -161,13 +161,13 @@ def create_app(
     app.state.polling = None
 
     @app.get("/health", summary="Is the service up")
-    async def health(response: Response) -> dict[str, str | int]:
+    async def health(response: Response) -> dict[str, str | int | list[str]]:
         """Say whether the service is up and polling, and which version it is.
 
         It answers 503 once polling has stopped, and while any source polled is stale
-        (no successful fetch for longer than its limit: ``staleness.nws_alerts_minutes``,
-        or ``staleness.nws_forecast_minutes`` while the forecast is polled), since a
-        stale source looks exactly like calm weather. Without a service it answers 503
+        (no successful fetch for longer than its ``[staleness]`` limit), since a stale
+        source looks exactly like calm weather; ``stale_sources`` names the stale ones,
+        as items name their source. Without a service it answers 503
         if an enabled trigger reads a source, which is then not being read, and 200 if
         none does, since there is nothing to stop or go stale.
 
@@ -190,9 +190,10 @@ def create_app(
             status = "stale"
         if service is None:
             return {"status": status, "version": __version__}
-        body: dict[str, str | int] = {
+        body: dict[str, str | int | list[str]] = {
             "status": status,
             "version": __version__,
+            "stale_sources": service.stale_sources,
             "failed_deliveries": service.failed_deliveries,
             "missed_callbacks": service.callbacks.missed,
         }

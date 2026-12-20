@@ -125,6 +125,11 @@ class Service:
         return any(source.stale for source in self.sources)
 
     @property
+    def stale_sources(self) -> list[str]:
+        """The names of the sources that are stale, as items carry them, in order."""
+        return sorted(source.source for source in self.sources if source.stale)
+
+    @property
     def failed_deliveries(self) -> int:
         """The deliveries that have failed since the start, over every source."""
         return sum(source.sender.failed for source in self.sources)

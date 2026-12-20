@@ -12,8 +12,8 @@ that describes what happened. It is meant to run in Docker on a Raspberry Pi, wi
 Assistant webhook automations as the usual receiver.
 
 **Status: early.** The service runs and answers `GET /health`, with a 503 while a
-source it polls is stale or while an enabled trigger reads a source that cannot be
-polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
+source it polls is stale (named in `stale_sources`) or while an enabled trigger reads a
+source that cannot be polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
 also counts the deliveries that have failed since the start, the callbacks that did not
 come in time and, if email is set up, the failure emails that could not be sent. At
 start it loads `config.toml` and `secrets.toml` from `--data-dir`

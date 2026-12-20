@@ -1417,6 +1417,7 @@ def test_health_is_503_while_the_alerts_are_stale(data_dir: Path, feed: Feed) ->
                 break
     assert health.status_code == 503
     assert health.json()["status"] == "stale"
+    assert health.json()["stale_sources"] == ["nws.alerts"]
 
 
 @pytest.mark.parametrize(
