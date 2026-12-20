@@ -13,9 +13,9 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-# How far the wall clock may be from the API's before the API's is used instead. The
-# API's time counts any Age a cache adds, so a cached copy does not make it this far
-# behind.
+# How far the wall clock may be from a server's before the server's is used instead.
+# The server's time counts any Age a cache adds, so a cached copy does not make it this
+# far behind.
 CLOCK_TOLERANCE = timedelta(minutes=5)
 # How close the two must come before the system clock is trusted again.
 CLOCK_AGREES = timedelta(minutes=1)
@@ -44,10 +44,10 @@ class TrustedClock:
         clock: Callable[[], datetime] = _utcnow,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Start trusting ``clock``; ``monotonic`` carries the API's time forward."""
+        """Start trusting ``clock``; ``monotonic`` carries a server's time forward."""
         self._clock = clock
         self._monotonic = monotonic
-        # While the system clock is off: the API's time at the last answer, and the
+        # While the system clock is off: the server's time at the last answer, and the
         # monotonic clock then. Kept so the failure email, sent when no answer is
         # coming, still tells the time by the clock the alerts are judged by; carried
         # forward on the monotonic clock, since NTP may put the system clock right
@@ -69,10 +69,10 @@ class TrustedClock:
         return api + timedelta(seconds=self._monotonic() - then)
 
     def judge(self, api: datetime | None) -> datetime:
-        """Return the time to judge one answer by, given the API's time with it.
+        """Return the time to judge one answer by, given its server's time, ``api``.
 
         The wall clock, unless it is more than :data:`CLOCK_TOLERANCE` from ``api``;
-        then the API's, until the two agree within :data:`CLOCK_AGREES`. With no
+        then the server's, until the two agree within :data:`CLOCK_AGREES`. With no
         ``api``, :meth:`now`. The time judged by never steps back by
         :data:`CLOCK_TOLERANCE` or less.
         """
@@ -94,8 +94,8 @@ class TrustedClock:
             self._anchor = (api, self._monotonic()) if self._clock_off else None
             now = api if self._clock_off else wall
         else:
-            # No Date to check by: while the system clock is known to be off, the API's
-            # last time carried forward, not the clock it was found to be off from.
+            # No Date to check by: while the system clock is known to be off, the last
+            # server's time carried forward, not the clock it was found to be off from.
             now = self.now()
         # Nor does the time step back by a little when one clock is traded for the
         # other: an alert ended a minute ago would be in force again, and start again.
