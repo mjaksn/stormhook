@@ -563,6 +563,17 @@ async def test_the_gridpoint_is_asked_only_for_a_newer_version() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_cached_copy_counts_its_age_in_the_server_time() -> None:
+    # A cache that keeps the origin's Date says how long it has held the copy; the time
+    # the clock is checked against is then that much later, not an hour behind.
+    headers = {"Date": "Sat, 19 Dec 2026 18:00:00 GMT", "Age": "600"}
+    api = Api(lambda request: httpx2.Response(304, headers=headers))
+    async with client(api) as c:
+        fetched = await fetch_grid(c, GRID_URL, contact=CONTACT, last_modified=LAST_MODIFIED)
+    assert fetched.served == datetime(2026, 12, 19, 18, 10, tzinfo=UTC)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("status", [301, 404])
 async def test_a_moved_gridpoint_says_so(status: int) -> None:
     api = Api(lambda request: httpx2.Response(status))

@@ -36,7 +36,7 @@ Typical: SVR Severe/Observed/Immediate/Shelter; FFW Severe/Likely/Immediate/Avoi
 /alerts/types: 111 names. Follow-ups keep the warning's event name.
 
 ## Formats and caching
-Active: geo+json default, ld+json, atom+xml; single alert also cap+xml. /alerts/{id} max-age 86400; forecast and gridpoint max-age 3600 with Last-Modified (304 works); observations/latest max-age 300; AFD latest max-age 60. "Please don't use cache busting techniques". Unknown query params give 400. /alerts covers the past seven days.
+Active: geo+json default, ld+json, atom+xml; single alert also cap+xml. /alerts/{id} max-age 86400; forecast and gridpoint max-age 3600 with Last-Modified (304 works); observations/latest max-age 300; AFD latest max-age 60. On 2026-12-20 a cached gridpoint forecast kept its Expires while max-age counted down, yet Date was written afresh on each response and no Age was sent. "Please don't use cache busting techniques". Unknown query params give 400. /alerts covers the past seven days.
 
 ## Reliability
 Gridpoints backend "in desperate need of replacement" (staff, #688, Dec 2023). #385 duplicated Freeze Watch without replacedBy. #469 past bug: fire-zone alerts missing from point queries; HWO "purposefully dropped" from the API. KOUN latest observation 85 minutes old with nulls.
