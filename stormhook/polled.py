@@ -96,7 +96,7 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
 class Unread:
     """What a source has not read though its fetches succeed: see PolledSource.unread.
 
-    ``parts`` names what went unread, to tell when more of it has. ``clause`` says so
+    ``parts`` names what is unread, to tell when more of it is. ``clause`` says so
     for the log and the email ("the tornado probabilities have not been read").
     ``settled`` is the all-clear's opening, and claims no read ("no hazard's
     probabilities are overdue any more"): a part also stops being overdue when it is
@@ -174,9 +174,8 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
-        # What unread() gave for the all-clear when the source went stale.
-        # What has been reported unread since the source went stale, and how the
-        # all-clear opens if any of it was a named part: see _check_staleness.
+        # What was unread at the last check while the source was stale, and how the
+        # all-clear opens if a named part has been reported: see _check_staleness.
         self._stale_parts: frozenset[str] = frozenset()
         self._stale_settled: str | None = None
         self._unsaved = False
@@ -438,8 +437,9 @@ class PolledSource(ABC):
         if stale:
             # Asked at every check, not once: more may go unread while the source is
             # stale, and an email naming less than is unread would understate it. It
-            # is said again only when something not yet reported has gone unread, so
-            # each part, and the source as a whole, is reported once until current.
+            # is said again when something has gone unread that was not at the last
+            # check: another part, the source as a whole, or one of them a second
+            # time. Less being unread is not news while the source is still stale.
             unread = self.unread()
             parts = _WHOLE if unread is None else unread.parts
             if not self._stale:
@@ -448,8 +448,9 @@ class PolledSource(ABC):
                 self._stale_settled = None
             if unread is not None:
                 self._stale_settled = unread.settled
-            if not parts <= self._stale_parts:
-                self._stale_parts |= parts
+            more = not parts <= self._stale_parts
+            self._stale_parts = parts
+            if more:
                 clause = None if unread is None else unread.clause
                 self.log.warning(
                     "%s are stale: %s for over %d minutes",

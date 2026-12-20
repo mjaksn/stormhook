@@ -842,7 +842,7 @@ async def test_the_all_clear_claims_no_read_when_the_stale_hazard_is_no_longer_r
 
 
 @pytest.mark.anyio
-async def test_a_hazard_already_named_is_not_emailed_again_within_one_stale_period(
+async def test_a_hazard_read_again_and_then_unread_again_is_emailed_again(
     data_dir: Path, target: Target
 ) -> None:
     ticks = [0.0]
@@ -852,17 +852,53 @@ async def test_a_hazard_already_named_is_not_emailed_again_within_one_stale_peri
     await at(poller, ticks, 0)
     spc.failing.update({"day2otlk_torn", "day2otlk_wind"})
     await at(poller, ticks, 121)
-    # Wind is read again, then fails again for longer than the limit; tornado never is.
+    # Wind is read again, which is not news while tornado keeps the source stale.
     spc.failing.discard("day2otlk_wind")
     await at(poller, ticks, 125)
     spc.failing.add("day2otlk_wind")
+    await at(poller, ticks, 200)
+    assert len(recorder.reported) == 1
+    # Then it has gone unread for longer than the limit a second time.
     await at(poller, ticks, 247)
+    await at(poller, ticks, 248)
     await poller.aclose()
-    (stale,) = recorder.reported
-    assert stale.detail.startswith(
-        "The tornado and wind probabilities have not been read for over 120 minutes."
+    first, second = recorder.reported
+    for stale in (first, second):
+        assert stale.detail.startswith(
+            "The tornado and wind probabilities have not been read for over 120 minutes."
+        )
+
+
+@pytest.mark.anyio
+async def test_an_outlook_not_fetched_a_second_time_in_one_stale_period_is_emailed_again(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder)
+    await at(poller, ticks, 0)
+    spc.failing.update({"day1otlk_cat", "day2otlk_torn"})
+    await at(poller, ticks, 121, fails=True)
+    # The outlook is fetched again, and only tornado is named as unread.
+    spc.failing.discard("day1otlk_cat")
+    await at(poller, ticks, 130)
+    assert len(recorder.reported) == 2
+    # Then nothing is fetched for longer than the limit again: left unsaid, the last
+    # email would name the tornado probabilities alone while nothing at all is read.
+    spc.failing.add("day1otlk_cat")
+    await at(poller, ticks, 135, fails=True)
+    await at(poller, ticks, 251, fails=True)
+    spc.failing.clear()
+    await at(poller, ticks, 255)
+    await poller.aclose()
+    first, second, third, current = recorder.reported
+    assert second.detail.startswith(
+        "The tornado probabilities have not been read for over 120 minutes."
     )
-    assert poller.stale
+    for whole in (first, third):
+        assert whole.detail.startswith("No successful fetch of SPC outlooks for over 120 minutes.")
+    assert current.detail.startswith(NEUTRAL)
 
 
 @pytest.mark.anyio

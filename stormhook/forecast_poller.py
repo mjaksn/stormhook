@@ -62,6 +62,7 @@ class ForecastPoller(PolledSource):
     log = logging.getLogger("stormhook.nws_forecast")
     # Set by restore, which runs while the state is loaded, where the state file names it.
     _newest: datetime | None = None
+    _newest_kept = False
 
     def __init__(
         self,
@@ -94,18 +95,21 @@ class ForecastPoller(PolledSource):
         # newer one: see fetch. It is kept in the state file and not worked out from
         # the items, since one kept from before the cell moved carries the other cell's
         # time, which may be the later. A state file from before it was kept there
-        # names none.
-        self._newest = self._newest or max(
-            (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
-            default=None,
-        )
+        # names none, and the newest of its items stands in. One that names it as null
+        # is believed: no forecast has been taken from the cell the point file names.
+        if not self._newest_kept:
+            self._newest = max(
+                (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
+                default=None,
+            )
 
     def extra_state(self) -> dict[str, Any]:
         """Return when the newest forecast taken was updated, for the state file."""
         return {"newest": None if self._newest is None else self._newest.isoformat()}
 
     def restore(self, data: Mapping[str, Any]) -> None:
-        """Take back when the newest forecast taken was updated."""
+        """Take back when the newest forecast taken was updated, where the file says."""
+        self._newest_kept = "newest" in data
         self._newest = _NEWEST.validate_python(data.get("newest"))
 
     def reads(self, trigger: Trigger) -> bool:

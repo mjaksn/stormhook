@@ -208,10 +208,10 @@ Two collisions to keep straight:
   after its retries (refused, timed out or an error status), and a source that has not
   been fetched and read whole for too long, the email naming the part that went unread
   where the rest was fetched. While a source is stale, more of it going unread is
-  emailed too, once for each part and once for the source as a whole, so no email names
-  less than is unread; its all-clear claims no read. Delivery failures on triggers that
-  expect no callback are not emailed; they show in the delivery history and the health
-  check.
+  emailed too: another part, the source as a whole, or one of them a second time. So
+  the latest email never names less than is unread. Where a part was named, the
+  all-clear claims no read. Delivery failures on triggers that expect no callback are
+  not emailed; they show in the delivery history and the health check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery. An email
   goes a minute after the first event, carrying every event in that minute. A source
