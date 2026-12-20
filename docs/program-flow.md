@@ -10,7 +10,7 @@ transition reaches its receiver, with callbacks, the failure email and the setti
 UI, in [deliveries.md](deliveries.md).
 
 The charts draw the complete, as-planned stormhook. They were checked against `main` at
-commit `b414e49` with pull requests #24 (at `59c5dbe`) and #25 (at `effb2d0`) merged
+commit `b414e49` with pull requests #24 (at `71ed6c0`) and #25 (at `ce82931`) merged
 in, and against the versions of uvicorn, Starlette and FastAPI that `requirements.lock`
 pins, so library behaviour such as signal handling and uvicorn's exit code 3 is as
 those versions do it. A change to the lifecycle should change the chart that draws it
@@ -27,8 +27,9 @@ Not everything drawn is in `main` yet:
   part that went unread, saying so again when more goes unread, and its all-clear
   wording; unreadable discussion texts counting towards staleness, timed from when
   they first failed to fetch if they had; the forecast's point file keeping the grid
-  cell on a second line, and its state file keeping the newest forecast time, marked
-  as the new cell's until the point file names that cell; and the
+  cell on a second line and a random mark for it on a third, and its state file keeping
+  the newest forecast time with the mark of the cell it is from, so a restart between
+  the two writes can tell which cell the time belongs to; and the
   clock's log lines naming any source's server rather than the NWS API. These are in
   charts 2, 4, 5 and 6.
 - **The first release.** The version is still 0.0.0, so `--version` and `/health` say
@@ -69,7 +70,7 @@ flowchart TD
   U -.->|"Server.run returns without having served:<br/>a backstop, since uvicorn exits 3 itself for the failures known"| XN(["exit 1 with 'stormhook: the server did not start'"])
   RUN --> W{"what ends the serve?"}
   W -->|"SIGINT or SIGTERM"| G
-  W -->|"a save in the settings UI calls restart() (PR #25)"| G
+  W -->|"a save in the settings UI calls restart(),<br/>1 s after answering (PR #25)"| G
   W -->|"polling ended on its own: on_stop() calls stop() (chart 3)"| G
   G["server.should_exit: uvicorn stops accepting connections<br/>and waits for open requests to finish.<br/>No graceful timeout is set, so a request that never ends holds this<br/>until, under docker stop, Docker's stop timeout (10 s) sends SIGKILL, which skips chart 8"]
   G -->|"a Ctrl+C once should_exit is set: a second one,<br/>or the first after stop() or restart()"| FX["force exit: uvicorn skips its own lifespan shutdown,<br/>but asyncio's teardown cancels the lifespan task,<br/>so its finally blocks (chart 8) still run"]
@@ -99,9 +100,9 @@ flowchart TD
 What `serve()` does before uvicorn starts: decide whether anything can be polled,
 build the service and its pollers, each loading its own state, then the settings pages
 and the app. It runs again after every settings save. The setup code, `UiContext`,
-`history.json` and the settings pages come with PR #25, and the forecast's grid cell on
-the second line of its point file, and its newest forecast time in its state file, with
-PR #24.
+`history.json` and the settings pages come with PR #25, and the forecast's grid cell and
+its mark in its point file, and its newest forecast time and that mark in its state file,
+with PR #24.
 
 ```mermaid
 flowchart TD
@@ -130,7 +131,7 @@ flowchart TD
     L0 -->|"cannot be read (OSError, not UTF-8)"| L1["warn 'Could not read X.point (Error); keeping the NAME state';<br/>the point file is written again at a poll once the state is saved"]
     L1 --> L3
     L0 -->|"names another point, or does not exist"| L2["if the state file exists: warn that it was kept for another location<br/>or has no recorded location, and write it empty;<br/>then write the point file. Start from nothing, outbox included"]
-    L3["read its state file: items, ended, outbox, sent<br/>(the forecast also its newest forecast time (PR #24),<br/>the discussions the newest product per discussion)"]
+    L3["read its state file: items, ended, outbox, sent<br/>(the forecast also its newest forecast time and its cell's mark (PR #24),<br/>the discussions the newest product per discussion)"]
     L3 -->|"missing"| L4["start from nothing"]
     L3 -->|"unreadable, wrong version or invalid"| L5["warn 'Could not read X.json (Error); tracking ... from nothing'"]
     L3 -->|read| L6["the outbox is staged in the sender:<br/>nothing in it goes before the first good poll (chart 4)"]
@@ -140,7 +141,7 @@ flowchart TD
     L6 --> L7
   end
   P1 -.- L0
-  DATA["The data directory (--data-dir, /data in the container):<br/>config.toml, secrets.toml, callback.key, callbacks.json, history.json (PR #25),<br/>nws-alerts.json and .point, nws-forecast.json and .point,<br/>spc-outlook.json and .point, spc-md.json and .point.<br/>Every write is atomic, and every file but config.toml is owner-only.<br/>The forecast's point file names its grid cell on a second line (PR #24)"]
+  DATA["The data directory (--data-dir, /data in the container):<br/>config.toml, secrets.toml, callback.key, callbacks.json, history.json (PR #25),<br/>nws-alerts.json and .point, nws-forecast.json and .point,<br/>spc-outlook.json and .point, spc-md.json and .point.<br/>Every write is atomic, and every file but config.toml is owner-only.<br/>The forecast's point file names its grid cell on a second line,<br/>with a random mark for it on a third (PR #24)"]
   PL --> UI1
   M1 --> UI1
   UI1{"a UI password set in secrets.toml? (PR #25)"}
@@ -227,7 +228,7 @@ flowchart TD
   SVF --> WK
   SVO --> WK["sender.wake(): release what is staged and not held;<br/>the lanes start sending (chart 3)"]
   WK --> PTF{"the point file still to write,<br/>and the state saved?"}
-  PTF -->|yes| PW["write the .point file: the point, and for the forecast<br/>its grid cell on a second line (PR #24). OSError: warn once.<br/>Once written, the forecast saves its state again if it had<br/>marked its newest time as the new cell's (PR #24)"]
+  PTF -->|yes| PW["write the .point file: the point, and for the forecast<br/>its grid cell on a second line and the cell's mark on a third,<br/>the same mark the state was saved with (PR #24).<br/>OSError: warn once"]
   PTF -->|no| OK
   PW --> OK["_succeeded(): after failures, log<br/>'Polling X works again after N failed attempts'"]
   OK --> SC[["staleness check: chart 5"]]

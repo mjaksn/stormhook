@@ -23,7 +23,7 @@ process they all run in, from startup to shutdown, in [program-flow.md](program-
 
 **Not in main yet.** The charts draw stormhook as planned: main with two open pull
 requests merged in, before the first release (version 0.0.0). They were checked against
-`main` at commit `b414e49` with #24 at `59c5dbe` and #25 at `effb2d0` merged in.
+`main` at commit `b414e49` with #24 at `71ed6c0` and #25 at `ce82931` merged in.
 
 - Pull request #25, the settings UI: everything in sections 5, 6 and 7 (the setup code,
   the password, the login and its throttle, the session and CSRF cookies, the
@@ -216,7 +216,7 @@ flowchart TD
     SAID -->|"succeeded, in time"| SV
     FE --> SV
     LE --> SV
-    SV["Logged without the token or the reason; its<br/>history entry, if one is there yet, says how it ended<br/>(pull request #25); callbacks.json saved"] --> E204["204"]
+    SV["Logged without the token or the reason; its<br/>history entry says how it ended, or the entry made<br/>when the receiver answers does (pull request #25);<br/>callbacks.json saved"] --> E204["204"]
 ```
 
 **A record's life within one run**
@@ -380,7 +380,8 @@ flowchart TD
 
 **Every form**
 
-Every form that changes anything passes these checks first. Each page then checks the
+Every form that changes anything passes these checks first, the login and setup forms
+included, since anyone who can reach the port can post them. Each page then checks the
 session itself where it needs one, as the charts below show.
 
 ```mermaid
@@ -389,7 +390,10 @@ flowchart TD
     SF -->|"yes"| X403A["403: this form came from another site"]
     SF -->|"no"| OR{"Origin sent, and its host not<br/>the request's Host?"}
     OR -->|"yes"| X403A
-    OR -->|"no"| CS{"The form's csrf field equals the<br/>stormhook_csrf cookie?<br/>compared in constant time"}
+    OR -->|"no"| SZ{"A body over 64 KiB? A declared length<br/>over it is refused at once, a longer body<br/>as it arrives, before it is all held"}
+    SZ -->|"yes"| X413["413: this form is too big"]
+    SZ -->|"no"| RDF["Read as a form: at most 200 fields, no files"]
+    RDF --> CS{"The form's csrf field equals the<br/>stormhook_csrf cookie?<br/>compared in constant time"}
     CS -->|"no, or either missing"| X403B["403: this form has expired,<br/>reload the page and try again"]
     CS -->|"yes"| GO(["On to the page's own handling"])
 ```
@@ -484,10 +488,10 @@ flowchart TD
     CH --> REF{"Refused by the page's own rule?"}
     REF -->|"an id already used, one that no longer<br/>exists, a target a trigger still uses,<br/>a new target with no URL, or the SMTP<br/>password not entered again"| X400
     REF -->|"no"| VAL{"Accepted by the models that load<br/>config.toml and secrets.toml?"}
-    VAL -->|"no"| X400["400: the form again, each problem<br/>named by its setting, never by the<br/>value given, which may be a secret"]
-    VAL -->|"yes"| SAVE["config.save(): secrets.toml, then config.toml,<br/>each written to a temporary file, synced and<br/>renamed. URLs for targets no longer configured<br/>are left out; comments and layout are not kept"]
+    VAL -->|"no"| X400["400: the form again with what was typed<br/>kept, never a password or a URL; each<br/>problem named by its setting, never by<br/>the value given, which may be a secret"]
+    VAL -->|"yes"| SAVE["config.save() on a thread, off the event loop:<br/>secrets.toml, then config.toml,<br/>each written to a temporary file, synced and<br/>renamed. URLs for targets no longer configured<br/>are left out; comments and layout are not kept"]
     SAVE -.->|"disk refuses"| X500B["500: the settings could not be saved"]
-    SAVE --> RS["Ask for a restart: the chart after next"]
+    SAVE --> RS["Ask for a restart 1 s later, so the browser can<br/>fetch the script that waits for it: the chart after next"]
     RS --> SAVED["200: the saved page, carrying this start's<br/>boot id and the page the form was on"]
 ```
 
@@ -515,9 +519,9 @@ flowchart TD
     UN -->|"no"| NOLOG["No login: username and<br/>password both left out"]
     UN -->|"yes"| PB{"Password field blank?"}
     PB -->|"no"| PNEW["The new password is saved"]
-    PB -->|"yes"| SAME{"The same SMTP host and the<br/>same username as saved?"}
+    PB -->|"yes"| SAME{"The same SMTP host, port,<br/>security and username as saved?"}
     SAME -->|"yes"| PKEEP["The saved password is kept"]
-    SAME -->|"no"| PX["400: enter the password again for a new<br/>server or username, so a session cannot<br/>send the saved password somewhere new"]
+    SAME -->|"no"| PX["400: enter the password again for a new<br/>server, port, security or username, so a<br/>session cannot send the saved password<br/>somewhere new, or in the clear"]
 ```
 
 **Starting again in the same process, and the page that moves on**
@@ -528,7 +532,7 @@ start, section 2 included.
 
 ```mermaid
 flowchart TD
-    R(["A save succeeded: ui.restart()"]) --> EX["The server is told to exit: uvicorn stops<br/>taking connections and lets open requests<br/>finish, the saved page among them"]
+    R(["A save succeeded: ui.restart(),<br/>1 s after the saved page is answered"]) --> EX["The server is told to exit: uvicorn stops<br/>taking connections and lets open requests<br/>finish, the saved page among them"]
     EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed are<br/>dropped with a log line, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
     LS --> LOOP{"main(): asked to start again?"}
     LOOP -->|"no: stopped by a signal"| QUIT(["Return"])
@@ -575,7 +579,7 @@ flowchart TD
     URL -->|"yes"| CBQ{"The trigger expects a callback,<br/>and base_url is set?"}
     CBQ -->|"yes"| TOK["A random token, in memory only, good for one call.<br/>The wait is timeout_seconds, at most 300 s,<br/>and starts before the request, so a fast<br/>automation's callback counts"]
     CBQ -->|"no"| PAY
-    TOK --> PAY["samples.sample_payload(): a made-up item the trigger<br/>would match, saying it is a test, as a started<br/>with attempt 1 and a fresh delivery id, and<br/>delivery.test true"]
+    TOK --> PAY["samples.sample_payload(): a made-up item the trigger<br/>would match, saying it is a test, as a started<br/>with attempt 1 and a fresh delivery id, and<br/>delivery.test true. Its dates are the point's,<br/>in its time zone once a poller has looked<br/>that up, in UTC until then"]
     PAY --> POST["POST once, no retries: 10 s for each<br/>read or write, 20 s in all"]
     POST -->|"no answer in 20 s"| FT["Failed: the receiver did<br/>not answer in time"]
     POST -->|"refused, reset, or<br/>a URL it will not use"| FR["Failed: the receiver could not be<br/>reached, naming the error's type"]
@@ -587,29 +591,30 @@ flowchart TD
     WT -->|"no callback"| FNC["Failed: no callback within N seconds"]
     STOPPED(["stormhook stops, or a save<br/>restarts it, during the test"]) -.-> FST["Failed: stopped, stormhook started again"]
     FNO & FT & FR & FS & OKN & OKC & FCB & FNC & FST --> FIRST["The first answer stands: a callback<br/>that comes before the response is<br/>not overwritten by it"]
-    FIRST --> HIST["history: an entry marked as a test,<br/>sent if it passed, failed otherwise"]
+    FIRST --> HIST["history: an entry marked as a test,<br/>sent if it passed, failed otherwise. A failure<br/>the automation reported is kept without its<br/>reason, which could quote anything"]
 ```
 
 **The history**
 
 The history page lists the newest deliveries and tests and how each ended. An entry is
-written when a delivery ends, not at each try. Two gaps in pull request #25 as it
-stands are drawn as dotted lines: a callback that comes before the receiver's answer
-leaves the entry reading as still waiting, and a stop can let a cut-off write land after
-the final one.
+written when a delivery ends, not at each try, and a delivery sent again after a
+restart updates its entry rather than adding a second.
 
 ```mermaid
 flowchart TD
-    D(["A delivery ends: sent, failed, or not sent<br/>and rightly so, such as a start for weather<br/>that ended before it could go"]) --> E["An entry: when, the trigger and its name,<br/>the target's id, the transition, the item<br/>named, the outcome in words, and sent,<br/>failed or skipped"]
+    D(["A delivery ends: sent, failed, or not sent<br/>and rightly so, such as a start for weather<br/>that ended before it could go"]) --> EARLY{"Its callback already came,<br/>before the receiver answered?"}
+    EARLY -->|"yes"| EOUT["The outcome is the callback's"] --> AGAIN
+    EARLY -->|"no"| AGAIN{"An entry for the delivery already?<br/>sent again after a restart"}
+    AGAIN -->|"no"| E["An entry: when, the trigger and its name,<br/>the target's id, the transition, the item<br/>named, the outcome in words, and sent,<br/>failed or skipped"]
+    AGAIN -->|"yes"| UPD["That entry takes the new time and outcome,<br/>unless its callback already said how it ended"] --> NEWEST
     T(["A test ends"]) --> E2["The same, marked as a test"]
     CB(["The delivery's callback wait ends (section 3)"]) --> SETL{"An entry for the delivery yet?"}
     SETL -->|"yes"| SETY["It now says how: called back, called<br/>back late, called back to say it failed,<br/>or no callback in time"] --> NEWEST
-    SETL -.->|"no: the callback came before the<br/>receiver's answer, so the entry made<br/>after it still reads as waiting<br/>(a gap in pull request #25)"| NEWEST
+    SETL -->|"no: the receiver has not answered"| KEEP["Kept in memory, the newest 200,<br/>for the entry the answer makes"] -.-> EARLY
     E & E2 --> NEWEST["Newest first; the newest 200 kept"]
     NEWEST --> DELAY["Written 1 s after the first new entry,<br/>so an outage's burst is one write"]
-    DELAY --> FILE["history.json, written one save at a time,<br/>so an older write cannot land after a newer one,<br/>owner-only. Never a target URL,<br/>a callback token or a payload"]
-    FILE -.->|"at a stop or a save's restart, a delayed write<br/>cut off mid-write runs on, and can land after<br/>the final save if entries came in meanwhile<br/>(a gap in pull request #25)"| FILE
-    FILE -.->|"disk refuses"| MEM["Logged; carries on in memory"]
+    DELAY --> FILE["history.json, written one save at a time,<br/>so an older write cannot land after a newer one.<br/>A stop waits for a write under way, then writes<br/>last. Owner-only. Never a target URL,<br/>a callback token or a payload"]
+    FILE -.->|"disk refuses"| MEM["Logged; left unsaved, so the next write,<br/>or the one at a stop, tries again.<br/>Carries on in memory meanwhile"]
     NEWEST --> PAGE["GET /history: each entry with its target's<br/>name. Sent means only that the receiver<br/>answered; only a callback shows that<br/>an automation ran"]
     STOP(["A stop, or a save's restart"]) --> FLUSH["Anything not yet written is written"] --> FILE
     FILE --> LOADB(["Read back at the next start"])

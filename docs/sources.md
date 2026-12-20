@@ -10,8 +10,8 @@ another, it names it by number.
 
 They draw stormhook as planned: `main` together with two open pull requests, #24
 (review fixes to the forecast, SPC outlook and discussion sources) and #25 (the settings
-UI). They were checked against `main` at commit `b414e49` with #24 at `59c5dbe` and
-#25 at `effb2d0` merged in. The process around the pollers, from startup to shutdown, is
+UI). They were checked against `main` at commit `b414e49` with #24 at `71ed6c0` and
+#25 at `ce82931` merged in. The process around the pollers, from startup to shutdown, is
 drawn in [program-flow.md](program-flow.md). A change to how a source reads its data, or to how a trigger decides, should change
 the chart that draws it in the same commit.
 
@@ -20,7 +20,8 @@ These parts of the charts are not in `main` yet:
 - From #24, in the forecast (charts 3a and 3b): a failed daily `/points` lookup keeps
   the gridpoint already known; a forecast from another grid cell is read even when it
   is older than the one held, also after a restart, from the cell kept on the point
-  file's second line and the newest forecast time kept in the state file; a forecast
+  file's second line and the newest forecast time kept in the state file, each with the
+  same random mark for the cell; a forecast
   with no low, or no high, that an enabled trigger reads fails the poll; and a
   `started` whose retry comes after its range has ended is still sent where the trigger
   reports `ended`, so that its `ended` follows.
@@ -247,7 +248,8 @@ check in `polled.py`; this chart draws the forecast's own fetch. The point is lo
 in `/points` at the first poll, again daily, and again when the gridpoint answers that
 the point has moved. Not in `main` yet, from #24: keeping the known gridpoint when the
 daily lookup fails, reading another cell's forecast though it is older (with the cell
-kept on the point file's second line and the newest forecast time in the state file),
+kept on the point file's second line and the newest forecast time in the state file,
+tied together by a random mark for the cell that both files carry),
 and failing the poll for a forecast with no low or no high.
 
 ```mermaid
@@ -258,11 +260,14 @@ flowchart TD
     H3 -->|yes| H4["keep it, warn once, look up again next poll<br/>(not in main yet)"]
     H3 -->|no| HF(["FetchError: the poll fails, nothing changes"])
     H2 --> H5["forget If-Modified-Since:<br/>a new cell's forecast is a new document"]
-    H5 --> H6{"the point file's second line<br/>names another cell?"}
-    H6 -->|yes| H6a{"the state file marks its newest time<br/>as the new cell's already? (newest_ahead)"}
-    H6a -->|no| H7["forget the newest forecast time held,<br/>so another office's older forecast is read,<br/>also when the cell moved while stopped (not in main yet)"]
-    H6a -->|"yes: saved for the new cell before<br/>the point file named it"| H8
+    H5 --> H6a{"the state file's mark differs from the point<br/>file's? (newest_ahead, worked out at load:<br/>the state was saved for a new cell<br/>before the point file could name it)"}
+    H6a -->|"yes, and this lookup gives<br/>the cell the point file names"| H7a["forget the newest forecast time held:<br/>it is the other cell's (not in main yet)"]
+    H6a -->|"yes, another cell"| H6b["take this cell for the state's: it goes on the<br/>point file's second line under the state's own<br/>mark once the state is saved, so the two files<br/>agree again (not in main yet)"]
+    H6a -->|no| H6{"the point file's second line<br/>names another cell?"}
+    H6 -->|yes| H7["forget the newest forecast time held,<br/>so another office's older forecast is read,<br/>also when the cell moved while stopped (not in main yet)"]
     H6 -->|no| H8
+    H7a --> H8
+    H6b --> H8
     H7 --> H8
     H4 --> H8
     H1 -->|yes| H8["nws_forecast.fetch_grid: GET the gridpoint<br/>with If-Modified-Since, whole request within 25 s"]
@@ -276,11 +281,11 @@ flowchart TD
     H13 -->|no| H15{"updateTime older than the newest held?"}
     H15 -->|yes| H16["a cache that is behind: ignored as no news, logged"]
     H15 -->|no| H12["values left out logged once per new pattern"]
-    H12 --> H17["taken: newest time recorded, Last-Modified kept;<br/>the gridpoint URL goes on the point file's<br/>second line after the next save, and nowhere else.<br/>Until then the state file marks its newest time as<br/>the new cell's, and is saved again without the mark<br/>once the point file is written (not in main yet)"]
+    H12 --> H17["taken: newest time recorded, Last-Modified kept;<br/>the gridpoint URL goes on the point file's<br/>second line after the next save, and nowhere else.<br/>A new cell gets a new random mark: the state file<br/>is saved with it first, then the point file with it<br/>on a third line (not in main yet)"]
     H9 --> CMP
     H16 --> CMP
     H17 --> CMP[["compare: chart 3b, then delivery.plan: chart 7"]]
-    CMP --> H18["save nws-forecast.json if anything changed: items, ended,<br/>outbox, sent, and the newest forecast time<br/>(the newest time not in main yet)"]
+    CMP --> H18["save nws-forecast.json if anything changed: items, ended,<br/>outbox, sent, and the newest forecast time with<br/>its cell's mark (those two not in main yet)"]
     H18 --> H21["staleness: no good poll for over<br/>nws_forecast_minutes (180 by default)"]
     HF --> H21
     H14 --> H21
