@@ -125,8 +125,11 @@ Two collisions to keep straight:
   in the Day 3 file, until the Day 2 outlook covers it, usually about an hour after
   local midnight.
 - **A mesoscale discussion trigger starts when a discussion covers the point and ends
-  when it expires** or a correction moves it off the point, optionally only when it states a watch probability at least as
-  high as the one set. A discussion that states none does not match that minimum.
+  when it expires** or a correction moves it off the point, optionally only when it
+  states a watch probability at least as high as the one set. A discussion that states
+  none does not match that minimum. A recent discussion whose text cannot be fetched or
+  cannot be read may cover the point, so either makes the source stale once it has
+  lasted longer than the limit.
 - **The configuration lives in a data directory**, `--data-dir`: `/data` in the image, a
   volume owned by the service user, and the current directory when run locally. A
   directory that does not exist, or a file that is invalid or unreadable, stops
