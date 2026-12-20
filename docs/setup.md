@@ -257,8 +257,9 @@ replace `notify.notify` with your own notification action.
 
 ## What stormhook emails about
 
-With `[email]` set, stormhook emails only about itself: a source that has gone stale
-and when it is current again, and, for a trigger with `expect_callback = true`, a
-delivery that could not be made after its retries and an automation that did not call
-back in time, called back to say it failed, or called back late. Everything that
-happens within a minute of the first event goes in one email.
+With `[email]` set, stormhook emails only about itself: a source that has gone stale,
+again if more of it goes unread while it is stale, and when it is current again, and,
+for a trigger with `expect_callback = true`, a delivery that could not be made after its
+retries and an automation that did not call back in time, called back to say it failed,
+or called back late. Everything that happens within a minute of the first event goes in
+one email.
