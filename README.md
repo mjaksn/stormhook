@@ -19,6 +19,9 @@ a failure is emailed. `AGENTS.md` records the design decisions so far, and
 
 ## Running it
 
+`docs/setup.md` walks through a Raspberry Pi install with Home Assistant, and
+`examples/` holds a `config.toml` and `secrets.example.toml` to start from. In short:
+
 ```
 pip install --require-hashes -r requirements.lock
 pip install --require-hashes -r requirements-build.lock

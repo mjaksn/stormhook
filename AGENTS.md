@@ -41,6 +41,8 @@ every 2 minutes, reads each recent one's text once, and tracks those whose area 
 the point until their window closes (`stormhook/md_poller.py`,
 `stormhook/sources/spc_md.py`). Pollers besides the alerts share
 `stormhook/polled.py`. No other source is read.
+`docs/setup.md` walks through a Raspberry Pi install with Home Assistant, from the
+example files in `examples/`, which `tests/test_examples.py` keeps loadable.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
 
