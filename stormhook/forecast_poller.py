@@ -66,8 +66,6 @@ class ForecastPoller(PolledSource):
     # Whether the state file's newest time is the new cell's, saved before the point
     # file could name that cell: see extra_state.
     _newest_ahead = False
-    # Whether the state file as last written carries that mark.
-    _saved_ahead = False
 
     def __init__(
         self,
@@ -112,32 +110,26 @@ class ForecastPoller(PolledSource):
         """Return when the newest forecast taken was updated, for the state file.
 
         A new cell is named in the point file only after the state that holds its
-        forecast is saved. Until then the state also says that its time is the cell's
-        the point file does not name yet, so a restart between the two writes does not
-        take that time for the old cell's and accept an older copy of the new one.
+        forecast is saved. So the state also carries the point file's mark for the
+        cell its time is from: a restart that finds another mark in the point file
+        knows the state was saved for a cell the point file does not name yet, and
+        does not take that time for the old cell's and accept an older copy of the new
+        cell's forecast. The mark is random and says nothing about the point.
         """
         state: dict[str, Any] = {
             "newest": None if self._newest is None else self._newest.isoformat()
         }
-        if (
-            self._grid is not None
-            and not self._point_recorded
-            and self.point_note == self._grid.url
-        ):
-            state["newest_ahead"] = True
-        self._saved_ahead = "newest_ahead" in state
+        if self.point_mark is not None:
+            state["mark"] = self.point_mark
         return state
-
-    async def point_recorded(self) -> None:
-        """Save the state again without its mark, now the point file names the new cell."""
-        if self._saved_ahead:
-            await self._save()
 
     def restore(self, data: Mapping[str, Any]) -> None:
         """Take back when the newest forecast taken was updated, where the file says."""
         self._newest_kept = "newest" in data
         self._newest = _NEWEST.validate_python(data.get("newest"))
-        self._newest_ahead = data.get("newest_ahead") is True
+        # Restored after the point file is read, so its mark is known.
+        mark = data.get("mark")
+        self._newest_ahead = isinstance(mark, str) and mark != self.point_mark
 
     def reads(self, trigger: Trigger) -> bool:
         """Whether ``trigger`` is a forecast trigger."""

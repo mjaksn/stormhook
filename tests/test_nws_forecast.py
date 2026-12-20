@@ -686,8 +686,8 @@ async def test_neither_url_nor_the_location_reaches_the_state_file_or_log(
         assert secret not in state
         assert secret not in caplog.text
     # Only the point file, owner-only, names the point and its cell.
-    recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8")
-    assert recorded == f"35.2226,-97.4395\n{GRID_URL}\n"
+    recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()
+    assert recorded[:2] == ["35.2226,-97.4395", GRID_URL]
 
 
 @pytest.mark.anyio
@@ -908,8 +908,11 @@ async def test_the_cell_is_recorded_beside_the_point_once_its_forecast_is_held(
     poller = poller_for(data_dir, Api(ok(grid_body())), target)
     await poller.poll_once()
     await poller.aclose()
-    recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8")
-    assert recorded == f"35.2226,-97.4395\n{GRID_URL}\n"
+    recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()
+    # Then a random mark, which the state carries too.
+    assert recorded[:2] == ["35.2226,-97.4395", GRID_URL]
+    assert len(recorded) == 3
+    assert json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))["mark"] == recorded[2]
     assert has_unfinished(data_dir, config.load(data_dir))
 
 
@@ -984,6 +987,38 @@ async def test_a_restart_between_saving_a_new_cell_and_naming_it_keeps_its_time(
     await again.poll_once()
     await again.aclose()
     assert again.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
+async def test_a_cell_moved_while_stopped_after_both_files_caught_up_is_read(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    api = Api(
+        ok(one_night(20, "2026-12-05T22:00:00+00:00")),
+        ok(one_night(20, "2026-12-05T22:00:00+00:00")),
+    )
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    moved = poller_for(data_dir, api, target)
+    real = moved._record_point
+
+    def once() -> None:
+        moved._record_point = real  # type: ignore[method-assign]
+        raise OSError("stopped")
+
+    moved._record_point = once  # type: ignore[method-assign]
+    await moved.poll_once()
+    # The point file catches up at the next poll, as it does after a failed write.
+    await moved.poll_once()
+    await moved.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()[1] == OTHER_GRID_URL
+    # Then the cell moves back while stopped: its forecast is read though it is older.
+    again = poller_for(data_dir, Api(ok(one_night(10, "2026-12-05T19:00:00+00:00"))), target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 10
 
 
 @pytest.mark.anyio

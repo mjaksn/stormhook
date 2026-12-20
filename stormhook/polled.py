@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -63,6 +64,17 @@ def recorded_point(text: str) -> tuple[str, str | None]:
     point = lines[0].strip() if lines else ""
     note = lines[1].strip() if len(lines) > 1 else ""
     return point, note or None
+
+
+def recorded_mark(text: str) -> str | None:
+    """Return the mark a point file's third line holds, if it has one.
+
+    It is random, minted each time the note changes, so the state saved beside the
+    note can say which note it was saved for without naming anything about the point.
+    """
+    lines = text.strip().splitlines()
+    mark = lines[2].strip() if len(lines) > 2 else ""
+    return mark or None
 
 
 def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_file: str) -> bool:
@@ -184,6 +196,8 @@ class PolledSource(ABC):
         self._point = point_of(settings) or ""
         # A second line some sources keep in the point file: see keep_with_point.
         self.point_note: str | None = None
+        # The point file's mark for its note: see recorded_mark.
+        self.point_mark: str | None = None
         self._point_recorded = True
         self._point_warned = False
         self._save_lock = asyncio.Lock()
@@ -275,8 +289,6 @@ class PolledSource(ABC):
                 await asyncio.to_thread(self._record_point)
             except OSError as e:
                 self._point_failed(e)
-            else:
-                await self.point_recorded()
         return changes
 
     def reads(self, trigger: Trigger) -> bool:
@@ -477,7 +489,9 @@ class PolledSource(ABC):
     def _same_point(self) -> bool:
         recorded = None
         try:
-            recorded, self.point_note = recorded_point(self._point_path.read_text(encoding="utf-8"))
+            text = self._point_path.read_text(encoding="utf-8")
+            recorded, self.point_note = recorded_point(text)
+            self.point_mark = recorded_mark(text)
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
@@ -496,6 +510,7 @@ class PolledSource(ABC):
         # what was kept beside it.
         self._point_recorded = False
         self.point_note = None
+        self.point_mark = None
         try:
             if self._state_path.exists():
                 self.log.warning(
@@ -521,10 +536,13 @@ class PolledSource(ABC):
         """
         if note != self.point_note:
             self.point_note = note
+            self.point_mark = secrets.token_hex(8)
             self._point_recorded = False
 
     def _record_point(self) -> None:
         note = f"{self.point_note}\n" if self.point_note else ""
+        if self.point_note and self.point_mark:
+            note += f"{self.point_mark}\n"
         write_atomic(self._point_path, f"{self._point}\n{note}", private=True)
         self._point_recorded = True
         self._point_warned = False
@@ -592,10 +610,6 @@ class PolledSource(ABC):
     def extra_state(self) -> dict[str, Any]:
         """Return what a source keeps in its state file besides the shared fields."""
         return {}
-
-    async def point_recorded(self) -> None:
-        """Act once the point file names what the state was saved beside: by default, nothing."""
-        return None
 
     def restore(self, data: Mapping[str, Any]) -> None:
         """Take back what :meth:`extra_state` saved; raise if it cannot be read."""
