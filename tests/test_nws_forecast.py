@@ -1008,7 +1008,12 @@ async def test_a_poller_retires_only_once_its_state_is_saved(
 
     monkeypatch.setattr(poller, "_write", flaky)
     running = asyncio.create_task(poller.run())
-    for _ in range(50):
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if len(target.bodies) == 2:
+            break
+    # A few polls more, each failing to save.
+    for _ in range(10):
         await asyncio.sleep(0.01)
     # Its ends are sent, but the file still holds them: it keeps trying to save.
     assert [b["transition"] for b in target.bodies] == ["started", "ended"]
