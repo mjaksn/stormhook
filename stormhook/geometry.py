@@ -34,8 +34,10 @@ def _polygon(longitude: float, latitude: float, rings: Sequence[Any]) -> bool:
     return inside
 
 
-# The fewest positions a ring can enclose anything with.
-_SMALLEST_RING = 3
+# The fewest positions a ring can enclose anything with. RFC 7946 closes a ring by
+# repeating its first position, so three corners take four; three positions hold
+# only two corners, which enclose nothing.
+_SMALLEST_RING = 4
 
 
 def _whole(polygon: Any) -> bool:

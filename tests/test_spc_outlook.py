@@ -696,6 +696,17 @@ async def test_a_saved_start_for_a_day_the_trigger_left_is_dropped(
             "type": "Polygon",
             "coordinates": [[[LONGITUDE - 1, LATITUDE], [LONGITUDE + 1, LATITUDE]]],
         },
+        # Closed, but with only two corners.
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [LONGITUDE - 1, LATITUDE - 1],
+                    [LONGITUDE + 1, LATITUDE + 1],
+                    [LONGITUDE - 1, LATITUDE - 1],
+                ]
+            ],
+        },
     ],
 )
 def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
