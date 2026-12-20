@@ -12,12 +12,13 @@ from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__, config, mail
+from stormhook import __version__, config, forecast_poller, mail, spc_poller
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError
-from stormhook.forecast_poller import ForecastPoller, has_unfinished
+from stormhook.forecast_poller import ForecastPoller
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service
+from stormhook.spc_poller import SpcOutlookPoller
 
 # Not 5001, which readerboard uses and which is likely to be on the same Pi.
 DEFAULT_PORT = 5002
@@ -100,7 +101,10 @@ def main(argv: list[str] | None = None) -> None:
         server.should_exit = True
 
     needs_polling = any(
-        isinstance(t, config.NwsAlertsTrigger | config.NwsForecastTrigger) and t.enabled
+        isinstance(
+            t, config.NwsAlertsTrigger | config.NwsForecastTrigger | config.SpcCategoricalTrigger
+        )
+        and t.enabled
         for t in settings.config.triggers
     )
     try:
@@ -127,21 +131,27 @@ def main(argv: list[str] | None = None) -> None:
 def make_service(settings: config.Settings, directory: Path) -> Service | None:
     """Build the service with its pollers, or say why there is none.
 
-    NWS alerts are always polled, and the NWS forecast while an enabled trigger reads
-    it, or while its saved state holds something to finish for a trigger that no
-    longer does. No source is polled without both a location and a contact address. The service
-    sends the failure email if email is set up. A ``callback.key`` that cannot be used
-    raises :class:`stormhook.callbacks.CallbackKeyError`.
+    NWS alerts are always polled, and the NWS forecast and SPC outlooks while an
+    enabled trigger reads them, or while their saved state holds something to finish
+    for a trigger that no longer does. No source is polled without both a location and
+    a contact address. The service sends the failure email if email is set up. A
+    ``callback.key`` that cannot be used raises
+    :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling any source until a location and a contact address are set")
         return None
     service = Service(settings, directory, mailer=make_mailer(settings))
     AlertsPoller(settings, directory, service=service)
-    if has_unfinished(directory, settings) or any(
-        isinstance(t, config.NwsForecastTrigger) and t.enabled for t in settings.config.triggers
+    triggers = settings.config.triggers
+    if forecast_poller.has_unfinished(directory, settings) or any(
+        isinstance(t, config.NwsForecastTrigger) and t.enabled for t in triggers
     ):
         ForecastPoller(settings, directory, service=service)
+    if spc_poller.has_unfinished(directory, settings) or any(
+        isinstance(t, config.SpcCategoricalTrigger) and t.enabled for t in triggers
+    ):
+        SpcOutlookPoller(settings, directory, service=service)
     return service
 
 
