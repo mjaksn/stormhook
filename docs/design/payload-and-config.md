@@ -260,15 +260,16 @@ also carries a `local_date` in the location's time zone.
   `spc_outlook_minutes` without a good read. The log and the email then name the
   hazard's probabilities as what went unread, since the outlook itself was still
   fetched. What is unread is asked again at every check while the source is stale, and
-  logged and emailed again when something not yet reported has gone unread: another
-  hazard, or the outlook as a whole. So each hazard, and the whole outlook, is reported
-  at most once until the source is current, and no email names less than is unread. The
-  all-clear then says that no hazard's probabilities are overdue any more, which claims
-  no read, since a hazard also stops being overdue when no trigger reads it any more;
-  and it says when everything was last read, not when the last poll was. Until its files
-  are read again, a start for it saved before a restart is not sent; one already being
-  tried again still goes. Outside every area the percent is 0 and the group `null`. An
-  update is a new percent or group.
+  logged and emailed again when something has gone unread that was not at the check
+  before: another hazard, the outlook as a whole, or one of them a second time, which
+  takes it going unread for longer than the limit again. Less being unread is not
+  reported while the source is still stale. So the latest email never names less than is
+  unread. The all-clear then says that no hazard's probabilities are overdue any more,
+  which claims no read, since a hazard also stops being overdue when no trigger reads it
+  any more; and it says when everything was last read, not when the last poll was. Until
+  its files are read again, a start for it saved before a restart is not sent; one
+  already being tried again still goes. Outside every area the percent is 0 and the
+  group `null`. An update is a new percent or group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general
@@ -517,9 +518,9 @@ stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. It reports:
 
 - a source not fetched and read whole for longer than its `[staleness]` limit, naming
-  the part that went unread where the rest was fetched, then once more for each further
-  part, or the whole source, that goes unread while it is stale, and an all-clear once
-  it is current again;
+  the part that went unread where the rest was fetched, then again each time another
+  part, or the whole source, goes unread while it is stale, and an all-clear once it is
+  current again;
 - a delivery to a callback-expecting trigger's target that could not be made after its
   retries, a callback that did not come in time or reported a failure, and a callback
   that came late.
