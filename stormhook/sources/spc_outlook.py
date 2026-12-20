@@ -277,6 +277,18 @@ def _label(properties: Mapping[str, Any]) -> Label | None:
     return None
 
 
+def _named(properties: Mapping[str, Any]) -> bool:
+    """Whether a feature names a category at all, known to stormhook or not.
+
+    One with neither a label nor a number for it has lost its category, which is
+    damage: left out, its area would read as the next category down.
+    """
+    label, dn = properties.get("LABEL"), properties.get("DN")
+    return (isinstance(label, str) and label != "") or (
+        isinstance(dn, int) and not isinstance(dn, bool)
+    )
+
+
 def _area(feature: Mapping[str, Any], what: str) -> Any:
     """Return a risk feature's geometry, refusing one that has lost its area.
 
@@ -296,8 +308,8 @@ def parse(
 
     Raises :class:`ValueError` for a file that cannot be read whole, since a category
     read from part of one could be lower than the truth: its features must agree on
-    the issue and expiry times, and every category it knows must have a readable
-    area.
+    the issue and expiry times, every feature must name a category, and every
+    category it knows must have a readable area.
     """
     features = body["features"]
     times: set[tuple[datetime, datetime]] = set()
@@ -308,6 +320,10 @@ def parse(
             times.add((_time(properties, "ISSUE"), _time(properties, "EXPIRE")))
             label = _label(properties)
             if label is None:
+                if not _named(properties):
+                    raise ValueError(
+                        f"the Day {day} outlook has a risk whose category could not be read"
+                    )
                 # The empty product's one feature, or a category stormhook does not
                 # know; the latter is never higher than the ones it does.
                 continue

@@ -53,6 +53,18 @@ def point_of(settings: Settings) -> str | None:
     return f"{location.latitude:.4f},{location.longitude:.4f}"
 
 
+def recorded_point(text: str) -> tuple[str, str | None]:
+    """Return the point a point file names, and its second line if it has one.
+
+    The second line is a note a source keeps beside the point, as the forecast keeps
+    the grid cell whose forecast it holds.
+    """
+    lines = text.strip().splitlines()
+    point = lines[0].strip() if lines else ""
+    note = lines[1].strip() if len(lines) > 1 else ""
+    return point, note or None
+
+
 def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_file: str) -> bool:
     """Whether a source's saved state has deliveries to make or items a trigger started.
 
@@ -66,7 +78,7 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
     if point is None:
         return False
     try:
-        recorded = (data_dir / point_file).read_text(encoding="utf-8").strip()
+        recorded, _ = recorded_point((data_dir / point_file).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
     except OSError, ValueError:
@@ -146,6 +158,8 @@ class PolledSource(ABC):
         self._save_warned = False
         self.last_success: datetime | None = None
         self._point = point_of(settings) or ""
+        # A second line some sources keep in the point file: see keep_with_point.
+        self.point_note: str | None = None
         self._point_recorded = True
         self._point_warned = False
         self._save_lock = asyncio.Lock()
@@ -405,7 +419,7 @@ class PolledSource(ABC):
     def _same_point(self) -> bool:
         recorded = None
         try:
-            recorded = self._point_path.read_text(encoding="utf-8").strip()
+            recorded, self.point_note = recorded_point(self._point_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
@@ -420,8 +434,10 @@ class PolledSource(ABC):
             return True
         if recorded == self._point:
             return True
-        # Another point, or none recorded: its items are not this one's.
+        # Another point, or none recorded: its items are not this one's, and nor is
+        # what was kept beside it.
         self._point_recorded = False
+        self.point_note = None
         try:
             if self._state_path.exists():
                 self.log.warning(
@@ -439,8 +455,19 @@ class PolledSource(ABC):
             self._point_failed(e)
         return False
 
+    def keep_with_point(self, note: str) -> None:
+        """Keep ``note`` on the point file's second line, written after the next save.
+
+        The point file is owner-only and already holds the coordinates, so it is the
+        one place for something that places the home as closely.
+        """
+        if note != self.point_note:
+            self.point_note = note
+            self._point_recorded = False
+
     def _record_point(self) -> None:
-        write_atomic(self._point_path, self._point + "\n", private=True)
+        note = f"{self.point_note}\n" if self.point_note else ""
+        write_atomic(self._point_path, f"{self._point}\n{note}", private=True)
         self._point_recorded = True
         self._point_warned = False
 

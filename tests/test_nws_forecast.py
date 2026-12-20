@@ -685,7 +685,9 @@ async def test_neither_url_nor_the_location_reaches_the_state_file_or_log(
     for secret in ("ZZZ", "12,34", "35.2226", "-97.4395", CONTACT, HOOK_ID):
         assert secret not in state
         assert secret not in caplog.text
-    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() == "35.2226,-97.4395"
+    # Only the point file, owner-only, names the point and its cell.
+    recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8")
+    assert recorded == f"35.2226,-97.4395\n{GRID_URL}\n"
 
 
 @pytest.mark.anyio
@@ -836,6 +838,153 @@ async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Targ
 
 
 # The night of the 6th in grid_body() runs from 01:00Z to 15:00Z.
+@pytest.mark.anyio
+@pytest.mark.parametrize("damage", ["empty", "missing", "nulls"])
+async def test_a_forecast_with_no_low_a_trigger_reads_fails_the_poll(
+    data_dir: Path, target: Target, damage: str
+) -> None:
+    ticks = [0.0]
+    damaged = grid_body(lows=[])
+    if damage == "missing":
+        del damaged["properties"]["minTemperature"]
+    elif damage == "nulls":
+        damaged["properties"]["minTemperature"]["values"] = [{"validTime": NIGHT, "value": None}]
+    api = Api(ok(grid_body()), ok(damaged))
+    poller = poller_for(data_dir, api, target, service=ticking(data_dir, ticks))
+    await poller.poll_once()
+    held = dict(poller.items)
+    ticks[0] = 181 * 60.0
+    with pytest.raises(FetchError, match="min_temperature"):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.items == held
+    # It is no good fetch: the staleness that built up stays.
+    assert poller.stale
+
+
+@pytest.mark.anyio
+async def test_a_forecast_with_no_high_is_good_while_no_trigger_reads_highs(
+    data_dir: Path, target: Target
+) -> None:
+    poller = poller_for(data_dir, Api(ok(grid_body(highs=[]))), target)
+    await poller.poll_once()
+    await poller.aclose()
+    assert "min_temperature/2026-12-06" in poller.items
+
+
+HEAT_TRIGGER = """
+[[triggers]]
+id = "heat"
+name = "Heat in the next 24 hours"
+target = "ha-freeze"
+report = ["started"]
+source = "nws.forecast"
+metric = "max_temperature"
+above = 95
+within_hours = 24
+"""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_only_an_enabled_trigger_makes_a_forecast_with_no_high_fail(
+    data_dir: Path, target: Target, enabled: bool
+) -> None:
+    settings_with(data_dir, HEAT_TRIGGER + f"enabled = {str(enabled).lower()}\n")
+    poller = poller_for(data_dir, Api(ok(grid_body(highs=[]))), target)
+    if enabled:
+        with pytest.raises(FetchError, match="max_temperature"):
+            await poller.poll_once()
+    else:
+        await poller.poll_once()
+        assert "min_temperature/2026-12-06" in poller.items
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_cell_is_recorded_beside_the_point_once_its_forecast_is_held(
+    data_dir: Path, target: Target
+) -> None:
+    poller = poller_for(data_dir, Api(ok(grid_body())), target)
+    await poller.poll_once()
+    await poller.aclose()
+    recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8")
+    assert recorded == f"35.2226,-97.4395\n{GRID_URL}\n"
+    assert has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.anyio
+async def test_a_cell_that_moved_while_stopped_is_read_though_its_forecast_is_the_older(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    api = Api(ok(one_night(20, "2026-12-05T18:00:00+00:00")))
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    again = poller_for(data_dir, api, target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 20
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()[1] == OTHER_GRID_URL
+
+
+@pytest.mark.anyio
+async def test_an_older_copy_from_the_same_cell_is_still_ignored_after_a_restart(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    again = poller_for(data_dir, Api(ok(one_night(20, "2026-12-05T18:00:00+00:00"))), target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 29
+
+
+@pytest.mark.anyio
+async def test_a_new_cell_is_not_recorded_before_its_forecast_is_held(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api(
+        ok(one_night(29, "2026-12-05T21:00:00+00:00")),
+        lambda request: httpx2.Response(301),
+        lambda request: httpx2.Response(500),
+    )
+    first = poller_for(data_dir, api, target)
+    await first.poll_once()
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    with pytest.raises(GridMoved):
+        await first.poll_once()
+    # The new cell is looked up, but its forecast cannot be fetched.
+    with pytest.raises(FetchError):
+        await first.poll_once()
+    await first.aclose()
+    assert first.items["min_temperature/2026-12-06"].value("F") == 29
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()[1] == GRID_URL
+    # So a restart still knows the forecast held is another cell's.
+    later = Api(ok(one_night(20, "2026-12-05T18:00:00+00:00")))
+    later.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    again = poller_for(data_dir, later, target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
+async def test_a_point_file_that_names_no_cell_still_keeps_the_state(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await first.aclose()
+    # As a version before the cell was recorded left it.
+    (data_dir / POINT_FILE).write_text("35.2226,-97.4395\n", encoding="utf-8")
+    again = poller_for(data_dir, Api(), target)
+    assert again.items == first.items
+    await again.aclose()
+
+
 NIGHT_ENDING = datetime(2026, 12, 6, 14, 58, 30, tzinfo=UTC)
 NIGHT_OVER = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
 
