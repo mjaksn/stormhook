@@ -302,8 +302,9 @@ area is the text's `LAT...LON` block (`LLLLOOOO`, with the leading 1 of a longit
 probability its `Probability of Watch Issuance...NN percent` line. The research round
 did not confirm that line's exact wording, a longitude west of 100 W or the list's
 address live, so all three want checking against the live API before this is relied
-on. A text that fails to fetch is logged once and tried again at the next poll, without
-holding up the rest; one that cannot be read is logged once. A discussion whose area
+on. Texts are fetched four at a time, so a slow one holds up only its own slot. A text
+that fails to fetch is logged once and tried again at the next poll, without holding up
+the rest; one that cannot be read is logged once. A discussion whose area
 holds the point starts, and ends as `expired` when its window closes. A corrected
 discussion is a new product under the same number, and the newest one decides: a
 correction that changes the discussion is an `updated`, one that moves its area off

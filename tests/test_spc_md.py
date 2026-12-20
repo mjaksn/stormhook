@@ -4,7 +4,9 @@ The texts are invented in the shape the research round quoted (2026-12-04), with
 invented places; no test touches the network.
 """
 
+import asyncio
 import logging
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
 from stormhook import config
 from stormhook.__main__ import make_service
 from stormhook.delivery import plan
-from stormhook.md_poller import STATE_FILE, SpcMdPoller
+from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, SpcMdPoller
 from stormhook.service import Service
 from stormhook.sources import spc_md
 from stormhook.sources.spc_md import DiscussionItem, diff, parse
@@ -329,7 +331,13 @@ class Api:
         return [r.url.path for r in self.requests if r.url.path != LIST_PATH]
 
 
-def poller_for(data_dir: Path, api: Api, target: Target) -> SpcMdPoller:
+Handler = (
+    Callable[[httpx2.Request], httpx2.Response]
+    | Callable[[httpx2.Request], Coroutine[None, None, httpx2.Response]]
+)
+
+
+def poller_for(data_dir: Path, api: Handler, target: Target) -> SpcMdPoller:
     service = Service(config.load(data_dir), data_dir, clock=lambda: NOW, callback_key=b"k" * 32)
     return SpcMdPoller(
         config.load(data_dir),
@@ -439,6 +447,43 @@ async def test_a_text_that_fails_to_fetch_holds_up_nothing_else(
     await drain(poller.sender)
     await poller.aclose()
     assert sorted(b["item"]["number"] for b in target.bodies) == [2484, 2485]
+
+
+class Gated:
+    """Serves ``api``, holding every text request until ``gate`` is set."""
+
+    def __init__(self, api: Api) -> None:
+        """Serve ``api`` with the gate shut."""
+        self.api = api
+        self.gate = asyncio.Event()
+        self.waiting = 0
+        self.most_waiting = 0
+
+    async def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        if request.url.path != LIST_PATH:
+            self.waiting += 1
+            self.most_waiting = max(self.most_waiting, self.waiting)
+            await self.gate.wait()
+            self.waiting -= 1
+        return self.api(request)
+
+
+@pytest.mark.anyio
+async def test_slow_texts_are_fetched_a_few_at_a_time(data_dir: Path, target: Target) -> None:
+    found = {f"aaaa-{n:04}": (ISSUED, text(2490 + n)) for n in range(TEXT_FETCHES + 2)}
+    gated = Gated(Api(found))
+    poller = poller_for(data_dir, gated, target)
+    poll = asyncio.create_task(poller.poll_once())
+    for _ in range(100):
+        await asyncio.sleep(0)
+    # Slow texts overlap, so one does not wait out the deadline of every one before it,
+    # but no more than the limit are asked for at once.
+    assert gated.most_waiting == TEXT_FETCHES
+    gated.gate.set()
+    await poll
+    await drain(poller.sender)
+    await poller.aclose()
+    assert len(target.bodies) == len(found)
 
 
 @pytest.mark.anyio
