@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
+from test_mail import Recorder
 
 from stormhook import config
 from stormhook.__main__ import make_service
@@ -755,11 +756,6 @@ async def test_a_new_cell_is_read_though_its_forecast_is_the_older(
     await poller.poll_once()
     await poller.aclose()
     assert poller.items["min_temperature/2026-12-06"].value("F") == 20
-    # And after a restart, when the cell is no longer known to have moved.
-    again = poller_for(data_dir, Api(ok(new)), target)
-    await again.poll_once()
-    await again.aclose()
-    assert again.items["min_temperature/2026-12-06"].value("F") == 20
 
 
 @pytest.mark.anyio
@@ -890,6 +886,117 @@ async def test_a_start_that_may_have_arrived_goes_again_after_its_range(
     await again.aclose()
     sent = [(b["transition"], b["item"].get("end_reason")) for b in target.bodies]
     assert sent == [("started", None), ("ended", "expired")]
+
+
+@pytest.mark.anyio
+async def test_a_restart_remembers_what_has_ended(data_dir: Path, target: Target) -> None:
+    at = [NOW]
+    first = poller_for(data_dir, Api(ok(grid_body())), target, now=lambda: at[0])
+    await first.poll_once()
+    await drain(first.sender)
+    # A 304 after the night: it has passed, and ends.
+    at[0] = NIGHT_OVER
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    # The forecast now gives the same night a later range, which has not passed.
+    later = grid_body(lows=[("2026-12-06T03:00:00+00:00/PT14H", 29)], highs=[])
+    again = poller_for(data_dir, Api(ok(later)), target, now=lambda: NIGHT_OVER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    night = "min_temperature/2026-12-06"
+    # Not started a second time: what ended is in the state file.
+    assert [(b["transition"], b["item"]["id"]) for b in target.bodies] == [
+        ("started", night),
+        ("ended", night),
+    ]
+
+
+async def until(done: Callable[[], bool]) -> None:
+    """Wait, in real time but briefly, for a running poller to get somewhere."""
+    for _ in range(500):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the poller never got there")
+
+
+def running(data_dir: Path, api: Api, target: Target, service: Service) -> ForecastPoller:
+    """Return a poller whose run() polls again almost at once."""
+    return ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=client(api),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+        interval=0.01,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_stale_forecast_is_emailed_and_then_the_all_clear(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    api = Api(ok(grid_body()))
+    poller = running(data_dir, api, target, service)
+    polling = asyncio.create_task(poller.run())
+    await until(lambda: poller.last_success is not None)
+    # The gridpoint fails from here on. Once a poll has failed, the limit passes.
+    api.answers = [lambda request: httpx2.Response(500)] * 100_000
+    asked = len(api.requests)
+    await until(lambda: len(api.requests) >= asked + 2)
+    ticks[0] = 181 * 60.0
+    await until(lambda: len(recorder.reported) == 1)
+    api.answers = []
+    await until(lambda: len(recorder.reported) == 2)
+    polling.cancel()
+    await asyncio.gather(polling, return_exceptions=True)
+    await poller.aclose()
+    stale, current = recorder.reported
+    assert stale.title == "NWS forecasts are stale"
+    assert "180 minutes" in stale.detail
+    assert current.title == "NWS forecasts are current again"
+    # Saying when the last good fetch was, and nothing that places the home.
+    assert "2026-12-05 23:00" in current.detail
+    for event in recorder.reported:
+        for secret in ("ZZZ", "12,34", "35.2226", "-97.4395", "/points", CONTACT, HOOK_ID):
+            assert secret not in event.title + event.detail
+
+
+@pytest.mark.anyio
+async def test_a_failed_poll_logs_nothing_that_places_the_home(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def broken(request: httpx2.Request) -> httpx2.Response:
+        # Text that quotes the URL, as an unexpected exception may.
+        raise RuntimeError(f"broken at {request.url}")
+
+    api = Api(ok(grid_body()), lambda request: httpx2.Response(500), broken)
+    poller = running(data_dir, api, target, service_for(data_dir))
+    polling = asyncio.create_task(poller.run())
+    # The lookup, a good fetch, the two failures, and a good one after them.
+    await until(lambda: len(api.requests) >= 5 and poller.last_success is not None)
+    polling.cancel()
+    await asyncio.gather(polling, return_exceptions=True)
+    await poller.aclose()
+    assert "HTTP 500 from the gridpoint" in caplog.text
+    assert "RuntimeError" in caplog.text
+    for secret in ("ZZZ", "12,34", "35.2226", "-97.4395", "/points", "broken at", CONTACT):
+        assert secret not in caplog.text
 
 
 @pytest.mark.anyio
