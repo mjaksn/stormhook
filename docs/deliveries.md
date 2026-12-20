@@ -213,7 +213,7 @@ flowchart TD
     SAID -->|"succeeded, in time"| SV
     FE --> SV
     LE --> SV
-    SV["Logged without the token or the reason; its<br/>history entry says how it ended (pull request #25);<br/>callbacks.json saved"] --> E204["204"]
+    SV["Logged without the token or the reason; its<br/>history entry, if one is there yet, says how it ended<br/>(pull request #25); callbacks.json saved"] --> E204["204"]
 ```
 
 **A record's life within one run**
@@ -590,17 +590,22 @@ flowchart TD
 **The history**
 
 The history page lists the newest deliveries and tests and how each ended. An entry is
-written when a delivery ends, not at each try.
+written when a delivery ends, not at each try. Two gaps in pull request #25 as it
+stands are drawn as dotted lines: a callback that comes before the receiver's answer
+leaves the entry reading as still waiting, and a stop can let a cut-off write land after
+the final one.
 
 ```mermaid
 flowchart TD
     D(["A delivery ends: sent, failed, or not sent<br/>and rightly so, such as a start for weather<br/>that ended before it could go"]) --> E["An entry: when, the trigger and its name,<br/>the target's id, the transition, the item<br/>named, the outcome in words, and sent,<br/>failed or skipped"]
     T(["A test ends"]) --> E2["The same, marked as a test"]
-    CB(["The delivery's callback wait ends (section 3)"]) --> SETL["Its entry, found by delivery id, says how:<br/>called back, called back late, called back<br/>to say it failed, or no callback in time"]
-    SETL --> NEWEST
+    CB(["The delivery's callback wait ends (section 3)"]) --> SETL{"An entry for the delivery yet?"}
+    SETL -->|"yes"| SETY["It now says how: called back, called<br/>back late, called back to say it failed,<br/>or no callback in time"] --> NEWEST
+    SETL -.->|"no: the callback came before the<br/>receiver's answer, so the entry made<br/>after it still reads as waiting<br/>(a gap in pull request #25)"| NEWEST
     E & E2 --> NEWEST["Newest first; the newest 200 kept"]
     NEWEST --> DELAY["Written 1 s after the first new entry,<br/>so an outage's burst is one write"]
-    DELAY --> FILE["history.json, written one save at a time,<br/>so an older write cannot land after a newer one; owner-only. Never a target<br/>URL, a callback token or a payload"]
+    DELAY --> FILE["history.json, written one save at a time,<br/>so an older write cannot land after a newer one,<br/>owner-only. Never a target URL,<br/>a callback token or a payload"]
+    FILE -.->|"at a stop or a save's restart, a delayed write<br/>cut off mid-write runs on, and can land after<br/>the final save if entries came in meanwhile<br/>(a gap in pull request #25)"| FILE
     FILE -.->|"disk refuses"| MEM["Logged; carries on in memory"]
     NEWEST --> PAGE["GET /history: each entry with its target's<br/>name. Sent means only that the receiver<br/>answered; only a callback shows that<br/>an automation ran"]
     STOP(["A stop, or a save's restart"]) --> FLUSH["Anything not yet written is written"] --> FILE
