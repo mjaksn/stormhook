@@ -255,6 +255,14 @@ Two collisions to keep straight:
   `updated` goes only where the trigger reports the alert, and that transition, now. It
   still sends `updated` and `ended` after a `started` that failed, since hearing about
   the alert matters more than the order.
+- **A forecast that cannot be read is a failed poll.** A gridpoint answer with no low,
+  or no high, while an enabled trigger reads that one, changes nothing and counts
+  towards staleness, since taken as a good fetch it would look like mild weather. The
+  grid cell whose forecast is held is recorded on the second line of
+  `nws-forecast.point`, owner-only beside the coordinates and written nowhere else, so
+  that a forecast from another cell is read though it is the older, even after a
+  restart. A forecast `started` still being tried again when its range ends is sent all
+  the same, with its `ended` after it.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.
