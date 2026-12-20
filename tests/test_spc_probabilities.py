@@ -581,6 +581,8 @@ async def test_a_hazard_no_trigger_reads_any_more_is_forgotten(
     await poller.aclose()
     assert all("torn" not in name for name in spc.names[asked:])
     assert all(product == "categorical" for _, product in poller._latest)
+    # Its period is still tracked: no file lists it, and it ends at 12Z like any other.
+    assert "tornado/2026-12-06T12:00Z" in poller.items
 
 
 def test_the_service_reads_the_outlook_for_a_probability_trigger_alone(data_dir: Path) -> None:

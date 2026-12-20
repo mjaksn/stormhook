@@ -257,9 +257,9 @@ also carries a `local_date` in the location's time zone.
   other hazards, and makes the source stale only once it has gone longer than
   `spc_outlook_minutes` without a good read; the all-clear then says when its files
   were last read, not when the last poll was. Until its files are read again, a start
-  for it saved before a restart is not sent; one already being tried again still goes,
-  on the figures read moments before. Outside every area the percent is 0 and the group
-  `null`. An update is a new percent or group.
+  for it saved before a restart is not sent; one already being tried again still
+  goes. Outside every area the percent is 0 and the group `null`. An update is a new
+  percent or group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general
