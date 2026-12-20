@@ -154,6 +154,8 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
+        # What unread() named when the source went stale, for its all-clear.
+        self._stale_unread: str | None = None
         self._unsaved = False
         self._save_warned = False
         self.last_success: datetime | None = None
@@ -395,6 +397,14 @@ class PolledSource(ABC):
         """
         return self.last_success
 
+    def unread(self) -> str | None:
+        """Name what has gone unread, for a source stale though its fetches succeed.
+
+        None when it is the source as a whole that has not been fetched. Otherwise a
+        plural the log and the email can say "have not been read" of.
+        """
+        return None
+
     def _check_staleness(self) -> None:
         if self.retired:
             # Nothing reads it, so neither its going stale nor its coming back is news.
@@ -404,14 +414,25 @@ class PolledSource(ABC):
         minutes = self.staleness_minutes
         event = None
         if stale and not self._stale:
-            self.log.warning(
-                "%s are stale: no successful fetch for over %d minutes", self.name, minutes
-            )
-            event = mail.stale(self.name, minutes, at=self.trusted_now())
+            self._stale_unread = unread = self.unread()
+            if unread is None:
+                self.log.warning(
+                    "%s are stale: no successful fetch for over %d minutes", self.name, minutes
+                )
+            else:
+                self.log.warning(
+                    "%s are stale: the %s have not been read for over %d minutes",
+                    self.name,
+                    unread,
+                    minutes,
+                )
+            event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=unread)
             self._stale_after = self.last_good()
         elif self._stale and not stale:
             self.log.info("%s are current again", self.name)
-            event = mail.current(self.name, at=self.trusted_now(), last=self._stale_after)
+            event = mail.current(
+                self.name, at=self.trusted_now(), last=self._stale_after, unread=self._stale_unread
+            )
         self._stale = stale
         if event is not None and self.mailer is not None:
             self.mailer.report(event)
