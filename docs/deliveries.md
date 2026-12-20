@@ -47,12 +47,14 @@ requests merged in, before the first release (version 0.0.0). They were checked 
 
 Each source's poller plans deliveries only from a good poll; a failed fetch changes
 nothing. A delivery is saved in the source's state file before anything can send it, and
-each lane, one for each trigger, item and target, sends one delivery at a time, so
-within each run of an item from `started` to `ended`, an `updated` never goes before its
-`started` and nothing of that run follows its `ended`. An item can start again after it
-ended, as a corrected discussion or an alert listed again can, and that later `started`
-is a new run, not a mistake. Lanes run side by side, so one target that does not answer
-holds up no other. All of this is in main.
+each lane, one for each trigger, item and target, sends one delivery at a time in the
+order they were queued: an `updated` is never sent before its `started`, and nothing of
+a run is sent after its `ended`. That is the order of sending, not a promise that the
+receiver hears every step: a trigger reports only the transitions it chose, a `started`
+that fails does not hold back what follows it, and an item can start again after it
+ended, as an outlook that crosses its threshold again or a corrected discussion can,
+which begins a new run. Lanes run side by side, so one target that does not answer holds
+up no other. All of this is in main.
 
 ```mermaid
 flowchart TD
@@ -195,7 +197,7 @@ flowchart TD
     C --> T{"A test's token,<br/>still awaited?"}
     T -->|"yes"| BODY
     T -->|"no"| K{"A delivery's token? compared in<br/>constant time with every record"}
-    K -->|"unknown, used up, already confirmed,<br/>or 24 h past the last try's expires_at"| E404["404, whatever the body"]
+    K -->|"unknown, used up, already confirmed,<br/>or 24 h past its deadline once that is timed.<br/>A record kept from before a restart has none<br/>until the source's first good poll"| E404["404, whatever the body"]
     K -->|"yes"| BODY["Read the body, up to 16 KiB"]
     BODY --> PARSE{"Readable? empty, or JSON with<br/>status succeeded, or failed<br/>with an optional text reason"}
     PARSE -->|"no, or over 16 KiB"| E422["422: the token is not used up,<br/>so a corrected call still counts"]
@@ -303,8 +305,8 @@ flowchart TD
 
 **When a source goes stale, and comes back**
 
-A source is stale when it has not been fetched and read whole for longer than its
-`[staleness]` limit: by default 10 minutes for NWS alerts, 180 for the forecast, 120 for
+A source is stale when it has had no good poll for longer than its `[staleness]` limit
+(an NWS alert that cannot be read is left out and logged, and does not count): by default 10 minutes for NWS alerts, 180 for the forecast, 120 for
 SPC outlooks and 30 for SPC discussions, measured on the monotonic clock. `/health`
 answers 503 while any polled source is. Only SPC outlooks and SPC discussions can name a
 part, such as one hazard's probabilities or a discussion's text, while the rest is

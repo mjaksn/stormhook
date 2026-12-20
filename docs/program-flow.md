@@ -237,13 +237,16 @@ flowchart TD
 
 ## 5. The staleness check
 
-A source that has not been fetched and read whole for longer than its `[staleness]`
-limit looks exactly like calm weather, so it is checked after every poll and on a
-timer, logged, reported by email and shown in `/health`. The alerts poller's own check
-says only when it turns stale and when it turns current again. In `main`, the other
-sources do the same; naming the part that went unread, saying so again when more goes
-unread, the all-clear's wording, and counting unreadable discussion texts come with
-PR #24.
+A source that has had no good poll for longer than its `[staleness]` limit looks exactly
+like calm weather, so it is checked after every poll and on a timer, logged, reported by
+email and shown in `/health`. A good poll is one whose fetch was answered and compared:
+an NWS alert the response holds but stormhook cannot read is left out and logged, and
+does not make the alerts stale. Only the SPC outlook and the discussions also count a
+part the poll could not read, a hazard's probabilities or a discussion's text, against
+the limit. The alerts poller's own check says only when it turns stale and when it turns
+current again. In `main`, the other sources do the same; naming the part that went
+unread, saying so again when more goes unread, the all-clear's wording, and counting
+unreadable discussion texts come with PR #24.
 
 ```mermaid
 flowchart TD
