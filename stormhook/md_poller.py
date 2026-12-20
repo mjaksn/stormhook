@@ -222,7 +222,7 @@ class SpcMdPoller(PolledSource):
                     self.log.warning("Could not fetch an SPC mesoscale discussion (%s)", e)
                     self._failing[entry.product] = (self._monotonic(), self.last_success)
                 return
-        self._failing.pop(entry.product, None)
+        failing = self._failing.pop(entry.product, None)
         try:
             key, item = spc_md.read(
                 text, entry.issued, latitude=self.latitude, longitude=self.longitude
@@ -230,7 +230,9 @@ class SpcMdPoller(PolledSource):
             self._read[entry.product] = (entry.issued, key, item)
         except ValueError as e:
             self.log.warning("Could not read an SPC mesoscale discussion (%s)", e)
-            self._unreadable[entry.product] = (self._monotonic(), self.last_success)
+            # One that had been failing has gone unread since it first failed, not
+            # since now: counted afresh, a stale source would read as current.
+            self._unreadable[entry.product] = failing or (self._monotonic(), self.last_success)
 
     def compare(self, now: datetime) -> Compared:
         """Compare the discussions covering the point with those held.
