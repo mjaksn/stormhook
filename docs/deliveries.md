@@ -138,13 +138,15 @@ the in-flight mark as last saved, and nothing in the outbox is sent before the s
 first good poll, which judges the items by a clock that can be trusted. A `started` that
 may have reached its receiver goes again with the same `delivery.id`, which is how the
 receiver can tell a repeat. One known not to have arrived is held while the response
-does not list its item, and dropped with everything after it once the item is over, so
-the receiver does not get an alarm for weather that ended while stormhook was down. The
-same hold covers a `started` a trigger sends to catch up, restart or not. If the save
-before a request fails, the file still says the delivery was never tried, and a restart
-may then drop a `started` that did arrive. Every save on the settings page is such a
-restart (pull request #25), and the history entry for a dropped delivery is from that
-pull request too; the rest is in main.
+does not list its item. Once its `ended` is queued it is dropped with what follows it up
+to and including that `ended`, and once the item is no longer tracked, with everything
+after it in the lane, so the receiver does not get an alarm for weather that ended while
+stormhook was down. A later `started` queued after that `ended` begins a new run and is
+decided on its own. The same hold covers a `started` a trigger sends to catch up,
+restart or not. If the save before a request fails, the file still says the delivery was
+never tried, and a restart may then drop a `started` that did arrive. Every save on the
+settings page is such a restart (pull request #25), and the history entry for a dropped
+delivery is from that pull request too; the rest is in main.
 
 ```mermaid
 flowchart TD
@@ -159,9 +161,10 @@ flowchart TD
     LN --> UN{"A started known not to have arrived?<br/>never tried, or every try refused<br/>before any of it was sent"}
     UN -->|"no, or it may have arrived"| REL["Released: sent again with the same<br/>delivery.id, attempt counting on,<br/>and its ended after it"]
     UN -->|"yes"| ENDQ{"Its ended queued<br/>behind it?"}
-    ENDQ -->|"yes"| DROP["Drop the start and everything after it<br/>in the lane, its ended included"]
+    ENDQ -->|"yes"| DROPE["Drop the start and what follows it,<br/>up to and including its ended. A later<br/>started in the lane is a new run,<br/>decided on its own"]
     ENDQ -->|"no"| TR{"Item still tracked?"}
-    TR -->|"no"| DROP
+    TR -->|"no"| DROP["Drop the start and everything<br/>after it in the lane"]
+    DROPE --> DREC
     TR -->|"yes"| LS{"Listed in this<br/>response itself?"}
     LS -->|"yes"| REL
     LS -->|"no: perhaps cancelled while stormhook was<br/>down, still tracked until a second<br/>response leaves it out"| HOLD["Held: the lane stays staged<br/>through the wake"]
