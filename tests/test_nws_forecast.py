@@ -960,3 +960,20 @@ def test_state_kept_for_another_location_is_nothing_to_finish(data_dir: Path) ->
     assert not has_unfinished(data_dir, config.load(data_dir))
     (data_dir / POINT_FILE).write_text("35.2226,-97.4395\n", encoding="utf-8")
     assert has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.parametrize("unreadable", ["bytes", "directory"])
+def test_an_unreadable_point_still_finishes_saved_work(data_dir: Path, unreadable: str) -> None:
+    # As at load: a point that cannot be read is not a move, so the state is kept and
+    # what it holds is finished.
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    if unreadable == "bytes":
+        (data_dir / POINT_FILE).write_bytes(b"\xff\xfe\x00")
+    else:
+        (data_dir / POINT_FILE).mkdir()
+    assert has_unfinished(data_dir, config.load(data_dir))
+
+
+def test_no_recorded_point_is_nothing_to_finish(data_dir: Path) -> None:
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    assert not has_unfinished(data_dir, config.load(data_dir))

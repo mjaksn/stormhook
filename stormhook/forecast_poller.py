@@ -63,16 +63,23 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
 
     Then the forecast is polled even with no enabled trigger reading it, so that a
     trigger disabled or removed while stormhook was stopped still ends what it started,
-    and what was queued still goes. State kept for another location, or a file that
-    cannot be read, counts as nothing to finish.
+    and what was queued still goes. State kept for another location or for none, or a
+    state file that cannot be read, counts as nothing to finish. A point file that
+    cannot be read does not: loading keeps the state then, as it is no move.
     """
     location = settings.secrets.location
     if location is None:
         return False
     point = f"{location.latitude:.4f},{location.longitude:.4f}"
     try:
-        if (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() != point:
-            return False
+        recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return False
+    except OSError, ValueError:
+        recorded = point
+    if recorded != point:
+        return False
+    try:
         data = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
         return bool(data.get("outbox")) or bool(data.get("sent"))
     except OSError, ValueError, RecursionError, AttributeError:
