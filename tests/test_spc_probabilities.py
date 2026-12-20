@@ -113,6 +113,20 @@ def test_the_label_gives_the_percent_when_the_dn_does_not() -> None:
     assert read(body, hatched(None)).percent == 15
 
 
+@pytest.mark.parametrize("which", ["probability", "intensity"])
+@pytest.mark.parametrize("geometry", [None, "absent", {"type": "Point", "coordinates": [0, 0]}])
+def test_a_risk_without_an_area_is_refused(which: str, geometry: Any) -> None:
+    # A lost area is damage, not a lower risk: reading it as one could end a trigger.
+    probability, intensity = chances(2, 5, 10), hatched()
+    feature = (probability if which == "probability" else intensity)["features"][-1]
+    if geometry == "absent":
+        del feature["geometry"]
+    else:
+        feature["geometry"] = geometry
+    with pytest.raises(ValueError, match="risk has no area"):
+        read(probability, intensity)
+
+
 def test_files_from_different_issues_are_not_read_together() -> None:
     with pytest.raises(NotTogether):
         read(chances(5), hatched(issue="202612051930"))

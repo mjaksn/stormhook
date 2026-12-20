@@ -597,7 +597,7 @@ async def test_a_damaged_area_keeps_what_was_started(data_dir: Path, target: Tar
     damaged = cake("ENH", issue="202612051930")
     damaged["features"][-1]["geometry"] = None
     spc.files[2] = damaged
-    with pytest.raises(FetchError, match="ENH risk has no area"):
+    with pytest.raises(FetchError, match="Day 2 ENH risk has no area"):
         await poller.poll_once()
     await drain(poller.sender)
     await poller.aclose()
