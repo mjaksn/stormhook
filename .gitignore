@@ -30,11 +30,16 @@ venv/
 /secrets.toml
 /.config.toml.*.tmp
 /.secrets.toml.*.tmp
-# What it remembers about alerts it has seen, which names nearby counties.
-/nws-alerts.json
-/nws-alerts.point
-/.nws-alerts.point.*.tmp
-/.nws-alerts.json.*.tmp
+# What each source remembers, which names nearby counties, and the point it was
+# kept for, which is the home location itself; and the UI's delivery history.
+/nws-*.json
+/nws-*.point
+/spc-*.json
+/spc-*.point
+/history.json
+/.nws-*.tmp
+/.spc-*.tmp
+/.history.json.*.tmp
 # The key callback tokens are made with, and the callbacks still awaited.
 /callback.key
 /callbacks.json

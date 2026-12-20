@@ -1,0 +1,33 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report a vulnerability privately, through **Report a vulnerability** on this
+repository's Security tab, rather than in a public issue or pull request. Say what
+the problem is, how to reproduce it and what it lets an attacker do. Leave out any
+real location, webhook URL or other personal data, yours or anyone else's.
+
+This is a one-person hobby project, so a report is answered as time allows. Fixes go
+into the next release; only the newest release is supported.
+
+## Running stormhook safely
+
+stormhook is meant to run on a home network, beside Home Assistant. Its design
+assumes that network is trusted.
+
+- **The UI and the callback endpoint are plain HTTP.** stormhook serves no TLS, so
+  the password, the session cookie and callback tokens cross the network unencrypted.
+  Do not forward port 5002 from the internet. To reach it from outside, use a VPN, or
+  put it behind a reverse proxy that serves HTTPS and limits who can reach it.
+- **Set the password promptly.** Until a password is set, the UI shows only the page
+  that sets one, and that page asks for a one-time setup code printed in stormhook's
+  log at start. Anyone who can read that log can claim the UI.
+- **`secrets.toml` holds your home location, your webhook URLs and your email
+  credentials.** A Home Assistant webhook id is the whole of its authentication, so
+  treat each URL as a password. The data directory is written owner-only; keep its
+  backups as private as the files themselves.
+- **A callback token is single-use authentication for one delivery.** It is never
+  logged; keep it out of anything you share, such as a screenshot of an automation
+  trace.
+- **Before you share a log, a screenshot or a payload** in an issue, check it for your
+  location, county or zone names, webhook URLs and email addresses.

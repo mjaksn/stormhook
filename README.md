@@ -17,6 +17,13 @@ callback from the receiving automation, and one that does not come in time or re
 a failure is emailed. `AGENTS.md` records the design decisions so far, and
 `docs/research/` records what the data sources and Home Assistant actually do.
 
+**stormhook is not an official warning system.** It reads the same public data the
+National Weather Service and the Storm Prediction Center publish, and it can miss,
+delay or misread it: a source can be late, a network or a receiver can be down, and
+stormhook can have bugs. Keep an official way to get warnings, such as NOAA Weather
+Radio or Wireless Emergency Alerts on a phone, and treat what stormhook sends as an
+extra.
+
 ## Running it
 
 `docs/setup.md` walks through a Raspberry Pi install with Home Assistant, and
@@ -84,3 +91,15 @@ cannot put an alert that has just ended back in force; a larger step back, a clo
 right, is followed. Each delivery's `sent_at`, and a callback's deadline, are stamped
 by the same time. Both hold while stormhook runs; a restart starts from the system
 clock again.
+
+## Security
+
+The settings UI and the callback endpoint are plain HTTP, meant for a trusted home
+network. Do not forward port 5002 from the internet. `SECURITY.md` says how to run it
+safely and how to report a vulnerability.
+
+## Licence
+
+stormhook is released under the MIT licence, in `LICENSE`. The weather data it reads
+comes from NOAA (the National Weather Service and the Storm Prediction Center) and is
+in the public domain; `docs/research/` records each source's terms.
