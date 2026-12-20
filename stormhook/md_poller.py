@@ -137,14 +137,17 @@ class SpcMdPoller(PolledSource):
         listed, served = await spc_md.fetch_list(
             self.client, contact=self.contact, deadline=DEADLINE_SECONDS
         )
-        newest = max((entry.issued for entry in listed), default=None)
+        # Counted back from now, by the server's time where it gave one, so that in a
+        # quiet spell the last product listed does not stay recent for days. And never
+        # from before the newest product, whatever a clock that is behind says.
+        cutoff = max([served or self.trusted_now(), *(e.issued for e in listed)]) - LOOK_BACK
         # By product, so one listed twice is fetched once.
         wanted = {
             entry.product: entry
             for entry in listed
             if entry.product not in self._read
             and entry.product not in self._unreadable
-            and (newest is None or entry.issued >= newest - LOOK_BACK)
+            and entry.issued >= cutoff
         }
         slots = asyncio.Semaphore(TEXT_FETCHES)
         # Every fetch finishes before the first unexpected error is raised, so none is
@@ -162,10 +165,13 @@ class SpcMdPoller(PolledSource):
         self._unreadable &= keep
         # Nor is a product too old to be fetched counted as failing, which would keep
         # the source stale until it left the list.
-        recent = {e.product for e in listed if newest is None or e.issued >= newest - LOOK_BACK}
+        recent = {e.product for e in listed if e.issued >= cutoff}
         self._failing = {k: v for k, v in self._failing.items() if k in recent}
-        if newest is not None:
-            self._winners = {k: v for k, v in self._winners.items() if v >= newest - LOOK_BACK}
+        # A discussion keeps its winner while a product read for it is still listed.
+        # Dropped sooner, compare would find it missing, put it back and save the state
+        # again at every poll.
+        held = {key for _, key, _ in self._read.values()}
+        self._winners = {k: v for k, v in self._winners.items() if v >= cutoff or k in held}
         return served
 
     def extra_state(self) -> dict[str, Any]:
