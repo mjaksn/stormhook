@@ -5,7 +5,7 @@ A :class:`Service` holds the parts no one source owns: the time stormhook trusts
 (:class:`stormhook.callbacks.Callbacks`), which take any source's deliveries at one
 endpoint, and the failure email (:class:`stormhook.mail.Mailer`), if email is set up.
 Each source's poller registers with it and keeps its own state file, outbox and sender.
-NWS alerts is the only source so far.
+NWS alerts are always polled, and the NWS forecast while a trigger reads it.
 """
 
 from __future__ import annotations

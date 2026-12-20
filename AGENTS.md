@@ -11,9 +11,9 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`, with a 503 while the
-alerts are stale or while a trigger watches alerts that cannot be polled; if alert
-polling or delivery ever stops, that answers 503 and the process exits with an error. It
+**Status: early.** The service runs and answers `GET /health`, with a 503 while a
+source it polls is stale or while an enabled trigger reads a source that cannot be
+polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
 also counts the deliveries that have failed since the start, the callbacks that did not
 come in time and, if email is set up, the failure emails that could not be sent. At
 start it loads `config.toml` and `secrets.toml` from `--data-dir`
@@ -26,9 +26,13 @@ deliveries carry a callback URL, and `POST /callbacks/{token}` takes the call
 (`stormhook/callbacks.py`). If email is set up, it emails the owner when NWS alerts go
 stale and again when they are current, and when a callback is missed or reports a
 failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
-`stormhook --test-email` checks the settings. No other source is read. The research
-round is recorded in `docs/research/`. The decisions below describe what is to be built,
-not behaviour that exists; the Commands section covers what does.
+`stormhook --test-email` checks the settings. While an enabled trigger reads the NWS
+forecast, it also looks the point up in `/points` and polls its gridpoint forecast every
+15 minutes with `If-Modified-Since` (`stormhook/forecast_poller.py`), tracks each daily
+low and high (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast`
+triggers report the same way, with its own staleness email. No other source is read.
+The research round is recorded in `docs/research/`. The decisions below describe what is
+to be built, not behaviour that exists; the Commands section covers what does.
 
 ## The one action
 
@@ -335,6 +339,10 @@ pip install --dry-run --ignore-installed --only-binary :all: --target <scratch> 
 and the same with `aarch64` and `x86_64`. That rules out `uvicorn[standard]`,
 anything needing cffi (argon2, cryptography) and shapely.
 
+`tzdata` gives `zoneinfo` its time zone database where the host has none, as on
+Windows; the image reads Debian's own first. It is pure data, one wheel for every
+platform, with no install-time code, and the forecast's local dates need it.
+
 FastAPI, from 0.165 on, requires `opentelemetry-api` outright, not as an extra. That
 is why it is in the runtime lock with nothing in the code using it.
 
@@ -375,7 +383,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 500 passed on Linux; 490 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks) |
+| Test | `pytest` | 561 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -389,7 +397,7 @@ test matrix on Ubuntu and Windows and the image probe, all summarised by one job
 `gate`, which is the only check the ruleset on `main` should require.
 
 Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
-the five direct runtime dependencies only; its first run here, in December 2026, did
+the six direct runtime dependencies only; its first run here, in December 2026, did
 just that. The dev tools and every transitive pin move by hand, and a Dependabot bump
 needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins `httpcore2`
 exactly, so a bump of one moves both pins in the same pull request.

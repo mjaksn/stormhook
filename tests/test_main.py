@@ -74,7 +74,7 @@ def test_no_service_without_a_location_and_contact(
     caplog.set_level(logging.INFO, logger="stormhook")
     assert make_service(load_settings(tmp_path), tmp_path) is None
     assert caplog.records[-1].getMessage() == (
-        "Not polling NWS alerts until a location and a contact address are set"
+        "Not polling any source until a location and a contact address are set"
     )
 
 

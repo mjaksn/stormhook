@@ -6,7 +6,9 @@ usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry
 
 **Status: early development.** The service loads and checks its configuration at
 start, answers a health check, polls NWS alerts for the configured point, and sends
-what each alert trigger reports to its target. If email is set up, it emails the owner
+what each alert trigger reports to its target. While a trigger reads the NWS forecast,
+it also polls the point's gridpoint forecast and reports when a daily low or high
+crosses a threshold within the next hours. If email is set up, it emails the owner
 when the alerts go stale and when they are current again. A trigger can expect a
 callback from the receiving automation, and one that does not come in time or reports
 a failure is emailed. `AGENTS.md` records the design decisions so far, and

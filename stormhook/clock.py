@@ -14,7 +14,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 # How far the wall clock may be from the API's before the API's is used instead. The
-# alerts are cached for seconds, so a Date this old is never the cache's doing.
+# API's time counts any Age a cache adds, so a cached copy does not make it this far
+# behind.
 CLOCK_TOLERANCE = timedelta(minutes=5)
 # How close the two must come before the system clock is trusted again.
 CLOCK_AGREES = timedelta(minutes=1)

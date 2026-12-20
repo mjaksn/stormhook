@@ -3,12 +3,14 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts` triggers, the staleness limit for NWS alerts, the email settings and
-`[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
+`nws.alerts` and `nws.forecast` triggers, `[units]` for temperature, the staleness limits
+for NWS alerts and forecasts, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
 ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
 `stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
 rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
-failure email (`stormhook/mail.py`). Not built: the items for the other three sources.
+failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
+gridpoint reader and state file (`stormhook/sources/nws_forecast.py`,
+`stormhook/forecast_poller.py`). Not built: the items for the two SPC sources.
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
 listed at the end. Field names and examples are still open to change until the code that
@@ -270,17 +272,55 @@ one about an existing watch.
   "metric": "min_temperature",
   "value": 27,
   "unit": "F",
-  "at": "2026-12-05T12:00:00Z",
+  "valid_from": "2026-12-05T01:00:00Z",
+  "valid_to": "2026-12-05T15:00:00Z",
   "local_date": "2026-12-05",
-  "forecast_updated_at": "2026-12-04T19:02:11Z",
-  "url": "https://api.weather.gov/gridpoints/OUN/100,83"
+  "forecast_updated_at": "2026-12-04T19:02:11Z"
 }
 ```
 
-A forecast item is the forecast's extreme for one metric over one window, so "freezing
-in the next 24 hours" starts when a forecast below the threshold appears, updates as the
-value moves, and ends if a later forecast lifts it back above. `value` is in the
-trigger's own unit if it names one, or the default from `[units]` if not.
+A forecast item is one low or high in the point's raw gridpoint forecast
+(`minTemperature` and `maxTemperature`), over the range the forecast gives it: a night's
+low from evening to morning, a day's high from morning to evening. Two freezing nights
+are two items, each starting on its own.
+
+- `id` is the metric and `local_date`, the date in the point's time zone (from
+  `/points`) of the middle of the range, so a night's low takes the date of the morning
+  it ends on. Two values of one metric centred on the same date are one item, the more
+  extreme of the two.
+- `value` is a whole degree, rounded as the NWS shows it (halves up), in the
+  trigger's own `unit` if it names one, or the default from `[units]` if not.
+- `valid_from` and `valid_to` are the range, in place of a single time: the gridpoint
+  gives no moment for a low or high.
+- No `url`: the gridpoint's names the home's grid cell, about 2.5 km across, and would
+  go wherever the receiver logs payloads.
+
+A trigger's condition holds while the item's value is strictly past its threshold
+(`below = 32` is 31 or lower) and its range overlaps the next `within_hours`. So
+"freezing in the next 24 hours" starts when the window reaches a forecast low below
+the threshold, or a later forecast brings one below it; updates when the whole-degree
+value it reports changes, not on every refresh of the forecast; and ends with
+`"end_reason": "expired"` once the range has passed, with `"forecast_changed"` if a later
+forecast lifts the value back past the threshold or moves the range out of the window,
+even one that also extends a range the poll comes after, or with `"trigger_changed"` as
+for alerts, which includes a new threshold, metric, window or unit. A trigger given another unit ends what it started and starts it again
+in the new one. A value the forecast drops before its range ends is kept until then; a
+range the forecast moves later keeps the item going; and an item whose range has passed
+is not started again for a day after, so a night that is over never gives a second
+alarm. A forecast that crosses the threshold back and forth before the night does give
+a start each time it crosses back past it, with a `forecast_changed` end between. A
+copy of the gridpoint older than the forecast held, as a cache can serve, is ignored.
+
+The point is looked up at the first poll, again daily, and again when the gridpoint
+answers 301 or 404; the gridpoint is fetched every 15 minutes with `If-Modified-Since`,
+and a 304 counts as a good fetch. Neither URL is logged or written to disk: the state
+file, `nws-forecast.json`, holds the items, those recently ended, the deliveries not
+yet made and what each trigger has started, and `nws-forecast.point` the point it was
+kept for, both owner-only. The forecast is polled only while an enabled trigger reads
+it, or until it has finished what the state file holds for a trigger disabled or
+removed while stormhook was stopped, so that trigger still ends what it started, and
+has saved that it did. Then it stops fetching, and no longer counts towards `/health`
+or the staleness email.
 
 ## The callback
 
@@ -638,7 +678,7 @@ that will hold the password hash.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
+Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18 and 2026-12-19, and recorded in
 `AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
@@ -689,3 +729,11 @@ Settled by the author on 2026-12-04, 2026-12-05 and 2026-12-18, and recorded in
     depends on them.
 21. **uvicorn's access log stays on**, with a callback's token rewritten to
     `[redacted]`, rather than turned off for the one path that carries a secret.
+22. **A forecast item is one low or high from the raw gridpoint**, named by the local
+    date of the middle of its range, with that range as `valid_from` and `valid_to`
+    in place of a single time, and no `url`.
+23. **A forecast trigger's threshold is strict and in whole degrees**, as the NWS
+    shows them; it updates only when the degree it reports changes, and a later
+    forecast back past the threshold ends it with `forecast_changed`.
+24. **The local date needs the `tzdata` package** where the host has no time zone
+    database, as on Windows.

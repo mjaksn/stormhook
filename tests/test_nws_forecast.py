@@ -1,0 +1,1031 @@
+"""The NWS forecast source: reading lows and highs, tracking them and delivering them.
+
+Every response is built here from invented values in the shape of a live one (seen on
+2026-12-19), served through httpx2's MockTransport. No test touches the network.
+"""
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx2
+import pytest
+from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
+
+from stormhook import config
+from stormhook.__main__ import make_service
+from stormhook.delivery import Opened, Started, plan
+from stormhook.forecast_poller import POINT_FILE, STATE_FILE, ForecastPoller, has_unfinished
+from stormhook.service import Service
+from stormhook.sources import nws_forecast
+from stormhook.sources.nws_forecast import (
+    Change,
+    FetchError,
+    ForecastItem,
+    GridMoved,
+    convert,
+    diff,
+    fetch_grid,
+    fetch_point,
+    parse,
+)
+
+# Invented, like every place here: a public spot, an office and grid cell that do not
+# exist, and a contact at example.com.
+LATITUDE, LONGITUDE = 35.2226, -97.4395
+CONTACT = "someone@example.com"
+GRID_URL = "https://api.weather.gov/gridpoints/ZZZ/12,34"
+CHICAGO = ZoneInfo("America/Chicago")
+# 5 PM CST on December 5.
+NOW = datetime(2026, 12, 5, 23, 0, tzinfo=UTC)
+LAST_MODIFIED = "Sat, 05 Dec 2026 18:26:56 GMT"
+
+
+def fahrenheit(value: float) -> float:
+    """Return the Celsius value the gridpoint stores for a whole Fahrenheit degree."""
+    return (value - 32) * 5 / 9
+
+
+def grid_body(
+    lows: list[tuple[str, float]] | None = None,
+    highs: list[tuple[str, float]] | None = None,
+    *,
+    updated: str = "2026-12-05T18:26:56+00:00",
+) -> dict[str, Any]:
+    """Return a gridpoint forecast, each value given as (validTime, Fahrenheit)."""
+    if lows is None:
+        lows = [("2026-12-06T01:00:00+00:00/PT14H", 29), ("2026-12-07T01:00:00+00:00/PT14H", 37)]
+    if highs is None:
+        highs = [("2026-12-05T13:00:00+00:00/PT13H", 52), ("2026-12-06T13:00:00+00:00/PT13H", 57)]
+
+    def series(values: list[tuple[str, float]]) -> dict[str, Any]:
+        return {
+            "uom": "wmoUnit:degC",
+            "values": [{"validTime": t, "value": fahrenheit(v)} for t, v in values],
+        }
+
+    return {
+        "type": "Feature",
+        "properties": {
+            "updateTime": updated,
+            "validTimes": "2026-12-05T12:00:00+00:00/P8DT1H",
+            "minTemperature": series(lows),
+            "maxTemperature": series(highs),
+        },
+    }
+
+
+POINT_BODY = {
+    "properties": {
+        "forecastGridData": GRID_URL,
+        "timeZone": "America/Chicago",
+    }
+}
+
+
+class Api:
+    """A stand-in api.weather.gov: /points, then the gridpoint's queued answers."""
+
+    def __init__(self, *answers: Callable[[httpx2.Request], httpx2.Response]) -> None:
+        """Answer the gridpoint with ``answers`` in turn, then 304."""
+        self.answers = list(answers)
+        self.requests: list[httpx2.Request] = []
+        self.point_answer: Callable[[httpx2.Request], httpx2.Response] = lambda r: httpx2.Response(
+            200, json=POINT_BODY
+        )
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        if request.url.path.startswith("/points/"):
+            return self.point_answer(request)
+        if self.answers:
+            return self.answers.pop(0)(request)
+        return httpx2.Response(304)
+
+    @property
+    def lookups(self) -> int:
+        return sum(r.url.path.startswith("/points/") for r in self.requests)
+
+
+def ok(body: dict[str, Any], last_modified: str = LAST_MODIFIED) -> Callable[..., httpx2.Response]:
+    return lambda request: httpx2.Response(200, json=body, headers={"Last-Modified": last_modified})
+
+
+CONFIG_TOML = """
+[[targets]]
+id = "ha-freeze"
+name = "Home Assistant: freeze"
+
+[[triggers]]
+id = "freeze-24h"
+name = "Freeze in the next 24 hours"
+target = "ha-freeze"
+report = ["started", "updated", "ended"]
+source = "nws.forecast"
+metric = "min_temperature"
+below = 32
+within_hours = 24
+"""
+
+SECRETS_TOML = f"""
+[location]
+latitude = {LATITUDE}
+longitude = {LONGITUDE}
+
+[contact]
+email = "{CONTACT}"
+
+[targets.ha-freeze]
+url = "{TARGET_URL}"
+"""
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def target() -> Target:
+    return Target()
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path) -> Path:
+    (tmp_path / config.CONFIG_FILE).write_text(CONFIG_TOML, encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    return tmp_path
+
+
+def settings_with(data_dir: Path, extra: str = "") -> config.Settings:
+    text = CONFIG_TOML + extra
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    return config.load(data_dir)
+
+
+def edited(data_dir: Path, old: str, new: str) -> config.Settings:
+    text = CONFIG_TOML.replace(old, new)
+    assert text != CONFIG_TOML
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    return config.load(data_dir)
+
+
+def items(body: dict[str, Any] | None = None) -> dict[str, ForecastItem]:
+    return parse(body or grid_body(), zone=CHICAGO)
+
+
+def low(fahrenheit_value: float, day: str = "2026-12-06") -> ForecastItem:
+    start = datetime.fromisoformat(f"{day}T01:00:00+00:00")
+    return ForecastItem(
+        id=f"min_temperature/{day}",
+        metric="min_temperature",
+        celsius=fahrenheit(fahrenheit_value),
+        valid_from=start,
+        valid_to=start + timedelta(hours=14),
+        local_date=date.fromisoformat(day),
+        forecast_updated_at=NOW,
+    )
+
+
+# Reading
+
+
+@pytest.mark.parametrize(
+    ("fahrenheit_value", "unit", "expected"),
+    [(29, "F", 29), (32, "F", 32), (-5, "F", -5), (0, "C", -18), (33, "C", 1), (31, "C", -1)],
+)
+def test_a_value_comes_back_as_the_whole_degree_it_was(
+    fahrenheit_value: float, unit: nws_forecast.Unit, expected: int
+) -> None:
+    assert convert(fahrenheit(fahrenheit_value), unit) == expected
+
+
+def test_halves_round_up() -> None:
+    assert convert(0.5, "C") == 1
+    assert convert(-0.5, "C") == 0
+
+
+def test_each_low_and_high_is_an_item_named_by_the_local_date_of_its_middle() -> None:
+    found = items()
+    assert sorted(found) == [
+        "max_temperature/2026-12-05",
+        "max_temperature/2026-12-06",
+        "min_temperature/2026-12-06",
+        "min_temperature/2026-12-07",
+    ]
+    night = found["min_temperature/2026-12-06"]
+    # 7 PM on the 5th to 9 AM on the 6th, local: the morning it ends on.
+    assert night.valid_from == datetime(2026, 12, 6, 1, tzinfo=UTC)
+    assert night.valid_to == datetime(2026, 12, 6, 15, tzinfo=UTC)
+    assert night.local_date == date(2026, 12, 6)
+    assert night.value("F") == 29
+    assert night.forecast_updated_at == datetime(2026, 12, 5, 18, 26, 56, tzinfo=UTC)
+
+
+def test_two_values_on_one_local_date_are_the_more_extreme_one() -> None:
+    body = grid_body(
+        lows=[("2026-12-06T01:00:00+00:00/PT14H", 30), ("2026-12-06T10:00:00+00:00/PT2H", 25)],
+        highs=[("2026-12-05T13:00:00+00:00/PT13H", 52), ("2026-12-06T00:00:00+00:00/PT2H", 60)],
+    )
+    found = items(body)
+    assert found["min_temperature/2026-12-06"].value("F") == 25
+    assert found["max_temperature/2026-12-05"].value("F") == 60
+
+
+def test_a_value_that_cannot_be_read_is_left_out_and_named() -> None:
+    body = grid_body()
+    values = body["properties"]["minTemperature"]["values"]
+    values.append({"validTime": "2026-12-08T01:00:00/PT14H", "value": 1.0})  # no zone
+    values.append({"validTime": "2026-12-09T01:00:00+00:00/PT14H", "value": "cold"})
+    values.append({"validTime": "2026-12-10T01:00:00+00:00/P1W", "value": 1.0})
+    values.append({"validTime": "2026-12-11T01:00:00+00:00/PT14H", "value": None})
+    del body["properties"]["maxTemperature"]
+    skipped: list[str] = []
+    found = parse(body, zone=CHICAGO, skipped=skipped)
+    assert sorted(found) == ["min_temperature/2026-12-06", "min_temperature/2026-12-07"]
+    # A null is a gap in the series, not an error.
+    assert sorted(skipped) == ["max_temperature"] + ["min_temperature"] * 3
+
+
+def test_a_series_in_fahrenheit_is_read_as_well() -> None:
+    body = grid_body()
+    series = body["properties"]["minTemperature"]
+    series["uom"] = "wmoUnit:degF"
+    for entry in series["values"]:
+        entry["value"] = convert(entry["value"], "F")
+    assert items(body)["min_temperature/2026-12-06"].value("F") == 29
+
+
+def test_the_payload_has_the_value_in_the_unit_and_no_url() -> None:
+    item = low(29).model_copy(update={"unit": "C"})
+    assert item.payload() == {
+        "source": "nws.forecast",
+        "id": "min_temperature/2026-12-06",
+        "metric": "min_temperature",
+        "value": -2,
+        "unit": "C",
+        "valid_from": "2026-12-06T01:00:00Z",
+        "valid_to": "2026-12-06T15:00:00Z",
+        "local_date": "2026-12-06",
+        "forecast_updated_at": "2026-12-05T23:00:00Z",
+    }
+    # Fahrenheit unless a trigger says otherwise.
+    assert low(29).payload()["value"] == 29
+
+
+# Tracking
+
+
+def test_a_new_item_starts_and_a_changed_value_updates() -> None:
+    first = diff({}, items(), now=NOW)
+    assert [(c.transition, c.item.id) for c in first.changes] == [
+        ("started", "max_temperature/2026-12-05"),
+        ("started", "max_temperature/2026-12-06"),
+        ("started", "min_temperature/2026-12-06"),
+        ("started", "min_temperature/2026-12-07"),
+    ]
+    warmer = grid_body(
+        lows=[("2026-12-06T01:00:00+00:00/PT14H", 28), ("2026-12-07T01:00:00+00:00/PT14H", 37)],
+        updated="2026-12-05T21:00:00+00:00",
+    )
+    second = diff(first.tracked, items(warmer), now=NOW)
+    (change,) = second.changes
+    assert (change.transition, change.item.id) == ("updated", "min_temperature/2026-12-06")
+    assert change.before is not None and change.before.value("F") == 29
+    # The rest take the newer forecast's time without a change.
+    assert second.tracked["min_temperature/2026-12-07"].forecast_updated_at == datetime(
+        2026, 12, 5, 21, tzinfo=UTC
+    )
+
+
+def test_an_item_left_out_early_is_kept_until_its_range_passes() -> None:
+    first = diff({}, items(), now=NOW)
+    later = grid_body(lows=[("2026-12-07T01:00:00+00:00/PT14H", 37)])
+    second = diff(first.tracked, items(later), now=NOW)
+    assert second.changes == []
+    assert "min_temperature/2026-12-06" in second.tracked
+
+
+def test_an_item_ends_as_expired_once_its_range_passes_even_on_a_304() -> None:
+    first = diff({}, items(), now=NOW)
+    morning = datetime(2026, 12, 6, 15, tzinfo=UTC)
+    second = diff(first.tracked, None, now=morning)
+    assert [(c.transition, c.item.id, c.end_reason) for c in second.changes] == [
+        ("ended", "max_temperature/2026-12-05", "expired"),
+        ("ended", "min_temperature/2026-12-06", "expired"),
+    ]
+    assert "min_temperature/2026-12-06" not in second.tracked
+
+
+def test_a_value_whose_range_has_passed_is_not_started() -> None:
+    late = datetime(2026, 12, 6, 16, tzinfo=UTC)
+    started = {c.item.id for c in diff({}, items(), now=late).changes}
+    assert "min_temperature/2026-12-06" not in started
+
+
+# Planning
+
+
+def planned(
+    settings: config.Settings,
+    changes: list[Change],
+    tracked: dict[str, ForecastItem],
+    sent: dict[str, Started] | None = None,
+    now: datetime = NOW,
+) -> tuple[list[tuple[str, str, str, str | None, int]], dict[str, Started]]:
+    deliveries, memory = plan(
+        changes,
+        tracked,
+        sent or {},
+        settings.config.triggers,
+        source=nws_forecast.SOURCE,
+        now=now,
+        temperature_unit=settings.config.units.temperature,
+    )
+    return [
+        (d.trigger, d.transition, d.item.id, d.end_reason, d.item.payload()["value"])
+        for d in deliveries
+    ], memory
+
+
+def test_a_low_below_the_threshold_within_the_window_starts(data_dir: Path) -> None:
+    tracked = diff({}, items(), now=NOW)
+    out, memory = planned(config.load(data_dir), tracked.changes, tracked.tracked)
+    assert out == [("freeze-24h", "started", "min_temperature/2026-12-06", None, 29)]
+    assert memory["freeze-24h"].items == {
+        "min_temperature/2026-12-06": Opened(target="ha-freeze", expects_end=True, unit="F")
+    }
+
+
+def test_the_threshold_is_strict(data_dir: Path) -> None:
+    body = grid_body(lows=[("2026-12-06T01:00:00+00:00/PT14H", 32)])
+    tracked = diff({}, items(body), now=NOW)
+    out, _ = planned(config.load(data_dir), tracked.changes, tracked.tracked)
+    assert out == []
+
+
+def test_an_above_trigger_watches_highs(data_dir: Path) -> None:
+    settings = settings_with(
+        data_dir,
+        """
+[[triggers]]
+id = "warm"
+name = "Warm tomorrow"
+target = "ha-freeze"
+report = ["started"]
+source = "nws.forecast"
+metric = "max_temperature"
+above = 55
+within_hours = 48
+""",
+    )
+    tracked = diff({}, items(), now=NOW)
+    out, _ = planned(settings, tracked.changes, tracked.tracked)
+    assert ("warm", "started", "max_temperature/2026-12-06", None, 57) in out
+    assert not any(o[0] == "warm" and o[2] == "max_temperature/2026-12-05" for o in out)
+
+
+def test_a_low_starts_once_the_window_reaches_it(data_dir: Path) -> None:
+    settings = edited(data_dir, "within_hours = 24", "within_hours = 6")
+    body = grid_body(lows=[("2026-12-07T01:00:00+00:00/PT14H", 20)])
+    tracked = diff({}, items(body), now=NOW)
+    out, memory = planned(settings, tracked.changes, tracked.tracked)
+    assert out == []
+    # A day later nothing changed in the forecast, but the window now covers the night.
+    later = datetime(2026, 12, 6, 21, tzinfo=UTC)
+    again = diff(tracked.tracked, None, now=later)
+    out, _ = planned(settings, again.changes, again.tracked, memory, now=later)
+    assert out == [("freeze-24h", "started", "min_temperature/2026-12-07", None, 20)]
+
+
+def test_a_trigger_in_celsius_reports_and_compares_in_celsius(data_dir: Path) -> None:
+    settings = edited(data_dir, "below = 32", 'below = 0\nunit = "C"')
+    tracked = diff({}, items(), now=NOW)
+    out, memory = planned(settings, tracked.changes, tracked.tracked)
+    assert out == [("freeze-24h", "started", "min_temperature/2026-12-06", None, -2)]
+    assert memory["freeze-24h"].items["min_temperature/2026-12-06"].unit == "C"
+
+
+def test_the_default_unit_applies_to_a_trigger_that_names_none(data_dir: Path) -> None:
+    text = '[units]\ntemperature = "C"\n' + CONFIG_TOML.replace("below = 32", "below = 0")
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    settings = config.load(data_dir)
+    tracked = diff({}, items(), now=NOW)
+    out, _ = planned(settings, tracked.changes, tracked.tracked)
+    assert out == [("freeze-24h", "started", "min_temperature/2026-12-06", None, -2)]
+
+
+def test_an_update_goes_only_when_the_reported_degree_changes(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    nudged = first.tracked["min_temperature/2026-12-06"].model_copy(
+        update={"celsius": fahrenheit(29.2)}
+    )
+    same = diff(first.tracked, {**first.tracked, nudged.id: nudged}, now=NOW)
+    assert [c.transition for c in same.changes] == ["updated"]
+    out, memory = planned(settings, same.changes, same.tracked, memory)
+    assert out == []
+    colder = nudged.model_copy(update={"celsius": fahrenheit(25)})
+    moved = diff(same.tracked, {**same.tracked, colder.id: colder}, now=NOW)
+    out, _ = planned(settings, moved.changes, moved.tracked, memory)
+    assert out == [("freeze-24h", "updated", "min_temperature/2026-12-06", None, 25)]
+
+
+def test_a_forecast_back_above_the_threshold_ends_with_forecast_changed(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    warmer = first.tracked["min_temperature/2026-12-06"].model_copy(
+        update={"celsius": fahrenheit(34)}
+    )
+    second = diff(first.tracked, {**first.tracked, warmer.id: warmer}, now=NOW)
+    out, memory = planned(settings, second.changes, second.tracked, memory)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "forecast_changed", 34)]
+    assert memory == {}
+    # Colder again is a new start.
+    third = diff(second.tracked, first.tracked, now=NOW)
+    out, _ = planned(settings, third.changes, third.tracked, memory)
+    assert out == [("freeze-24h", "started", "min_temperature/2026-12-06", None, 29)]
+
+
+def test_a_forecast_end_goes_to_a_trigger_that_reports_ends_only(data_dir: Path) -> None:
+    settings = edited(data_dir, 'report = ["started", "updated", "ended"]', 'report = ["ended"]')
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    warmer = first.tracked["min_temperature/2026-12-06"].model_copy(
+        update={"celsius": fahrenheit(40)}
+    )
+    second = diff(first.tracked, {**first.tracked, warmer.id: warmer}, now=NOW)
+    out, _ = planned(settings, second.changes, second.tracked, memory)
+    assert [o[1:4] for o in out] == [("ended", "min_temperature/2026-12-06", "forecast_changed")]
+
+
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        ('report = ["ended"]', ["ended"]),
+        ('report = ["started", "updated", "ended"]', ["ended"]),
+    ],
+)
+def test_a_range_extended_past_its_old_end_and_warmer_ends_with_forecast_changed(
+    data_dir: Path, report: str, expected: list[str]
+) -> None:
+    # Polled just after the held range ended, a newer forecast both extends the range
+    # and warms the low: the forecast changed, not the trigger, so even a trigger that
+    # reports only ends hears it.
+    full = 'report = ["started", "updated", "ended"]'
+    settings = config.load(data_dir) if report == full else edited(data_dir, full, report)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    low_id = "min_temperature/2026-12-06"
+    after = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+    later = grid_body(lows=[("2026-12-06T01:00:00+00:00/PT16H", 40)])
+    second = diff(first.tracked, items(later), now=after)
+    assert [c.transition for c in second.changes if c.item.id == low_id] == ["updated"]
+    out, memory = planned(settings, second.changes, second.tracked, memory, now=after)
+    mine = [o for o in out if o[2] == low_id]
+    assert [o[1] for o in mine] == expected
+    assert [o[3] for o in mine] == ["forecast_changed"] * len(expected)
+    assert "freeze-24h" not in memory or low_id not in memory["freeze-24h"].items
+
+
+def test_an_edited_threshold_ends_with_trigger_changed(data_dir: Path) -> None:
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(config.load(data_dir), first.changes, first.tracked)
+    settings = edited(data_dir, "below = 32", "below = 20")
+    again = diff(first.tracked, None, now=NOW)
+    out, _ = planned(settings, again.changes, again.tracked, memory)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "trigger_changed", 29)]
+
+
+def test_the_night_ending_ends_as_expired(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    morning = datetime(2026, 12, 6, 15, tzinfo=UTC)
+    second = diff(first.tracked, None, now=morning)
+    out, memory = planned(settings, second.changes, second.tracked, memory, now=morning)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "expired", 29)]
+    assert memory == {}
+
+
+def test_a_removed_trigger_ends_in_the_unit_it_started_in(data_dir: Path) -> None:
+    settings = edited(data_dir, "below = 32", 'below = 0\nunit = "C"')
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    (data_dir / config.CONFIG_FILE).write_text(CONFIG_TOML.split("[[triggers]]")[0], "utf-8")
+    again = diff(first.tracked, None, now=NOW)
+    out, _ = planned(config.load(data_dir), again.changes, again.tracked, memory)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "trigger_changed", -2)]
+
+
+def test_an_alert_trigger_takes_no_part_in_forecasts(data_dir: Path) -> None:
+    settings = settings_with(
+        data_dir,
+        """
+[[triggers]]
+id = "tornado"
+name = "Tornado"
+target = "ha-freeze"
+report = ["started"]
+source = "nws.alerts"
+events = ["Tornado Warning"]
+""",
+    )
+    tracked = diff({}, items(), now=NOW)
+    out, memory = planned(settings, tracked.changes, tracked.tracked)
+    assert [o[0] for o in out] == ["freeze-24h"]
+    assert set(memory) == {"freeze-24h"}
+
+
+# Fetching
+
+
+def client(api: Api) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(api))
+
+
+@pytest.mark.anyio
+async def test_the_point_lookup_gives_the_gridpoint_and_time_zone() -> None:
+    api = Api()
+    async with client(api) as c:
+        grid = await fetch_point(c, latitude=LATITUDE, longitude=LONGITUDE, contact=CONTACT)
+    assert grid.url == GRID_URL
+    assert grid.zone == CHICAGO
+    (request,) = api.requests
+    assert request.url.path == "/points/35.2226,-97.4395"
+    assert CONTACT in request.headers["User-Agent"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"forecastGridData": "https://elsewhere.example.invalid/grid", "timeZone": "UTC"},
+        {"forecastGridData": GRID_URL, "timeZone": "Not/AZone"},
+        {"forecastGridData": GRID_URL},
+        {},
+    ],
+)
+async def test_a_point_lookup_that_cannot_be_used_is_refused(properties: dict[str, Any]) -> None:
+    api = Api()
+    api.point_answer = lambda request: httpx2.Response(200, json={"properties": properties})
+    async with client(api) as c:
+        with pytest.raises(FetchError) as caught:
+            await fetch_point(c, latitude=LATITUDE, longitude=LONGITUDE, contact=CONTACT)
+    assert "elsewhere" not in str(caught.value)
+
+
+@pytest.mark.anyio
+async def test_the_gridpoint_is_asked_only_for_a_newer_version() -> None:
+    api = Api(lambda request: httpx2.Response(304))
+    async with client(api) as c:
+        fetched = await fetch_grid(c, GRID_URL, contact=CONTACT, last_modified=LAST_MODIFIED)
+    assert fetched.body is None
+    assert fetched.last_modified == LAST_MODIFIED
+    assert api.requests[0].headers["If-Modified-Since"] == LAST_MODIFIED
+
+
+@pytest.mark.anyio
+async def test_a_cached_copy_counts_its_age_in_the_server_time() -> None:
+    # A cache that keeps the origin's Date says how long it has held the copy; the time
+    # the clock is checked against is then that much later, not an hour behind.
+    headers = {"Date": "Sat, 19 Dec 2026 18:00:00 GMT", "Age": "600"}
+    api = Api(lambda request: httpx2.Response(304, headers=headers))
+    async with client(api) as c:
+        fetched = await fetch_grid(c, GRID_URL, contact=CONTACT, last_modified=LAST_MODIFIED)
+    assert fetched.served == datetime(2026, 12, 19, 18, 10, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [301, 404])
+async def test_a_moved_gridpoint_says_so(status: int) -> None:
+    api = Api(lambda request: httpx2.Response(status))
+    async with client(api) as c:
+        with pytest.raises(GridMoved):
+            await fetch_grid(c, GRID_URL, contact=CONTACT)
+
+
+@pytest.mark.anyio
+async def test_a_failed_request_never_quotes_the_url() -> None:
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError(f"refused: {request.url}", request=request)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)) as c:
+        with pytest.raises(FetchError) as caught:
+            await fetch_grid(c, GRID_URL, contact=CONTACT)
+        with pytest.raises(FetchError) as point:
+            await fetch_point(c, latitude=LATITUDE, longitude=LONGITUDE, contact=CONTACT)
+    for error in (caught.value, point.value):
+        assert "ZZZ" not in str(error) and "35.2226" not in str(error)
+
+
+# The poller
+
+
+def service_for(data_dir: Path, now: Callable[[], datetime] = lambda: NOW) -> Service:
+    return Service(config.load(data_dir), data_dir, clock=now, callback_key=b"k" * 32)
+
+
+def poller_for(
+    data_dir: Path,
+    api: Api,
+    target: Target,
+    *,
+    now: Callable[[], datetime] = lambda: NOW,
+    service: Service | None = None,
+) -> ForecastPoller:
+    return ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service or service_for(data_dir, now),
+        client=client(api),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_poll_delivers_the_documented_payload(data_dir: Path, target: Target) -> None:
+    api = Api(ok(grid_body()))
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    (sent,) = target.bodies
+    assert sent["schema"] == "stormhook.delivery/1"
+    assert sent["transition"] == "started"
+    assert sent["trigger"] == {"id": "freeze-24h", "name": "Freeze in the next 24 hours"}
+    assert sent["delivery"]["callback"] is None
+    assert sent["item"]["value"] == 29 and sent["item"]["unit"] == "F"
+    assert sent["item"]["id"] == "min_temperature/2026-12-06"
+    assert str(target.requests[0].url) == TARGET_URL
+    # The contact address goes to the NWS only.
+    assert CONTACT not in target.requests[0].headers.get("User-Agent", "")
+
+
+@pytest.mark.anyio
+async def test_neither_url_nor_the_location_reaches_the_state_file_or_log(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    api = Api(ok(grid_body()))
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    state = (data_dir / STATE_FILE).read_text(encoding="utf-8")
+    for secret in ("ZZZ", "12,34", "35.2226", "-97.4395", CONTACT, HOOK_ID):
+        assert secret not in state
+        assert secret not in caplog.text
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").strip() == "35.2226,-97.4395"
+
+
+@pytest.mark.anyio
+async def test_a_304_keeps_the_items_and_asks_with_the_last_modified_time(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api(ok(grid_body()), lambda request: httpx2.Response(304))
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert changes == []
+    assert len(poller.items) == 4
+    assert api.requests[-1].headers["If-Modified-Since"] == LAST_MODIFIED
+    # Looked up once, not at every poll.
+    assert api.lookups == 1
+
+
+@pytest.mark.anyio
+async def test_a_moved_gridpoint_is_looked_up_again(data_dir: Path, target: Target) -> None:
+    api = Api(ok(grid_body()), lambda request: httpx2.Response(404), ok(grid_body()))
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    with pytest.raises(GridMoved):
+        await poller.poll_once()
+    await poller.poll_once()
+    await poller.aclose()
+    assert api.lookups == 2
+    # A new cell's forecast is asked for in full.
+    assert "If-Modified-Since" not in api.requests[-1].headers
+
+
+@pytest.mark.anyio
+async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Target) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    again = poller_for(data_dir, Api(ok(grid_body())), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    # One start only, not a second at the restart.
+    assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_a_restart_at_another_location_starts_from_nothing(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), Target())
+    await first.poll_once()
+    await first.aclose()
+    moved = SECRETS_TOML.replace("35.2226", "36.1000")
+    (data_dir / config.SECRETS_FILE).write_text(moved, encoding="utf-8")
+    again = poller_for(data_dir, Api(ok(grid_body())), Target())
+    assert again.items == {}
+    assert again.sent == {}
+    await again.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_state_file_starts_from_nothing(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), Target())
+    await first.poll_once()
+    await first.aclose()
+    (data_dir / STATE_FILE).write_text("{not json", encoding="utf-8")
+    again = poller_for(data_dir, Api(), Target())
+    await again.aclose()
+    assert again.items == {}
+    assert "Could not read nws-forecast.json (JSONDecodeError)" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_forecast_goes_stale_and_current_again(data_dir: Path, target: Target) -> None:
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = poller_for(data_dir, Api(ok(grid_body())), target, service=service)
+    assert not service.stale
+    ticks[0] = 181 * 60.0
+    assert poller.stale and service.stale
+    await poller.poll_once()
+    assert not service.stale
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_trigger_that_expects_a_callback_gets_one(data_dir: Path, target: Target) -> None:
+    text = CONFIG_TOML.replace(
+        'target = "ha-freeze"\n', 'target = "ha-freeze"\nexpect_callback = true\n'
+    )
+    text = '[callbacks]\nbase_url = "http://192.0.2.10:5002"\n' + text
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    poller = poller_for(data_dir, Api(ok(grid_body())), target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    callback = target.bodies[0]["delivery"]["callback"]
+    assert callback["url"].startswith("http://192.0.2.10:5002/callbacks/")
+    (record,) = poller.callbacks.records
+    assert record.source == "nws.forecast"
+
+
+def test_the_service_reads_the_forecast_only_while_a_trigger_does(data_dir: Path) -> None:
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert sorted(s.source for s in service.sources) == ["nws.alerts", "nws.forecast"]
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+# What review found
+
+
+def test_a_range_moved_later_keeps_the_item_going(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    # Past the first version's end, but the forecast now runs the night an hour longer.
+    late = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+    longer = grid_body(lows=[("2026-12-06T02:00:00+00:00/PT14H", 29)])
+    second = diff(first.tracked, items(longer), now=late, ended=first.ended)
+    assert [(c.transition, c.item.id) for c in second.changes] == [
+        ("ended", "max_temperature/2026-12-05"),
+        ("updated", "min_temperature/2026-12-06"),
+    ]
+    out, memory = planned(settings, second.changes, second.tracked, memory, now=late)
+    assert out == []
+    # It ends once, when the later range passes, and does not start again after.
+    done = datetime(2026, 12, 6, 16, tzinfo=UTC)
+    third = diff(second.tracked, items(longer), now=done, ended=second.ended)
+    out, memory = planned(settings, third.changes, third.tracked, memory, now=done)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "expired", 29)]
+    again = grid_body(lows=[("2026-12-06T03:00:00+00:00/PT14H", 29)])
+    fourth = diff(third.tracked, items(again), now=done, ended=third.ended)
+    assert fourth.changes == []
+
+
+def test_a_range_moved_out_of_the_window_ends_with_forecast_changed(data_dir: Path) -> None:
+    settings = edited(data_dir, "within_hours = 24", "within_hours = 6")
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    assert "min_temperature/2026-12-06" in memory["freeze-24h"].items
+    later = grid_body(lows=[("2026-12-06T08:00:00+00:00/PT10H", 29)])
+    second = diff(first.tracked, items(later), now=NOW)
+    out, _ = planned(settings, second.changes, second.tracked, memory)
+    assert out == [("freeze-24h", "ended", "min_temperature/2026-12-06", "forecast_changed", 29)]
+
+
+def test_a_trigger_edited_as_the_forecast_changes_ends_as_trigger_changed(
+    data_dir: Path,
+) -> None:
+    ends_only = 'report = ["ended"]'
+    settings = edited(data_dir, 'report = ["started", "updated", "ended"]', ends_only)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    text = CONFIG_TOML.replace('report = ["started", "updated", "ended"]', ends_only)
+    (data_dir / config.CONFIG_FILE).write_text(text.replace("below = 32", "below = 20"), "utf-8")
+    warmer = first.tracked["min_temperature/2026-12-06"].model_copy(
+        update={"celsius": fahrenheit(26)}
+    )
+    second = diff(first.tracked, {**first.tracked, warmer.id: warmer}, now=NOW)
+    out, memory = planned(config.load(data_dir), second.changes, second.tracked, memory)
+    # A target that heard only ends never heard the start, so it gets no all-clear.
+    assert out == []
+    assert memory == {}
+
+
+def test_a_trigger_given_another_unit_starts_again_in_it(data_dir: Path) -> None:
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(config.load(data_dir), first.changes, first.tracked)
+    settings = edited(data_dir, "below = 32", 'below = 0\nunit = "C"')
+    again = diff(first.tracked, None, now=NOW)
+    out, memory = planned(settings, again.changes, again.tracked, memory)
+    assert out == [
+        ("freeze-24h", "ended", "min_temperature/2026-12-06", "trigger_changed", 29),
+        ("freeze-24h", "started", "min_temperature/2026-12-06", None, -2),
+    ]
+    assert memory["freeze-24h"].items["min_temperature/2026-12-06"].unit == "C"
+
+
+@pytest.mark.anyio
+async def test_a_trigger_disabled_while_stopped_still_ends_what_it_started(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert sum(isinstance(s, ForecastPoller) for s in service.sources) == 1
+    await service.aclose()
+    again = poller_for(data_dir, Api(ok(grid_body())), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "trigger_changed"),
+    ]
+    # Nothing left to finish: the next start polls no forecast.
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert [s.source for s in service.sources] == ["nws.alerts"]
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_older_copy_of_the_forecast_is_ignored(data_dir: Path, target: Target) -> None:
+    colder = grid_body(
+        lows=[("2026-12-06T01:00:00+00:00/PT14H", 25)], updated="2026-12-05T21:00:00+00:00"
+    )
+    older = grid_body(updated="2026-12-05T18:00:00+00:00")
+    api = Api(
+        ok(colder, "Sat, 05 Dec 2026 21:00:00 GMT"), ok(older, "Sat, 05 Dec 2026 18:00:00 GMT")
+    )
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    changes = await poller.poll_once()
+    await poller.poll_once()
+    await poller.aclose()
+    assert changes == []
+    assert poller.items["min_temperature/2026-12-06"].value("F") == 25
+    # Still asking for news since the newer copy, not the older one.
+    assert api.requests[-1].headers["If-Modified-Since"] == "Sat, 05 Dec 2026 21:00:00 GMT"
+
+
+@pytest.mark.anyio
+async def test_a_poller_with_nothing_left_to_do_retires(data_dir: Path, target: Target) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+        interval=0.01,
+    )
+    assert poller.needed
+    running = asyncio.create_task(poller.run())
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if poller.retired:
+            break
+    assert poller.retired
+    assert not running.done()
+    assert not poller.stale
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    await poller.aclose()
+    assert [b["transition"] for b in target.bodies] == ["started", "ended"]
+
+
+def test_state_kept_for_another_location_is_nothing_to_finish(data_dir: Path) -> None:
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    (data_dir / POINT_FILE).write_text("36.1000,-97.4395\n", encoding="utf-8")
+    assert not has_unfinished(data_dir, config.load(data_dir))
+    (data_dir / POINT_FILE).write_text("35.2226,-97.4395\n", encoding="utf-8")
+    assert has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.parametrize("unreadable", ["bytes", "directory"])
+def test_an_unreadable_point_still_finishes_saved_work(data_dir: Path, unreadable: str) -> None:
+    # As at load: a point that cannot be read is not a move, so the state is kept and
+    # what it holds is finished.
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    if unreadable == "bytes":
+        (data_dir / POINT_FILE).write_bytes(b"\xff\xfe\x00")
+    else:
+        (data_dir / POINT_FILE).mkdir()
+    assert has_unfinished(data_dir, config.load(data_dir))
+
+
+def test_no_recorded_point_is_nothing_to_finish(data_dir: Path) -> None:
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    assert not has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.anyio
+async def test_a_poller_retires_only_once_its_state_is_saved(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+        interval=0.01,
+    )
+    write = poller._write
+    disk = {"broken": True}
+
+    def flaky(text: str) -> None:
+        if disk["broken"]:
+            raise OSError("disk full")
+        write(text)
+
+    monkeypatch.setattr(poller, "_write", flaky)
+    running = asyncio.create_task(poller.run())
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if len(target.bodies) == 2:
+            break
+    # A few polls more, each failing to save.
+    for _ in range(10):
+        await asyncio.sleep(0.01)
+    # Its ends are sent, but the file still holds them: it keeps trying to save.
+    assert [b["transition"] for b in target.bodies] == ["started", "ended"]
+    assert not poller.retired
+    disk["broken"] = False
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if poller.retired:
+            break
+    assert poller.retired
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    await poller.aclose()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert state["outbox"] == [] and state["sent"] == {}
