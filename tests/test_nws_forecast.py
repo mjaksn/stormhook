@@ -958,6 +958,35 @@ async def test_a_new_cells_next_forecast_is_read_after_a_restart_beside_an_item_
 
 
 @pytest.mark.anyio
+async def test_a_restart_between_saving_a_new_cell_and_naming_it_keeps_its_time(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    api = Api(ok(one_night(20, "2026-12-05T22:00:00+00:00")))
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    moved = poller_for(data_dir, api, target)
+
+    def stopped() -> None:
+        # As if stormhook stopped after the state was saved, before the point file
+        # could name the new cell.
+        raise OSError("stopped")
+
+    moved._record_point = stopped  # type: ignore[method-assign]
+    await moved.poll_once()
+    await moved.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()[1] == GRID_URL
+    # An older copy of the new cell's forecast, from a cache that is behind.
+    stale = Api(ok(one_night(25, "2026-12-05T20:00:00+00:00")))
+    stale.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    again = poller_for(data_dir, stale, target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
 async def test_a_state_file_that_names_no_newest_forecast_takes_the_newest_item(
     data_dir: Path, target: Target
 ) -> None:

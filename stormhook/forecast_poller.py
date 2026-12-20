@@ -63,6 +63,11 @@ class ForecastPoller(PolledSource):
     # Set by restore, which runs while the state is loaded, where the state file names it.
     _newest: datetime | None = None
     _newest_kept = False
+    # Whether the state file's newest time is the new cell's, saved before the point
+    # file could name that cell: see extra_state.
+    _newest_ahead = False
+    # Whether the state file as last written carries that mark.
+    _saved_ahead = False
 
     def __init__(
         self,
@@ -104,13 +109,35 @@ class ForecastPoller(PolledSource):
             )
 
     def extra_state(self) -> dict[str, Any]:
-        """Return when the newest forecast taken was updated, for the state file."""
-        return {"newest": None if self._newest is None else self._newest.isoformat()}
+        """Return when the newest forecast taken was updated, for the state file.
+
+        A new cell is named in the point file only after the state that holds its
+        forecast is saved. Until then the state also says that its time is the cell's
+        the point file does not name yet, so a restart between the two writes does not
+        take that time for the old cell's and accept an older copy of the new one.
+        """
+        state: dict[str, Any] = {
+            "newest": None if self._newest is None else self._newest.isoformat()
+        }
+        if (
+            self._grid is not None
+            and not self._point_recorded
+            and self.point_note == self._grid.url
+        ):
+            state["newest_ahead"] = True
+        self._saved_ahead = "newest_ahead" in state
+        return state
+
+    async def point_recorded(self) -> None:
+        """Save the state again without its mark, now the point file names the new cell."""
+        if self._saved_ahead:
+            await self._save()
 
     def restore(self, data: Mapping[str, Any]) -> None:
         """Take back when the newest forecast taken was updated, where the file says."""
         self._newest_kept = "newest" in data
         self._newest = _NEWEST.validate_python(data.get("newest"))
+        self._newest_ahead = data.get("newest_ahead") is True
 
     def reads(self, trigger: Trigger) -> bool:
         """Whether ``trigger`` is a forecast trigger."""
@@ -153,11 +180,13 @@ class ForecastPoller(PolledSource):
         self._last_modified = None
         # The cell whose forecast is held is the point file's second line, to tell
         # another cell's forecast from an older copy of the same one's.
-        if self.point_note is not None and grid.url != self.point_note:
+        if self.point_note is not None and grid.url != self.point_note and not self._newest_ahead:
             # And it may be older than the one held, which is another office's: it is
             # not a copy from a cache that is behind. The cell held is the point
-            # file's, so this holds for one that moved while stormhook was stopped.
+            # file's, so this holds for one that moved while stormhook was stopped,
+            # unless the state was saved for the new cell before the point file was.
             self._newest = None
+        self._newest_ahead = False
         self._grid = grid
         return grid
 

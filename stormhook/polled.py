@@ -275,6 +275,8 @@ class PolledSource(ABC):
                 await asyncio.to_thread(self._record_point)
             except OSError as e:
                 self._point_failed(e)
+            else:
+                await self.point_recorded()
         return changes
 
     def reads(self, trigger: Trigger) -> bool:
@@ -590,6 +592,10 @@ class PolledSource(ABC):
     def extra_state(self) -> dict[str, Any]:
         """Return what a source keeps in its state file besides the shared fields."""
         return {}
+
+    async def point_recorded(self) -> None:
+        """Act once the point file names what the state was saved beside: by default, nothing."""
+        return None
 
     def restore(self, data: Mapping[str, Any]) -> None:
         """Take back what :meth:`extra_state` saved; raise if it cannot be read."""

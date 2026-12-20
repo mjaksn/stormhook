@@ -707,6 +707,18 @@ async def test_a_saved_start_for_a_day_the_trigger_left_is_dropped(
                 ]
             ],
         },
+        # A longer ring cut short: four positions, but it no longer ends where it began.
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [LONGITUDE - 1, LATITUDE - 1],
+                    [LONGITUDE + 1, LATITUDE - 1],
+                    [LONGITUDE + 1, LATITUDE + 1],
+                    [LONGITUDE, LATITUDE + 2],
+                ]
+            ],
+        },
     ],
 )
 def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
