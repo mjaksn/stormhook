@@ -21,7 +21,13 @@ from test_mail import Recorder
 from stormhook import config
 from stormhook.__main__ import make_service
 from stormhook.delivery import Opened, Started, plan
-from stormhook.forecast_poller import POINT_FILE, STATE_FILE, ForecastPoller, has_unfinished
+from stormhook.forecast_poller import (
+    LOOKUP_SECONDS,
+    POINT_FILE,
+    STATE_FILE,
+    ForecastPoller,
+    has_unfinished,
+)
 from stormhook.service import Service
 from stormhook.sources import nws_forecast
 from stormhook.sources.nws_forecast import (
@@ -1019,6 +1025,112 @@ async def test_a_cell_moved_while_stopped_after_both_files_caught_up_is_read(
     await again.poll_once()
     await again.aclose()
     assert again.items["min_temperature/2026-12-06"].value("F") == 10
+
+
+def point_and_state_marks(data_dir: Path) -> tuple[str, str]:
+    point = (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    return point[2], state["mark"]
+
+
+async def saved_for_a_new_cell_only(data_dir: Path, target: Target) -> None:
+    """Leave a state saved for the other cell beside a point file that names the first."""
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    api = Api(ok(one_night(20, "2026-12-05T22:00:00+00:00")))
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    moved = poller_for(data_dir, api, target)
+
+    def stopped() -> None:
+        raise OSError("stopped")
+
+    moved._record_point = stopped  # type: ignore[method-assign]
+    await moved.poll_once()
+    await moved.aclose()
+    assert (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()[1] == GRID_URL
+
+
+@pytest.mark.anyio
+async def test_an_older_copy_after_such_a_restart_stays_ignored_at_later_saves_and_lookups(
+    data_dir: Path, target: Target
+) -> None:
+    await saved_for_a_new_cell_only(data_dir, target)
+    stale = Api(
+        ok(one_night(25, "2026-12-05T20:00:00+00:00")),
+        ok(one_night(25, "2026-12-05T20:00:00+00:00")),
+    )
+    stale.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    again = poller_for(data_dir, stale, target)
+    await again.poll_once()
+    # The point file now names the new cell under the state's own mark.
+    lines = (data_dir / POINT_FILE).read_text(encoding="utf-8").splitlines()
+    assert lines[1] == OTHER_GRID_URL
+    mark, state_mark = point_and_state_marks(data_dir)
+    assert mark == state_mark
+    # The daily lookup finds the same cell, and the older copy is still no news.
+    again._looked_up = again._monotonic() - LOOKUP_SECONDS - 1
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 20
+    # And so after another restart.
+    later = Api(ok(one_night(25, "2026-12-05T20:00:00+00:00")))
+    later.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    last = poller_for(data_dir, later, target)
+    await last.poll_once()
+    await last.aclose()
+    assert last.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
+async def test_an_unchanged_refetch_after_such_a_restart_leaves_the_marks_agreeing(
+    data_dir: Path, target: Target
+) -> None:
+    await saved_for_a_new_cell_only(data_dir, target)
+    same = Api(ok(one_night(20, "2026-12-05T22:00:00+00:00")))
+    same.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    again = poller_for(data_dir, same, target)
+    await again.poll_once()
+    await again.aclose()
+    mark, state_mark = point_and_state_marks(data_dir)
+    assert mark == state_mark
+    # So a move back while stopped is read, though its forecast is older.
+    back = poller_for(data_dir, Api(ok(one_night(10, "2026-12-05T19:00:00+00:00"))), target)
+    await back.poll_once()
+    await back.aclose()
+    assert back.items["min_temperature/2026-12-06"].value("F") == 10
+
+
+@pytest.mark.anyio
+async def test_a_restart_back_on_the_named_cell_reads_its_older_forecast(
+    data_dir: Path, target: Target
+) -> None:
+    await saved_for_a_new_cell_only(data_dir, target)
+    # The time held is the other cell's, so the first cell's older forecast is read.
+    back = poller_for(data_dir, Api(ok(one_night(10, "2026-12-05T19:00:00+00:00"))), target)
+    await back.poll_once()
+    await back.aclose()
+    assert back.items["min_temperature/2026-12-06"].value("F") == 10
+
+
+@pytest.mark.anyio
+async def test_a_new_cell_with_nothing_new_still_saves_the_state_under_its_mark(
+    data_dir: Path, target: Target
+) -> None:
+    # Forecasts that give no update time, so taking one changes no time held.
+    body = one_night(29, "2026-12-05T21:00:00+00:00")
+    del body["properties"]["updateTime"]
+    first = poller_for(data_dir, Api(ok(body)), target)
+    await first.poll_once()
+    await first.aclose()
+    # The other cell's forecast matches the one held exactly.
+    api = Api(ok(body))
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    moved = poller_for(data_dir, api, target)
+    await moved.poll_once()
+    await moved.aclose()
+    mark, state_mark = point_and_state_marks(data_dir)
+    assert mark == state_mark
 
 
 @pytest.mark.anyio

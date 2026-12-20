@@ -66,6 +66,7 @@ class ForecastPoller(PolledSource):
     # Whether the state file's newest time is the new cell's, saved before the point
     # file could name that cell: see extra_state.
     _newest_ahead = False
+    _state_mark: str | None = None
 
     def __init__(
         self,
@@ -114,7 +115,9 @@ class ForecastPoller(PolledSource):
         cell its time is from: a restart that finds another mark in the point file
         knows the state was saved for a cell the point file does not name yet, and
         does not take that time for the old cell's and accept an older copy of the new
-        cell's forecast. The mark is random and says nothing about the point.
+        cell's forecast. It then takes the cell it looks up for the state's, and names
+        it in the point file under the state's mark. The mark is random and says nothing
+        about the point.
         """
         state: dict[str, Any] = {
             "newest": None if self._newest is None else self._newest.isoformat()
@@ -129,7 +132,8 @@ class ForecastPoller(PolledSource):
         self._newest = _NEWEST.validate_python(data.get("newest"))
         # Restored after the point file is read, so its mark is known.
         mark = data.get("mark")
-        self._newest_ahead = isinstance(mark, str) and mark != self.point_mark
+        self._state_mark = mark if isinstance(mark, str) else None
+        self._newest_ahead = self._state_mark is not None and self._state_mark != self.point_mark
 
     def reads(self, trigger: Trigger) -> bool:
         """Whether ``trigger`` is a forecast trigger."""
@@ -172,13 +176,25 @@ class ForecastPoller(PolledSource):
         self._last_modified = None
         # The cell whose forecast is held is the point file's second line, to tell
         # another cell's forecast from an older copy of the same one's.
-        if self.point_note is not None and grid.url != self.point_note and not self._newest_ahead:
-            # And it may be older than the one held, which is another office's: it is
-            # not a copy from a cache that is behind. The cell held is the point
-            # file's, so this holds for one that moved while stormhook was stopped,
-            # unless the state was saved for the new cell before the point file was.
+        if self._newest_ahead:
+            # The state was saved for a new cell before the point file could name it.
+            if grid.url == self.point_note:
+                # Back on the cell the point file names, which the time is not from.
+                self._newest = None
+            else:
+                # Taken for this cell, and named in the point file under the state's
+                # own mark, so the two files agree from the next write on, even if an
+                # older copy of this cell's forecast is all that comes before it.
+                self.point_note = grid.url
+                self.point_mark = self._state_mark
+                self._point_recorded = False
+            self._newest_ahead = False
+        elif self.point_note is not None and grid.url != self.point_note:
+            # Another cell's forecast may be older than the one held, which is another
+            # office's: it is not a copy from a cache that is behind. The cell held is
+            # the point file's, so this holds for one that moved while stormhook was
+            # stopped.
             self._newest = None
-        self._newest_ahead = False
         self._grid = grid
         return grid
 

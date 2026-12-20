@@ -532,12 +532,15 @@ class PolledSource(ABC):
         """Keep ``note`` on the point file's second line, written after the next save.
 
         The point file is owner-only and already holds the coordinates, so it is the
-        one place for something that places the home as closely.
+        one place for something that places the home as closely. A new note gets a new
+        mark, and the state is saved with that mark before the point file is written,
+        even when nothing else in it changed.
         """
         if note != self.point_note:
             self.point_note = note
             self.point_mark = secrets.token_hex(8)
             self._point_recorded = False
+            self._unsaved = True
 
     def _record_point(self) -> None:
         note = f"{self.point_note}\n" if self.point_note else ""
