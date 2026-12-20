@@ -731,6 +731,59 @@ async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Targ
     assert [b["transition"] for b in target.bodies] == ["started"]
 
 
+# The night of the 6th in grid_body() runs from 01:00Z to 15:00Z.
+NIGHT_ENDING = datetime(2026, 12, 6, 14, 58, 30, tzinfo=UTC)
+NIGHT_OVER = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+async def test_a_start_tried_again_after_its_range_still_goes_before_its_end(
+    data_dir: Path, target: Target
+) -> None:
+    clock = [NIGHT_ENDING]
+
+    async def past_the_range(seconds: float) -> None:
+        clock[0] = NIGHT_OVER
+
+    target.refuse()
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir, lambda: clock[0]),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=past_the_range,
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # The refused try, then the start again and the end: never an end alone.
+    sent = [(b["transition"], b["item"].get("end_reason")) for b in target.bodies]
+    assert sent == [("started", None), ("started", None), ("ended", "expired")]
+
+
+@pytest.mark.anyio
+async def test_a_start_that_may_have_arrived_goes_again_after_its_range(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await first.aclose()
+    # As a try that timed out before the restart leaves it: it may have arrived.
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    (saved,) = state["outbox"]
+    saved.update(in_flight=True, attempts=1)
+    (data_dir / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    again = poller_for(data_dir, Api(), target, now=lambda: NIGHT_OVER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    sent = [(b["transition"], b["item"].get("end_reason")) for b in target.bodies]
+    assert sent == [("started", None), ("ended", "expired")]
+
+
 @pytest.mark.anyio
 async def test_a_restart_at_another_location_starts_from_nothing(
     data_dir: Path, target: Target
