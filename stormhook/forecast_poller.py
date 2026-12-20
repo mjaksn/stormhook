@@ -8,9 +8,10 @@ transition a forecast trigger reports is queued as a delivery, saved in the stat
 with the items, and sent by :class:`stormhook.delivery.Sender`, exactly as for alerts.
 
 The poller runs as one source of a :class:`stormhook.service.Service`, beside the
-alerts, and only while an enabled trigger reads the forecast. Neither the ``/points``
-URL nor the gridpoint's is logged or written to disk: the one holds the coordinates,
-the other names the home's grid cell.
+alerts, while an enabled trigger reads the forecast, or until it has finished what its
+state file holds for a trigger that no longer does. Neither the ``/points`` URL nor the
+gridpoint's is logged or written to disk: the one holds the coordinates, the other
+names the home's grid cell.
 """
 
 from __future__ import annotations

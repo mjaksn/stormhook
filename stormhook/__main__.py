@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Describe the command line."""
     parser = argparse.ArgumentParser(
         prog="stormhook",
-        description="Watch NWS alerts and forecasts for the configured point and serve "
+        description="Watch public weather data for the configured point and serve "
         "stormhook's HTTP interface.",
     )
     parser.add_argument("--version", action="version", version=f"stormhook {__version__}")

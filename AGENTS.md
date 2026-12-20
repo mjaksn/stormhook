@@ -30,7 +30,9 @@ failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
 forecast, it also looks the point up in `/points` and polls its gridpoint forecast every
 15 minutes with `If-Modified-Since` (`stormhook/forecast_poller.py`), tracks each daily
 low and high (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast`
-triggers report the same way, with its own staleness email. No other source is read.
+triggers report the same way, with its own staleness email. It also polls it until it
+has finished what the state file holds for a trigger that no longer reads it. No other
+source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
 

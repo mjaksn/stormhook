@@ -379,7 +379,8 @@ class Settings:
         if self.config.triggers and (self.config.email is None or self.secrets.email is None):
             found.append(
                 "Email is not set up, so stormhook could not report its own failures: "
-                "a stale source, a failed delivery or a missed callback."
+                "a stale source, a missed callback or a failed delivery for a trigger "
+                "that expects one."
             )
             for trigger in self.config.triggers:
                 if trigger.enabled and getattr(trigger, "expect_callback", False):

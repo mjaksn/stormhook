@@ -65,10 +65,10 @@ ENV PATH="/opt/stormhook/venv/bin:$PATH" \
 EXPOSE 5002
 
 # urllib rather than curl, because the interpreter is already here and curl
-# is not. It fails on the 503 /health gives while alerts are stale, once
-# polling has stopped, or while a trigger needs alerts that are not being
-# polled (no location or contact address), as well as when the process is not
-# answering.
+# is not. It fails on the 503 /health gives while a source it polls is stale,
+# once polling has stopped, or while a trigger reads a source that is not
+# being polled (no location or contact address), as well as when the process
+# is not answering.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5002/health', timeout=4)"]
 
