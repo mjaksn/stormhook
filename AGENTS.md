@@ -35,8 +35,10 @@ reads the SPC outlook, it polls the Day 1 to 3 categorical files every 5 minutes
 conditional requests, and the Day 1 and 2 probability and intensity files of each hazard
 (tornado, wind, hail) a trigger reads (`stormhook/spc_poller.py`), finds the category or
 percent at the point with a small even-odd test (`stormhook/geometry.py`), and tracks
-each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). Pollers besides the alerts share
-`stormhook/polled.py`. No other source is read.
+each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). Pollers
+besides the alerts share `stormhook/polled.py`, and each also polls until it has
+finished what its state file holds for a trigger that no longer reads its source. No
+other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -382,10 +384,10 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-19 on Python 3.14.5, and the tests and mypy also on Linux
-in the 3.15.2 image. Both images were rebuilt on 3.15.2 that day and answered `/health`.
-The rest was last run on 2026-12-05, then on Python 3.12.10 and 3.14.0 (Run on 3.14.0
-only).
+check were last run on 2026-12-20 on Python 3.14.5. The tests and mypy were also run on
+Linux in the 3.15.2 image on 2026-12-19, and both images were rebuilt on 3.15.2 that day
+and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
+3.14.0 (Run on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
