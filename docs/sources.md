@@ -10,8 +10,8 @@ another, it names it by number.
 
 They draw stormhook as planned: `main` together with two open pull requests, #24
 (review fixes to the forecast, SPC outlook and discussion sources) and #25 (the settings
-UI). They were checked against `main` at commit `b414e49` with #24 at `2d8e24c` and
-#25 at `ac4e41c` merged in. The process around the pollers, from startup to shutdown, is
+UI). They were checked against `main` at commit `b414e49` with #24 at `59c5dbe` and
+#25 at `effb2d0` merged in. The process around the pollers, from startup to shutdown, is
 drawn in [program-flow.md](program-flow.md). A change to how a source reads its data, or to how a trigger decides, should change
 the chart that draws it in the same commit.
 
@@ -24,8 +24,8 @@ These parts of the charts are not in `main` yet:
   with no low, or no high, that an enabled trigger reads fails the poll; and a
   `started` whose retry comes after its range has ended is still sent where the trigger
   reports `ended`, so that its `ended` follows.
-- From #24, in the SPC outlook (charts 4 and 5): a risk area whose shape is empty or
-  has lost a part fails the read (the whole poll, for the categorical files), and so
+- From #24, in the SPC outlook (charts 4 and 5): a risk area whose shape is empty,
+  has lost a part, or has a ring shorter than 4 positions or not closed fails the read (the whole poll, for the categorical files), and so
   does a feature naming no category at all; and the staleness log line and email name
   the hazards whose probabilities went unread, are said again when more goes unread,
   and give an all-clear that says no hazard is overdue any more.
@@ -259,7 +259,9 @@ flowchart TD
     H3 -->|no| HF(["FetchError: the poll fails, nothing changes"])
     H2 --> H5["forget If-Modified-Since:<br/>a new cell's forecast is a new document"]
     H5 --> H6{"the point file's second line<br/>names another cell?"}
-    H6 -->|yes| H7["forget the newest forecast time held,<br/>so another office's older forecast is read,<br/>also when the cell moved while stopped (not in main yet)"]
+    H6 -->|yes| H6a{"the state file marks its newest time<br/>as the new cell's already? (newest_ahead)"}
+    H6a -->|no| H7["forget the newest forecast time held,<br/>so another office's older forecast is read,<br/>also when the cell moved while stopped (not in main yet)"]
+    H6a -->|"yes: saved for the new cell before<br/>the point file named it"| H8
     H6 -->|no| H8
     H7 --> H8
     H4 --> H8
@@ -274,7 +276,7 @@ flowchart TD
     H13 -->|no| H15{"updateTime older than the newest held?"}
     H15 -->|yes| H16["a cache that is behind: ignored as no news, logged"]
     H15 -->|no| H12["values left out logged once per new pattern"]
-    H12 --> H17["taken: newest time recorded, Last-Modified kept;<br/>the gridpoint URL goes on the point file's<br/>second line after the next save, and nowhere else<br/>(the second line not in main yet)"]
+    H12 --> H17["taken: newest time recorded, Last-Modified kept;<br/>the gridpoint URL goes on the point file's<br/>second line after the next save, and nowhere else.<br/>Until then the state file marks its newest time as<br/>the new cell's, and is saved again without the mark<br/>once the point file is written (not in main yet)"]
     H9 --> CMP
     H16 --> CMP
     H17 --> CMP[["compare: chart 3b, then delivery.plan: chart 7"]]
@@ -333,7 +335,8 @@ copy newer than the last one seen. A forecast period is the SPC's own day, 12Z t
 and keeps one identity as it moves from the Day 3 file through Day 2 to Day 1's updates.
 Which period is today's depends on the local date at the point, so its time zone is
 looked up in `/points` once a day. Not in `main` yet, from #24: a risk area whose shape
-is empty or has lost a part, and a feature naming no category, fail the poll.
+is empty, has lost a part or has a ring that is shorter than 4 positions or does not end
+where it starts, and a feature naming no category, fail the poll.
 
 ```mermaid
 flowchart TD
@@ -350,8 +353,8 @@ flowchart TD
     K6 --> K7{"category named?"}
     K7 -->|"neither label nor number"| KX["ValueError (not in main yet)"]
     K7 -->|"named but not known"| K8["left out: never higher than those known"]
-    K7 -->|known| K9{"geometry.is_area: a polygon, multipolygon<br/>or collection, every ring at least 3 points?"}
-    K9 -->|"no, missing, empty or partly lost<br/>(empty and partial not in main yet)"| KX
+    K7 -->|known| K9{"geometry.is_area: a polygon, multipolygon<br/>or collection, every ring closed (ending where it starts)<br/>and at least 4 positions long?"}
+    K9 -->|"no, missing, empty, partly lost or not closed<br/>(all but missing not in main yet)"| KX
     K9 -->|yes| K10["geometry.contains: even-odd test of the point;<br/>keep the highest category whose area holds it"]
     K10 --> K11{"all features read:<br/>every one on the same issue and expiry?"}
     K11 -->|no| KX
@@ -502,7 +505,7 @@ flowchart TD
     R17 -->|no| R18["started"]
     R17 -->|"yes, and marked newer"| R19["started again for the rest of its window:<br/>a correction whose text came after the first end"]
     R17 -->|"yes, not newer"| R20["ignored"]
-    R10 & R12 & R14 & R18 & R19 --> R21["listed for Sender.settle: only discussions whose<br/>newest product was read this run, so a start saved<br/>before a restart waits for the text to be read again"]
+    R10 & R12 & R14 & R15 & R18 & R19 --> R21["listed for Sender.settle: only discussions whose<br/>newest product was read this run, so a start saved<br/>before a restart waits for the text to be read again"]
     R21 --> RT[["delivery.plan: chart 7"]]
     RT --> RM{"discussion trigger matches?<br/>without min_watch_probability_percent, any discussion;<br/>with it, a stated probability at or above it"}
     RM -->|"first matches"| RS["started"]

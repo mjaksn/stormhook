@@ -23,7 +23,7 @@ process they all run in, from startup to shutdown, in [program-flow.md](program-
 
 **Not in main yet.** The charts draw stormhook as planned: main with two open pull
 requests merged in, before the first release (version 0.0.0). They were checked against
-`main` at commit `b414e49` with #24 at `2d8e24c` and #25 at `ac4e41c` merged in.
+`main` at commit `b414e49` with #24 at `59c5dbe` and #25 at `effb2d0` merged in.
 
 - Pull request #25, the settings UI: everything in sections 5, 6 and 7 (the setup code,
   the password, the login and its throttle, the session and CSRF cookies, the
@@ -31,7 +31,8 @@ requests merged in, before the first release (version 0.0.0). They were checked 
   and the history page), which is `history.py`, `samples.py` and `stormhook/ui/`, with
   the restart loop in `__main__.py`. Also the history entries that sections 1 and 2
   show a delivery's outcome writing, the status page's counts in section 1, and the
-  check for a test's token that `POST /callbacks/{token}` makes in section 3.
+  check for a test's token that `POST /callbacks/{token}` makes in section 3, with the
+  callback's outcome written onto the delivery's history entry.
 - Pull request #24, the review fixes: the stale email that names the part of a source
   that went unread while the rest was fetched, the further email when more goes
   unread, and the all-clear that then says when everything was last read (section 4).
@@ -45,11 +46,13 @@ requests merged in, before the first release (version 0.0.0). They were checked 
 **From a poll to the lanes**
 
 Each source's poller plans deliveries only from a good poll; a failed fetch changes
-nothing. A delivery is saved in the source's state file before anything can send it,
-and each lane, one for each trigger, item and target, sends one delivery at a time, so
-an `updated` never goes before its `started` and nothing follows an `ended`. Lanes run
-side by side, so one target that does not answer holds up no other. All of this is in
-main.
+nothing. A delivery is saved in the source's state file before anything can send it, and
+each lane, one for each trigger, item and target, sends one delivery at a time, so
+within each run of an item from `started` to `ended`, an `updated` never goes before its
+`started` and nothing of that run follows its `ended`. An item can start again after it
+ended, as a corrected discussion or an alert listed again can, and that later `started`
+is a new run, not a mistake. Lanes run side by side, so one target that does not answer
+holds up no other. All of this is in main.
 
 ```mermaid
 flowchart TD
@@ -181,7 +184,8 @@ HMAC-SHA256 of `delivery.id` under the key in `callback.key`, in URL-safe base64
 every try of one delivery carries the same token and a callback for a try whose answer
 was lost still counts. The automation's last action posts to it. What is awaited is kept
 in `callbacks.json`, owner-only, so a restart neither forgets a wait nor turns away its
-callback. The check for a test's token is from pull request #25; the rest is in main.
+callback. The check for a test's token, and a callback's outcome written onto the
+delivery's history entry, are from pull request #25; the rest is in main.
 
 **A callback arrives: `POST /callbacks/{token}`**
 
@@ -207,7 +211,7 @@ flowchart TD
     SAID -->|"succeeded, in time"| SV
     FE --> SV
     LE --> SV
-    SV["Logged without the token or the reason,<br/>callbacks.json saved"] --> E204["204"]
+    SV["Logged without the token or the reason; its<br/>history entry says how it ended (pull request #25);<br/>callbacks.json saved"] --> E204["204"]
 ```
 
 **A record's life within one run**
@@ -225,7 +229,7 @@ flowchart TD
     ANS -->|"the delivery was dropped, or its trigger<br/>no longer expects a callback"| FORGET(["Record forgotten"])
     WAIT --> CB{"Callback before<br/>the timer?"}
     CB -->|"yes"| GONE(["Record removed, token used up"])
-    CB -->|"no"| MISS["missed: missed_callbacks plus 1,<br/>warning logged, failure email saying<br/>no callback came in time"]
+    CB -->|"no"| MISS["missed: missed_callbacks plus 1,<br/>warning logged, failure email saying<br/>no callback came in time; the history<br/>entry says so (pull request #25)"]
     MISS --> LATEW{"A callback within 24 h<br/>of the deadline?"}
     FAILED --> LATEW
     LATEW -->|"yes"| LATE["Taken late, 204, and emailed: the automation<br/>ran after all, or failed, with its reason"] --> GONE
@@ -434,10 +438,11 @@ flowchart TD
 ```mermaid
 flowchart TD
     A(["POST /account: current, password, again"]) --> FC["The form checks pass"]
-    FC --> TW{"Made to wait?"}
+    FC --> LK["Take the save lock, so tries waiting on it<br/>are held back once earlier ones fail"]
+    LK --> TW{"Made to wait?"}
     TW -->|"yes"| X429["429"]
-    TW -->|"no"| LK["Take the save lock, read the files"]
-    LK --> SI{"Signed in?"}
+    TW -->|"no"| RD["Read the files"]
+    RD --> SI{"Signed in?"}
     SI -->|"no"| X403["403: sign in first"]
     SI -->|"yes"| CNT["Counted as a wrong try, then the current<br/>password checked in a check slot"]
     CNT -->|"wrong"| X400A["400: the current password is not right"]
@@ -556,7 +561,9 @@ flowchart TD
     SI -->|"no"| X403["403: sign in first"]
     SI -->|"yes"| TG{"The trigger exists?"}
     TG -->|"no"| X404["404: no such trigger"]
-    TG -->|"yes"| START["Start the test in the background. At most<br/>20 are remembered, a finished one for 10 minutes"]
+    TG -->|"yes"| FULL{"20 tests remembered, none finished?<br/>A finished one is forgotten after 10 minutes,<br/>or sooner, oldest first, to make room"}
+    FULL -->|"yes"| BUSY["200: too many tests are waiting on a<br/>callback; try again once one ends"]
+    FULL -->|"no"| START["Start the test in the background"]
     START --> FRAG["200: the test's line, which asks<br/>GET /probes/{id} a second after each<br/>answer until the test has ended"]
     START --> URL{"The target's URL?"}
     URL -->|"none"| FNO["Failed: the target has no URL"]
@@ -569,12 +576,13 @@ flowchart TD
     POST -->|"refused, reset, or<br/>a URL it will not use"| FR["Failed: the receiver could not be<br/>reached, naming the error's type"]
     POST -->|"not 2xx"| FS["Failed: the receiver answered HTTP N;<br/>for 400, 404 or 405, check the URL<br/>and the automation's allowed methods"]
     POST -->|"2xx, no callback"| OKN["Passed: the receiver answered.<br/>That shows it got the test,<br/>not that an automation ran"]
-    POST -->|"2xx, callback awaited"| WT{"POST /callbacks/{token}<br/>within the wait?"}
+    POST -->|"2xx, callback awaited"| WT{"POST /callbacks/{token}<br/>before the deadline the payload's<br/>expires_at gave? The wait after the<br/>response is only what is left of it.<br/>A token that is not ASCII is turned away"}
     WT -->|"succeeded"| OKC["Passed: the automation ran<br/>and called back"]
     WT -->|"failed"| FCB["Failed: the automation said it failed,<br/>with up to 300 characters of its reason"]
     WT -->|"no callback"| FNC["Failed: no callback within N seconds"]
     STOPPED(["stormhook stops, or a save<br/>restarts it, during the test"]) -.-> FST["Failed: stopped, stormhook started again"]
-    FNO & FT & FR & FS & OKN & OKC & FCB & FNC & FST --> HIST["history: an entry marked as a test,<br/>sent if it passed, failed otherwise"]
+    FNO & FT & FR & FS & OKN & OKC & FCB & FNC & FST --> FIRST["The first answer stands: a callback<br/>that comes before the response is<br/>not overwritten by it"]
+    FIRST --> HIST["history: an entry marked as a test,<br/>sent if it passed, failed otherwise"]
 ```
 
 **The history**
@@ -586,9 +594,11 @@ written when a delivery ends, not at each try.
 flowchart TD
     D(["A delivery ends: sent, failed, or not sent<br/>and rightly so, such as a start for weather<br/>that ended before it could go"]) --> E["An entry: when, the trigger and its name,<br/>the target's id, the transition, the item<br/>named, the outcome in words, and sent,<br/>failed or skipped"]
     T(["A test ends"]) --> E2["The same, marked as a test"]
+    CB(["The delivery's callback wait ends (section 3)"]) --> SETL["Its entry, found by delivery id, says how:<br/>called back, called back late, called back<br/>to say it failed, or no callback in time"]
+    SETL --> NEWEST
     E & E2 --> NEWEST["Newest first; the newest 200 kept"]
     NEWEST --> DELAY["Written 1 s after the first new entry,<br/>so an outage's burst is one write"]
-    DELAY --> FILE["history.json, owner-only. Never a target<br/>URL, a callback token or a payload"]
+    DELAY --> FILE["history.json, written one save at a time,<br/>so an older write cannot land after a newer one; owner-only. Never a target<br/>URL, a callback token or a payload"]
     FILE -.->|"disk refuses"| MEM["Logged; carries on in memory"]
     NEWEST --> PAGE["GET /history: each entry with its target's<br/>name. Sent means only that the receiver<br/>answered; only a callback shows that<br/>an automation ran"]
     STOP(["A stop, or a save's restart"]) --> FLUSH["Anything not yet written is written"] --> FILE

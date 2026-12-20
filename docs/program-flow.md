@@ -10,7 +10,7 @@ transition reaches its receiver, with callbacks, the failure email and the setti
 UI, in [deliveries.md](deliveries.md).
 
 The charts draw the complete, as-planned stormhook. They were checked against `main` at
-commit `b414e49` with pull requests #24 (at `2d8e24c`) and #25 (at `ac4e41c`) merged
+commit `b414e49` with pull requests #24 (at `59c5dbe`) and #25 (at `effb2d0`) merged
 in, and against the versions of uvicorn, Starlette and FastAPI that `requirements.lock`
 pins, so library behaviour such as signal handling and uvicorn's exit code 3 is as
 those versions do it. A change to the lifecycle should change the chart that draws it
@@ -27,7 +27,8 @@ Not everything drawn is in `main` yet:
   part that went unread, saying so again when more goes unread, and its all-clear
   wording; unreadable discussion texts counting towards staleness, timed from when
   they first failed to fetch if they had; the forecast's point file keeping the grid
-  cell on a second line, and its state file keeping the newest forecast time; and the
+  cell on a second line, and its state file keeping the newest forecast time, marked
+  as the new cell's until the point file names that cell; and the
   clock's log lines naming any source's server rather than the NWS API. These are in
   charts 2, 4, 5 and 6.
 - **The first release.** The version is still 0.0.0, so `--version` and `/health` say
@@ -226,7 +227,7 @@ flowchart TD
   SVF --> WK
   SVO --> WK["sender.wake(): release what is staged and not held;<br/>the lanes start sending (chart 3)"]
   WK --> PTF{"the point file still to write,<br/>and the state saved?"}
-  PTF -->|yes| PW["write the .point file: the point, and for the forecast<br/>its grid cell on a second line (PR #24). OSError: warn once"]
+  PTF -->|yes| PW["write the .point file: the point, and for the forecast<br/>its grid cell on a second line (PR #24). OSError: warn once.<br/>Once written, the forecast saves its state again if it had<br/>marked its newest time as the new cell's (PR #24)"]
   PTF -->|no| OK
   PW --> OK["_succeeded(): after failures, log<br/>'Polling X works again after N failed attempts'"]
   OK --> SC[["staleness check: chart 5"]]
