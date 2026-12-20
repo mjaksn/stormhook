@@ -21,6 +21,7 @@ from stormhook.delivery import _matches
 from stormhook.history import FILE as HISTORY_FILE
 from stormhook.history import LIMIT, Entry, History
 from stormhook.samples import item_for, sample_payload
+from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.ui import SetupState, UiContext, auth, forms
 from stormhook.ui.probes import Probes
 
@@ -1190,7 +1191,10 @@ async def test_a_test_still_waiting_is_never_forgotten_to_make_room(data_dir: Pa
     from stormhook.ui import probes as module
 
     now = [0.0]
-    probes = Probes(monotonic=lambda: now[0])
+    probes = Probes(
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(Receiver())),
+        monotonic=lambda: now[0],
+    )
     token, _ = probe_waiting(probes, now)
     settings = config.load(data_dir)
     trigger = settings.config.triggers[1]
@@ -1312,3 +1316,179 @@ async def test_a_test_s_history_entry_leaves_out_the_receiver_s_reason(data_dir:
     assert "quoted-secret" not in json.dumps(
         [e.model_dump(mode="json") for e in ui.history.entries]
     )
+
+
+# Copilot's second review
+
+
+@pytest.mark.anyio
+async def test_a_form_bigger_than_the_limit_is_refused_before_it_is_read(data_dir: Path) -> None:
+    from stormhook.ui import routes
+
+    async with client_for(ui_for(data_dir)) as client:
+        token = csrf_of(await client.get("/setup"))
+        padding = "x" * (routes.FORM_LIMIT + 1)
+        declared = await client.post("/setup", data={"csrf": token, "code": padding})
+        assert declared.status_code == 413
+
+        async def chunks() -> AsyncIterator[bytes]:
+            yield f"csrf={token}&code=".encode()
+            for _ in range(routes.FORM_LIMIT // 1024 + 2):
+                yield b"x" * 1024
+
+        streamed = await client.post(
+            "/login",
+            content=chunks(),
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        assert streamed.status_code == 413
+    assert "ui" not in saved(data_dir)[1]
+
+
+@pytest.mark.anyio
+async def test_a_new_smtp_port_or_security_needs_the_password_again(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {
+        "csrf": token,
+        "smtp_host": "smtp.example.com",
+        "smtp_port": "587",
+        "security": "starttls",
+        "to": "to@example.com",
+        "from": "from@example.com",
+        "username": "user@example.com",
+        "password": "smtp-secret-value",
+    }
+    await client.post("/settings/email", data=form)
+    for change in ({"smtp_port": "2525"}, {"security": "none"}):
+        response = await client.post("/settings/email", data={**form, **change, "password": ""})
+        assert response.status_code == 400
+        assert any(p.startswith("email.password:") for p in problems_in(response))
+    email = saved(data_dir)[0]["email"]
+    assert (email["smtp_port"], email["security"]) == (587, "starttls")
+
+
+@pytest.mark.anyio
+async def test_a_delivery_sent_again_after_a_restart_keeps_one_entry(tmp_path: Path) -> None:
+    from test_delivery import delivery
+
+    history = History(tmp_path)
+    history.delivery(delivery(id="dlv_once"), "Sent; waiting for the automation", "sent")
+    history.settle("dlv_once", "Sent, and the automation called back", "sent")
+    history.delivery(delivery(id="dlv_open"), "Sent; waiting for the automation", "sent")
+    # Both sent again after a restart, as when their removal from the outbox was lost.
+    history.delivery(delivery(id="dlv_once"), "Sent; waiting for the automation", "sent")
+    history.delivery(delivery(id="dlv_open"), "Failed after 3 tries", "failed")
+    outcomes = {e.delivery: e.outcome for e in history.entries}
+    assert len(history.entries) == 2
+    assert outcomes["dlv_once"] == "Sent, and the automation called back"
+    assert outcomes["dlv_open"] == "Failed after 3 tries"
+    await history.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_history_write_that_fails_is_tried_again_at_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stormhook import history as module
+
+    real = module.write_atomic  # type: ignore[attr-defined]
+    fails = [True]
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        if fails.pop(0) if fails else False:
+            raise OSError("disk full")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "write_atomic", flaky)
+    history = History(tmp_path)
+    history.add(entry(1))
+    await history.flush()
+    assert not (tmp_path / HISTORY_FILE).exists()
+    await history.aclose()
+    assert History(tmp_path).entries[0].about == "Tornado Warning 1"
+
+
+def test_a_sample_outlook_is_dated_by_the_point_s_day(data_dir: Path) -> None:
+    from zoneinfo import ZoneInfo
+
+    settings = config.load(data_dir)
+    trigger = config.SpcCategoricalTrigger(
+        id="c",
+        name="C",
+        target="ha",
+        report=["started"],
+        source="spc.outlook",
+        product="categorical",
+        day="today",
+        at_least="SLGT",
+    )
+    # 8 PM on December 20 at the point, which is already December 21 in UTC.
+    late = datetime(2026, 12, 21, 2, 0, tzinfo=UTC)
+    zone = ZoneInfo("America/Chicago")
+    item = item_for(trigger, settings, late, zone)
+    assert isinstance(item, OutlookItem)
+    assert item.local_date.isoformat() == "2026-12-20"
+    assert item.valid_from == datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    today = late.astimezone(zone).date()
+    assert _matches(trigger, item, late, settings.config.units.temperature, today)
+
+
+def test_the_status_page_gives_a_source_s_own_last_good_read(data_dir: Path) -> None:
+    from types import SimpleNamespace
+
+    from stormhook.ui.routes import _sources
+
+    stale_since = NOW - timedelta(hours=5)
+    outlook = SimpleNamespace(
+        source="spc.outlook", stale=True, last_success=NOW, last_good=lambda: stale_since
+    )
+    alerts = SimpleNamespace(source="nws.alerts", stale=False, last_success=NOW)
+    ui = ui_for(data_dir)
+    ui.service = SimpleNamespace(sources=[outlook, alerts])  # type: ignore[assignment]
+    rows = {row["name"]: row["last"] for row in _sources(ui)}
+    assert rows == {"spc.outlook": stale_since, "nws.alerts": NOW}
+
+
+@pytest.mark.anyio
+async def test_a_history_write_under_way_at_shutdown_never_lands_after_the_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from stormhook import history as module
+
+    real = module.write_atomic  # type: ignore[attr-defined]
+    entered, release = threading.Event(), threading.Event()
+    landed: list[str] = []
+
+    def slow_first(path: Path, text: str, **kwargs: Any) -> None:
+        if not landed and not entered.is_set():
+            entered.set()
+            release.wait(5)
+        real(path, text, **kwargs)
+        landed.append(text)
+
+    monkeypatch.setattr(module, "write_atomic", slow_first)
+    monkeypatch.setattr(module, "SAVE_DELAY_SECONDS", 0)
+    history = History(tmp_path)
+    history.add(entry(1))
+    for _ in range(200):
+        if entered.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert entered.is_set()
+    # A newer entry, then shutdown, while the first write is still under way.
+    history.add(entry(2))
+    closing = asyncio.create_task(history.aclose())
+    await asyncio.sleep(0.05)
+    release.set()
+    await closing
+    # Time for a write left running in its thread to land, as one cut loose would.
+    for _ in range(50):
+        if len(landed) >= 2:
+            break
+        await asyncio.sleep(0.01)
+    assert "Tornado Warning 2" in landed[-1]
+    assert History(tmp_path).entries[0].about == "Tornado Warning 2"

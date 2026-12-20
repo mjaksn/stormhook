@@ -19,7 +19,7 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Literal
 
 import httpx2
@@ -85,8 +85,18 @@ class Probes:
         """Return a test by its id, if it is still remembered."""
         return self._probes.get(probe_id)
 
-    def start(self, trigger: Trigger, settings: Settings, history: History | None) -> Probe | None:
-        """Start a test of ``trigger``'s target and return it, or None if too many run."""
+    def start(
+        self,
+        trigger: Trigger,
+        settings: Settings,
+        history: History | None,
+        *,
+        zone: tzinfo | None = None,
+    ) -> Probe | None:
+        """Start a test of ``trigger``'s target and return it, or None if too many run.
+
+        ``zone`` is the point's time zone, for the made-up item's dates, if known.
+        """
         self._prune()
         if len(self._probes) >= KEEP:
             return None
@@ -97,7 +107,7 @@ class Probes:
             target=trigger.target,
         )
         self._probes[probe.id] = probe
-        task = asyncio.create_task(self._run(probe, trigger, settings, history))
+        task = asyncio.create_task(self._run(probe, trigger, settings, history, zone))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return probe
@@ -169,10 +179,15 @@ class Probes:
         probe.done.set()
 
     async def _run(
-        self, probe: Probe, trigger: Trigger, settings: Settings, history: History | None
+        self,
+        probe: Probe,
+        trigger: Trigger,
+        settings: Settings,
+        history: History | None,
+        zone: tzinfo | None,
     ) -> None:
         try:
-            await self._send(probe, trigger, settings)
+            await self._send(probe, trigger, settings, zone)
         except asyncio.CancelledError:
             self._finish(probe, "failed", "The test was stopped: stormhook started again.")
             raise
@@ -195,7 +210,9 @@ class Probes:
                     )
                 )
 
-    async def _send(self, probe: Probe, trigger: Trigger, settings: Settings) -> None:
+    async def _send(
+        self, probe: Probe, trigger: Trigger, settings: Settings, zone: tzinfo | None
+    ) -> None:
         url = settings.target_url(trigger.target)
         if url is None:
             self._finish(probe, "failed", "The target has no URL.")
@@ -210,7 +227,7 @@ class Probes:
                 "url": f"{base.rstrip('/')}/callbacks/{probe.token}",
                 "expires_at": stamp(now + timedelta(seconds=wait)),
             }
-        payload = sample_payload(trigger, settings, now, callback)
+        payload = sample_payload(trigger, settings, now, callback, zone=zone)
         client = self._client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
         try:
             # Waiting before the request, so a fast automation's callback is taken.

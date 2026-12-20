@@ -12,7 +12,7 @@ import asyncio
 import ipaddress
 import logging
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,6 +21,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import Request as StarletteRequest
+from starlette.types import Message
 
 from stormhook import __version__, config
 from stormhook.config import Settings
@@ -33,6 +35,11 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 # How long after a save's answer the server stops to start again.
 RESTART_DELAY_SECONDS = 1.0
+# The largest form any page posts is a few kilobytes. Anything bigger is refused before
+# it is read, as the callback endpoint does, since the login and setup forms take
+# posts from anyone who can reach the port.
+FORM_LIMIT = 64 * 1024
+FORM_FIELDS = 200
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -151,11 +158,34 @@ def _same_origin(request: Request) -> bool:
         return False
 
 
+def _bounded(request: Request) -> StarletteRequest:
+    """Return ``request`` reading at most :data:`FORM_LIMIT` bytes of its body.
+
+    A declared length over it is refused at once, and a body that turns out longer than
+    it is refused as it arrives, before it is all held in memory.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > FORM_LIMIT:
+        raise HTTPException(413, "This form is too big.")
+    received = 0
+
+    async def receive() -> Message:
+        nonlocal received
+        message = await request.receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > FORM_LIMIT:
+                raise HTTPException(413, "This form is too big.")
+        return message
+
+    return StarletteRequest(request.scope, receive)
+
+
 async def _form(request: Request) -> dict[str, Any]:
     """Read a posted form, refusing one without its CSRF token or from another site."""
     if not _same_origin(request):
         raise HTTPException(403, "This form came from another site.")
-    form = await request.form()
+    form = await _bounded(request).form(max_files=0, max_fields=FORM_FIELDS)
     data: dict[str, Any] = {k: v for k, v in form.multi_items() if isinstance(v, str)}
     if not auth.csrf_matches(request.cookies.get(auth.CSRF_COOKIE), data.get("csrf")):
         raise HTTPException(403, "This form has expired. Go back, reload the page and try again.")
@@ -325,13 +355,29 @@ async def logout(request: Request) -> Response:
 # Pages behind the login
 
 
+def _zone(ui: UiContext) -> tzinfo | None:
+    """Return the point's time zone, once a poller has looked it up."""
+    if ui.service is None:
+        return None
+    for source in ui.service.sources:
+        zone = getattr(source, "zone", None)
+        if isinstance(zone, tzinfo):
+            return zone
+    return None
+
+
 def _sources(ui: UiContext) -> list[dict[str, Any]]:
     service = ui.service
     if service is None:
         return []
     rows = []
     for source in service.sources:
-        last: datetime | None = getattr(source, "last_success", None)
+        # The poller's own last good read, which for the SPC outlooks is the oldest
+        # read of a hazard gone stale, since the categorical file goes on being read.
+        last_good = getattr(source, "last_good", None)
+        last: datetime | None = (
+            last_good() if callable(last_good) else getattr(source, "last_success", None)
+        )
         rows.append({"name": source.source, "stale": source.stale, "last": last})
     return sorted(rows, key=lambda row: row["name"])
 
@@ -461,8 +507,9 @@ async def save_location(request: Request) -> Response:
 async def save_email(request: Request) -> Response:
     """Set up the failure email, or turn it off.
 
-    A blank password keeps the saved one, but only while the server and the username
-    stay the same: otherwise a session could send the saved password somewhere new.
+    A blank password keeps the saved one, but only while the server, its port, the
+    security and the username stay the same: otherwise a session could send the saved
+    password somewhere new, or in the clear.
     """
     moved = False
 
@@ -471,13 +518,15 @@ async def save_email(request: Request) -> Response:
         if form.get("off"):
             data.pop("email", None)
             return
-        old_host = (data.get("email") or {}).get("smtp_host")
-        moved = old_host != form.get("smtp_host", "").strip()
-        data["email"] = {
+        old = data.get("email") or {}
+        new = {
             "smtp_host": form.get("smtp_host", "").strip(),
             "smtp_port": _number(form.get("smtp_port", "")) or 587,
             "security": form.get("security", "starttls"),
         }
+        # As text, since the port comes from the form as text and is saved as a number.
+        moved = any(str(old.get(key)) != str(value) for key, value in new.items())
+        data["email"] = new
 
     def account(form: dict[str, Any], data: dict[str, Any]) -> None:
         if form.get("off"):
@@ -496,7 +545,10 @@ async def save_email(request: Request) -> Response:
             new["password"] = password or (old.get("password") if same else None)
             if new["password"] is None:
                 raise forms.FormError(
-                    ["email.password: Enter the password again for a new server or username"]
+                    [
+                        "email.password: Enter the password again for a new server, port,"
+                        " security or username"
+                    ]
                 )
         data["email"] = {k: v for k, v in new.items() if v is not None}
 
@@ -847,7 +899,7 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
     if trigger is None:
         raise HTTPException(404, "No such trigger.")
     ui = _ui(request)
-    probe = ui.probes.start(trigger, settings, ui.history)
+    probe = ui.probes.start(trigger, settings, ui.history, zone=_zone(ui))
     if probe is None:
         return _page(request, "_probe.html", {"probe": None, "busy": True})
     # Let the request go, so a receiver that answers at once is shown at once.

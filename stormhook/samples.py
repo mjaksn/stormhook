@@ -7,7 +7,7 @@ harmless. Every value is invented and says it is a test; none comes from a sourc
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from stormhook.config import (
     NwsAlertsTrigger,
@@ -33,15 +33,22 @@ _SIGNIFICANCE: dict[str, Significance] = {
 }
 
 
-def item_for(trigger: Trigger, settings: Settings, now: datetime) -> Item:
-    """Return a made-up item ``trigger`` would match, as of ``now`` (UTC)."""
+def item_for(
+    trigger: Trigger, settings: Settings, now: datetime, zone: tzinfo | None = None
+) -> Item:
+    """Return a made-up item ``trigger`` would match, as of ``now`` (UTC).
+
+    Its dates are the point's, in ``zone``, as the real items' are. Until a poller has
+    looked the zone up, UTC stands in, so a test near midnight there may name the day
+    next to the one meant.
+    """
     match trigger:
         case NwsAlertsTrigger():
             return _alert(trigger, now)
         case NwsForecastTrigger():
-            return _forecast(trigger, settings, now)
+            return _forecast(trigger, settings, now, zone or UTC)
         case SpcCategoricalTrigger() | SpcProbabilityTrigger():
-            return _outlook(trigger, now)
+            return _outlook(trigger, now, _local_date(now, zone or UTC))
         case SpcMdTrigger():
             return _discussion(trigger, now)
     raise TypeError(f"no sample for {type(trigger).__name__}")
@@ -52,6 +59,8 @@ def sample_payload(
     settings: Settings,
     now: datetime,
     callback: dict[str, str] | None = None,
+    *,
+    zone: tzinfo | None = None,
 ) -> dict[str, object]:
     """Return the payload a test of ``trigger`` sends: a ``started``, flagged as a test."""
     delivery = Delivery(
@@ -59,7 +68,7 @@ def sample_payload(
         trigger=trigger.id,
         target=trigger.target,
         transition="started",
-        item=item_for(trigger, settings, now),
+        item=item_for(trigger, settings, now, zone),
         trigger_name=trigger.name,
         attempts=1,
     )
@@ -93,7 +102,13 @@ def _alert(trigger: NwsAlertsTrigger, now: datetime) -> AlertItem:
     )
 
 
-def _forecast(trigger: NwsForecastTrigger, settings: Settings, now: datetime) -> ForecastItem:
+def _local_date(now: datetime, zone: tzinfo) -> date:
+    return now.astimezone(zone).date()
+
+
+def _forecast(
+    trigger: NwsForecastTrigger, settings: Settings, now: datetime, zone: tzinfo
+) -> ForecastItem:
     unit = trigger.unit or settings.config.units.temperature
     # One degree past the threshold, in the trigger's own unit.
     if trigger.below is not None:
@@ -110,16 +125,21 @@ def _forecast(trigger: NwsForecastTrigger, settings: Settings, now: datetime) ->
         celsius=celsius,
         valid_from=start,
         valid_to=start + timedelta(hours=6),
-        local_date=start.date(),
+        # The local date of the window's middle, as for a real value.
+        local_date=_local_date(start + timedelta(hours=3), zone),
         forecast_updated_at=now,
         unit=unit,
     )
 
 
-def _outlook(trigger: SpcCategoricalTrigger | SpcProbabilityTrigger, now: datetime) -> OutlookItem:
+def _outlook(
+    trigger: SpcCategoricalTrigger | SpcProbabilityTrigger, now: datetime, today: date
+) -> OutlookItem:
     number = _DAY_NUMBER[trigger.day]
-    day = now.date() + timedelta(days=number - 1)
-    start = datetime.combine(day, time(12), tzinfo=now.tzinfo)
+    # Counted from the point's date, as a trigger on a day is; each outlook day still
+    # runs from 12Z to 12Z.
+    day = today + timedelta(days=number - 1)
+    start = datetime.combine(day, time(12), tzinfo=UTC)
     common = {
         "id": f"{trigger.product}/test",
         "product": trigger.product,

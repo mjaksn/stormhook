@@ -54,6 +54,8 @@ class Entry(BaseModel):
     test: bool = False
     # The delivery's id, so its callback can say how the wait ended.
     delivery: str | None = None
+    # Whether its callback, or the end of the wait for one, has said how it ended.
+    settled: bool = False
 
 
 _ENTRIES = TypeAdapter(list[Entry])
@@ -86,8 +88,28 @@ class History:
         return list(self._entries)
 
     def delivery(self, delivery: Delivery, outcome: str, result: Result) -> None:
-        """Record how ``delivery`` ended, or how its callback already said it did."""
-        outcome, result = self._early.pop(delivery.id, (outcome, result))
+        """Record how ``delivery`` ended, or how its callback already said it did.
+
+        A delivery sent again after a restart, as when saving its removal from the
+        outbox failed, updates its entry rather than adding a second one, and keeps the
+        outcome its callback already gave.
+        """
+        early = self._early.pop(delivery.id, None)
+        if early is not None:
+            outcome, result = early
+        for index, entry in enumerate(self._entries):
+            if entry.delivery == delivery.id:
+                if not entry.settled:
+                    self._entries[index] = entry.model_copy(
+                        update={
+                            "at": self._clock(),
+                            "outcome": outcome,
+                            "result": result,
+                            "settled": early is not None,
+                        }
+                    )
+                    self._touched()
+                return
         self.add(
             Entry(
                 at=self._clock(),
@@ -99,6 +121,7 @@ class History:
                 outcome=outcome,
                 result=result,
                 delivery=delivery.id,
+                settled=early is not None,
             )
         )
 
@@ -107,7 +130,7 @@ class History:
         for index, entry in enumerate(self._entries):
             if entry.delivery == delivery:
                 self._entries[index] = entry.model_copy(
-                    update={"outcome": outcome, "result": result}
+                    update={"outcome": outcome, "result": result, "settled": True}
                 )
                 self._touched()
                 return
@@ -149,6 +172,9 @@ class History:
                 try:
                     await asyncio.to_thread(write_atomic, self._path, text, private=True)
                 except OSError as e:
+                    # Still unsaved, so the next write, or the one at shutdown, tries
+                    # again.
+                    self._dirty = True
                     log.warning("Could not save %s (%s)", FILE, type(e).__name__)
                     return
 
