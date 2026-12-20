@@ -73,13 +73,13 @@ limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
 `"status": "stale"`, and `stale_sources` names them (`"nws.alerts"`, `"nws.forecast"`,
 `"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. A forecast that
 arrives with no low, or no high, that an enabled trigger reads is no successful fetch,
-nor is an outlook file that arrives but cannot be read whole. A source is also stale
-when a part of it has gone unread that long though the rest was fetched: one hazard's
-SPC probability files, or the text of a recent mesoscale discussion. If an enabled
-trigger reads a source but none can be polled, because the location or the contact
-address is not set, it answers 503 with `"status": "not polling"`. If polling ever
-stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with an
-error, which is what the restart policy above acts on; Docker does not restart a
+nor is a categorical outlook file that arrives but cannot be read whole. A source is
+also stale when a part of it has gone unread that long though the rest was fetched: one
+hazard's SPC probability files, or the text of a recent mesoscale discussion. If an
+enabled trigger reads a source but none can be polled, because the location or the
+contact address is not set, it answers 503 with `"status": "not polling"`. If polling
+ever stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with
+an error, which is what the restart policy above acts on; Docker does not restart a
 container for failing its health check alone. stormhook also exits with an error if the
 server never starts. The answer also counts `failed_deliveries`, `missed_callbacks` and,
 with email set up, `failed_emails`; none of them changes the status. At start, stormhook
