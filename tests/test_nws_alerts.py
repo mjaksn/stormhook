@@ -2984,3 +2984,27 @@ async def test_a_large_step_back_of_the_time_alerts_are_judged_by_is_followed(
     assert await poller.poll_once() == []
     assert summary(await poller.poll_once()) == [("started", KEY, None)]
     await poller.aclose()
+
+
+DATE = "Sat, 19 Dec 2026 18:00:00 GMT"
+AT = datetime(2026, 12, 19, 18, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Date": DATE}, AT),
+        ({"Date": DATE, "Age": "600"}, AT + timedelta(minutes=10)),
+        ({"Date": DATE, "Age": "0"}, AT),
+        # An Age that is not delta-seconds is left out, not guessed at.
+        ({"Date": DATE, "Age": "-600"}, AT),
+        ({"Date": DATE, "Age": "6e2"}, AT),
+        ({"Date": DATE, "Age": "\u0661\u0662"}, AT),
+        ({"Date": DATE, "Age": "9" * 30}, None),
+        ({"Age": "600"}, None),
+    ],
+)
+def test_the_server_time_is_its_date_plus_any_age(
+    headers: dict[str, str], expected: datetime | None
+) -> None:
+    assert nws_alerts.served_time(headers) == expected

@@ -5,6 +5,7 @@ Every response is built here from invented values in the shape of a live one (se
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -465,6 +466,35 @@ def test_a_forecast_end_goes_to_a_trigger_that_reports_ends_only(data_dir: Path)
     assert [o[1:4] for o in out] == [("ended", "min_temperature/2026-12-06", "forecast_changed")]
 
 
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        ('report = ["ended"]', ["ended"]),
+        ('report = ["started", "updated", "ended"]', ["ended"]),
+    ],
+)
+def test_a_range_extended_past_its_old_end_and_warmer_ends_with_forecast_changed(
+    data_dir: Path, report: str, expected: list[str]
+) -> None:
+    # Polled just after the held range ended, a newer forecast both extends the range
+    # and warms the low: the forecast changed, not the trigger, so even a trigger that
+    # reports only ends hears it.
+    full = 'report = ["started", "updated", "ended"]'
+    settings = config.load(data_dir) if report == full else edited(data_dir, full, report)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    low_id = "min_temperature/2026-12-06"
+    after = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+    later = grid_body(lows=[("2026-12-06T01:00:00+00:00/PT16H", 40)])
+    second = diff(first.tracked, items(later), now=after)
+    assert [c.transition for c in second.changes if c.item.id == low_id] == ["updated"]
+    out, memory = planned(settings, second.changes, second.tracked, memory, now=after)
+    mine = [o for o in out if o[2] == low_id]
+    assert [o[1] for o in mine] == expected
+    assert [o[3] for o in mine] == ["forecast_changed"] * len(expected)
+    assert "freeze-24h" not in memory or low_id not in memory["freeze-24h"].items
+
+
 def test_an_edited_threshold_ends_with_trigger_changed(data_dir: Path) -> None:
     first = diff({}, items(), now=NOW)
     _, memory = planned(config.load(data_dir), first.changes, first.tracked)
@@ -560,6 +590,17 @@ async def test_the_gridpoint_is_asked_only_for_a_newer_version() -> None:
     assert fetched.body is None
     assert fetched.last_modified == LAST_MODIFIED
     assert api.requests[0].headers["If-Modified-Since"] == LAST_MODIFIED
+
+
+@pytest.mark.anyio
+async def test_a_cached_copy_counts_its_age_in_the_server_time() -> None:
+    # A cache that keeps the origin's Date says how long it has held the copy; the time
+    # the clock is checked against is then that much later, not an hour behind.
+    headers = {"Date": "Sat, 19 Dec 2026 18:00:00 GMT", "Age": "600"}
+    api = Api(lambda request: httpx2.Response(304, headers=headers))
+    async with client(api) as c:
+        fetched = await fetch_grid(c, GRID_URL, contact=CONTACT, last_modified=LAST_MODIFIED)
+    assert fetched.served == datetime(2026, 12, 19, 18, 10, tzinfo=UTC)
 
 
 @pytest.mark.anyio
@@ -920,3 +961,66 @@ def test_state_kept_for_another_location_is_nothing_to_finish(data_dir: Path) ->
     assert not has_unfinished(data_dir, config.load(data_dir))
     (data_dir / POINT_FILE).write_text("35.2226,-97.4395\n", encoding="utf-8")
     assert has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.parametrize("unreadable", ["bytes", "directory"])
+def test_an_unreadable_point_still_finishes_saved_work(data_dir: Path, unreadable: str) -> None:
+    # As at load: a point that cannot be read is not a move, so the state is kept and
+    # what it holds is finished.
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    if unreadable == "bytes":
+        (data_dir / POINT_FILE).write_bytes(b"\xff\xfe\x00")
+    else:
+        (data_dir / POINT_FILE).mkdir()
+    assert has_unfinished(data_dir, config.load(data_dir))
+
+
+def test_no_recorded_point_is_nothing_to_finish(data_dir: Path) -> None:
+    (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
+    assert not has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.anyio
+async def test_a_poller_retires_only_once_its_state_is_saved(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+        interval=0.01,
+    )
+    write = poller._write
+    disk = {"broken": True}
+
+    def flaky(text: str) -> None:
+        if disk["broken"]:
+            raise OSError("disk full")
+        write(text)
+
+    monkeypatch.setattr(poller, "_write", flaky)
+    running = asyncio.create_task(poller.run())
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+    # Its ends are sent, but the file still holds them: it keeps trying to save.
+    assert [b["transition"] for b in target.bodies] == ["started", "ended"]
+    assert not poller.retired
+    disk["broken"] = False
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if poller.retired:
+            break
+    assert poller.retired
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    await poller.aclose()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert state["outbox"] == [] and state["sent"] == {}

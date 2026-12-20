@@ -34,7 +34,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from stormhook import __version__
 from stormhook.clock import stamp
-from stormhook.sources.nws_alerts import FetchError, _http_date
+from stormhook.sources.nws_alerts import FetchError, served_time
 
 __all__ = [
     "SOURCE",
@@ -231,7 +231,7 @@ async def fetch_grid(
     with a Feature raises :class:`FetchError`.
     """
     response = await _get(client, url, _headers(contact, last_modified), deadline)
-    served = _http_date(response.headers.get("Date"))
+    served = served_time(response.headers)
     if response.status_code == 304:
         return Fetched(None, last_modified, served)
     if response.status_code in (301, 404):
