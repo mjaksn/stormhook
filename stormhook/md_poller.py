@@ -70,8 +70,11 @@ class SpcMdPoller(PolledSource):
         # a run.
         self._read: dict[str, tuple[datetime, str, DiscussionItem | None]] = {}
         self._unreadable: set[str] = set()
-        # Products whose text could not be fetched, logged once until it can be.
-        self._failing: set[str] = set()
+        # Products whose text could not be fetched, logged once until it can be: since
+        # when (monotonic), and the last good poll then, for the staleness email.
+        self._failing: dict[str, tuple[float, datetime | None]] = {}
+        # When each listed product whose text is still unread was issued: see compare.
+        self._unread: list[datetime] = []
         super().__init__(
             settings,
             data_dir,
@@ -87,6 +90,31 @@ class SpcMdPoller(PolledSource):
         return isinstance(trigger, SpcMdTrigger)
 
     @property
+    def stale(self) -> bool:
+        """Whether the list, or a text listed in it, has gone unread too long.
+
+        A text that keeps failing while the list answers would otherwise leave every
+        poll looking good, with a discussion missed.
+        """
+        if super().stale:
+            return True
+        return not self.retired and bool(self._long_failing())
+
+    def last_good(self) -> datetime | None:
+        """Return the last good poll before what is now stale began failing."""
+        last = self.last_success
+        for _, then in self._long_failing():
+            if then is None or last is None:
+                return None
+            last = min(last, then)
+        return last
+
+    def _long_failing(self) -> list[tuple[float, datetime | None]]:
+        limit = 60.0 * self.staleness_minutes
+        now = self._monotonic()
+        return [f for f in self._failing.values() if now - f[0] > limit]
+
+    @property
     def staleness_minutes(self) -> int:
         """The configured limit for discussions."""
         return self._settings.config.staleness.spc_md_minutes
@@ -97,8 +125,8 @@ class SpcMdPoller(PolledSource):
         A list that fails fails the poll. Texts are fetched a few at a time, so a slow
         one holds up only its own slot and not every request queued behind it. A text
         that fails to fetch is logged once and tried again at the next poll, without
-        holding up the rest; one that cannot be read is logged once and not fetched
-        again this run.
+        holding up the rest, until it has failed for longer than the staleness limit;
+        one that cannot be read is logged once and not fetched again this run.
         """
         listed, served = await spc_md.fetch_list(
             self.client, contact=self.contact, deadline=DEADLINE_SECONDS
@@ -126,7 +154,8 @@ class SpcMdPoller(PolledSource):
         keep = {entry.product for entry in listed}
         self._read = {k: v for k, v in self._read.items() if k in keep}
         self._unreadable &= keep
-        self._failing &= keep
+        self._failing = {k: v for k, v in self._failing.items() if k in keep}
+        self._unread = [e.issued for e in listed if e.product in self._failing]
         return served
 
     async def _fetch_text(self, entry: spc_md.Listed, slots: asyncio.Semaphore) -> None:
@@ -139,9 +168,9 @@ class SpcMdPoller(PolledSource):
             except FetchError as e:
                 if entry.product not in self._failing:
                     self.log.warning("Could not fetch an SPC mesoscale discussion (%s)", e)
-                    self._failing.add(entry.product)
+                    self._failing[entry.product] = (self._monotonic(), self.last_success)
                 return
-        self._failing.discard(entry.product)
+        self._failing.pop(entry.product, None)
         try:
             key, item = spc_md.read(
                 text, entry.issued, latitude=self.latitude, longitude=self.longitude
@@ -154,13 +183,27 @@ class SpcMdPoller(PolledSource):
     def compare(self, now: datetime) -> Compared:
         """Compare the discussions covering the point with those held.
 
-        Where a discussion was corrected, the newest product under its key decides.
+        Where a discussion was corrected, the newest product under its key decides. A
+        product's discussion is known only once its text is read, so while a text
+        issued after a discussion's newest product read is still unread, that may be
+        its correction: the discussion is left as it is, still ending when its window
+        closes, rather than set back to an older version after a restart, or started
+        again from one a correction since moved off the point.
         """
-        newest: dict[str, DiscussionItem | None] = {}
-        for _, key, item in sorted(self._read.values(), key=lambda read: read[0]):
-            newest[key] = item
-        current = {k: v for k, v in newest.items() if v is not None}
-        withdrawn = {k for k, v in newest.items() if v is None}
+        newest: dict[str, tuple[datetime, DiscussionItem | None]] = {}
+        for issued, key, item in sorted(self._read.values(), key=lambda read: read[0]):
+            newest[key] = (issued, item)
+        latest_unread = max(self._unread, default=None)
+        current: dict[str, DiscussionItem] = {}
+        withdrawn: set[str] = set()
+        for key, (issued, item) in newest.items():
+            if latest_unread is not None and latest_unread > issued:
+                if key in self.items:
+                    current[key] = self.items[key]
+            elif item is None:
+                withdrawn.add(key)
+            else:
+                current[key] = item
         result = spc_md.diff(self.items, current, now=now, ended=self.ended, withdrawn=withdrawn)
         return Compared(result.changes, result.tracked, result.ended, set(result.tracked))
 

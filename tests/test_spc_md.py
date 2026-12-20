@@ -532,3 +532,94 @@ async def test_a_correction_off_the_point_ends_what_started(data_dir: Path, targ
         ("started", None),
         ("ended", "gone"),
     ]
+
+
+@pytest.mark.anyio
+async def test_a_restart_does_not_set_a_correction_back_to_the_original(
+    data_dir: Path, target: Target
+) -> None:
+    low = "Probability of Watch Issuance...20 percent"
+    high = "Probability of Watch Issuance...80 percent"
+    later = ISSUED + timedelta(minutes=10)
+    found = {
+        "aaaa-0011": (later, text(probability=high)),
+        "aaaa-0010": (ISSUED, text(probability=low)),
+    }
+    first = poller_for(data_dir, Api(found), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    # After a restart the correction's text fails, and only the original is read.
+    api = Api(found)
+    api.failing.add("aaaa-0011")
+    again = poller_for(data_dir, api, target)
+    await again.poll_once()
+    await drain(again.sender)
+    (held,) = again.items.values()
+    assert held.watch_probability_percent == 80
+    api.failing.clear()
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_a_restart_does_not_start_what_a_correction_moved_away(
+    data_dir: Path, target: Target
+) -> None:
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    found = {
+        "aaaa-0011": (ISSUED + timedelta(minutes=10), text(area=elsewhere)),
+        "aaaa-0010": (ISSUED, text()),
+    }
+    first = poller_for(data_dir, Api(found), target)
+    await first.poll_once()
+    await first.aclose()
+    api = Api(found)
+    api.failing.add("aaaa-0011")
+    again = poller_for(data_dir, api, target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert target.bodies == []
+
+
+@pytest.mark.anyio
+async def test_a_text_that_keeps_failing_makes_the_source_stale(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    api = Api({"aaaa-0010": (ISSUED, text())})
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    # A new discussion is listed whose text keeps failing, while the list answers.
+    api.products["aaaa-0012"] = (ISSUED + timedelta(minutes=1), text(2490))
+    api.failing.add("aaaa-0012")
+    ticks[0] = 60.0
+    await poller.poll_once()
+    assert not poller.stale
+    ticks[0] = 32 * 60.0
+    await poller.poll_once()
+    assert poller.stale
+    assert poller.last_success == NOW + timedelta(minutes=32)
+    assert poller.last_good() == NOW
+    # Read at last: current again.
+    api.failing.clear()
+    await poller.poll_once()
+    await poller.aclose()
+    assert not poller.stale
