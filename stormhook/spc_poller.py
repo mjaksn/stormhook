@@ -23,7 +23,7 @@ import httpx2
 
 from stormhook import polled
 from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
-from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
+from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
 from stormhook.sources.nws_alerts import FetchError
@@ -142,14 +142,17 @@ class SpcOutlookPoller(PolledSource):
             h for h in self.hazards() if now - self._hazard_fresh.get(h, self._started_at) > limit
         ]
 
-    def unread(self) -> tuple[str, str] | None:
+    def unread(self) -> Unread | None:
         """Name the hazards gone unread, while the outlook itself is still fetched."""
         hazards = self._stale_hazards()
         if super().stale or not hazards:
             return None
         names = hazards[0] if len(hazards) == 1 else f"{', '.join(hazards[:-1])} and {hazards[-1]}"
-        what = f"the {names} probabilities"
-        return f"{what} have not been read", f"{what} were read again"
+        return Unread(
+            frozenset(hazards),
+            f"the {names} probabilities have not been read",
+            "no hazard's probabilities are overdue any more",
+        )
 
     def last_good(self) -> datetime | None:
         """Return the last read of all that is now stale, the earliest of them.
@@ -184,10 +187,12 @@ class SpcOutlookPoller(PolledSource):
         """Look the time zone up if due, then fetch each file if it has changed.
 
         A categorical file that fails fails the poll, and nothing is changed. A hazard
-        whose files fail, or disagree on the issue, is retried at the next poll, and
-        each of its days not read by then keeps what it held: Day 1 is read first, so
-        its new figures stay when Day 2 then fails. The hazard makes the source stale
-        only once it has gone longer than the limit without a good read.
+        whose files fail, or disagree on the issue, is retried at the next poll. Its
+        four files are fetched before any is read, so a fetch that fails leaves both of
+        its days as held. They are then read Day 1 first: files that cannot be read, or
+        disagree, for Day 1 leave both days as held, and for Day 2 leave Day 1 with its
+        new figures. The hazard makes the source stale only once it has gone longer
+        than the limit without a good read.
         """
         if self._zone is None or self._monotonic() - self._looked_up > LOOKUP_SECONDS:
             try:
@@ -254,7 +259,8 @@ class SpcOutlookPoller(PolledSource):
         except ValueError as e:
             raise FetchError(str(e)) from None
         # Each hazard on its own: one that fails keeps what it held for each day not
-        # read before the failure, and is reported stale only once it has gone too
+        # read before the failure, which is both days when a fetch fails, since all are
+        # fetched before any is read. It is reported stale only once it has gone too
         # long without a good read (see stale).
         for hazard in hazards:
             name = FILES[hazard]
@@ -274,8 +280,9 @@ class SpcOutlookPoller(PolledSource):
                             longitude=self.longitude,
                         )
             except NotTogether as e:
-                # One written and the other not yet: both are asked for in full next
-                # time, and that day keeps what it held until then.
+                # One written and the other not yet: all are asked for in full next
+                # time, and that day keeps what it held until then, as does Day 2 when
+                # it is Day 1's that disagree.
                 for day in HAZARD_DAYS:
                     asked.pop((day, name), None)
                     asked.pop((day, f"cig{name}"), None)

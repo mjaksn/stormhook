@@ -843,6 +843,49 @@ async def test_a_list_that_cannot_be_fetched_is_reported_as_no_fetch_at_all(
 
 
 @pytest.mark.anyio
+async def test_a_list_that_goes_too_after_a_text_was_reported_is_emailed_as_well(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0065": (ISSUED, text())})
+    api.failing.add("aaaa-0065")
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = ticking_poller(data_dir, handler, target, ticks, recorder)
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert len(recorder.reported) == 1
+    # Then the list cannot be fetched either, for longer than the limit: the wider
+    # failure is not left under the name of the narrower one.
+    down[0] = True
+    for minute in (32, 63):
+        ticks[0] = minute * 60.0
+        with pytest.raises(FetchError):
+            await poller.poll_once()
+        poller._check_staleness()
+    down[0] = False
+    api.failing.clear()
+    ticks[0] = 65 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    first, second, current = recorder.reported
+    assert first.detail.startswith(
+        "The text of one or more discussions could not be fetched for over 30 minutes."
+    )
+    assert second.detail.startswith(
+        "No successful fetch of SPC mesoscale discussions for over 30 minutes."
+    )
+    assert current.detail.startswith("No recent discussion's text is overdue any more.")
+
+
+@pytest.mark.anyio
 async def test_a_later_failing_text_does_not_hold_up_a_new_discussion(
     data_dir: Path, target: Target
 ) -> None:

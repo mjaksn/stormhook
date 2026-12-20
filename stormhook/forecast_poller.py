@@ -18,8 +18,10 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import httpx2
+from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import NwsForecastTrigger, Settings, Trigger
@@ -29,7 +31,8 @@ from stormhook.sources import nws_forecast
 from stormhook.sources.nws_forecast import FetchError, ForecastItem, Grid, GridMoved
 
 STATE_FILE = "nws-forecast.json"
-# The point the state was kept for, beside it, owner-only like nws-alerts.point.
+# The point the state was kept for, beside it, owner-only like nws-alerts.point. Its
+# second line names the grid cell whose forecast the state holds.
 POINT_FILE = "nws-forecast.point"
 # The gridpoint is cached for an hour and updated a few times a day; asking every 15
 # minutes, with If-Modified-Since, sees an update soon after it is served.
@@ -45,6 +48,9 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
     return polled.has_unfinished(data_dir, settings, STATE_FILE, POINT_FILE)
 
 
+_NEWEST: TypeAdapter[AwareDatetime | None] = TypeAdapter(AwareDatetime | None)
+
+
 class ForecastPoller(PolledSource):
     """Keeps the forecast's lows and highs, and the triggers' view of them, up to date."""
 
@@ -54,6 +60,8 @@ class ForecastPoller(PolledSource):
     point_file = POINT_FILE
     item_type = ForecastItem
     log = logging.getLogger("stormhook.nws_forecast")
+    # Set by restore, which runs while the state is loaded, where the state file names it.
+    _newest: datetime | None = None
 
     def __init__(
         self,
@@ -82,12 +90,23 @@ class ForecastPoller(PolledSource):
             delivery_client=delivery_client,
             sleep=sleep,
         )
-        # The newest forecast held, so an older copy a cache serves is not taken for a
-        # newer one: see fetch.
-        self._newest = max(
+        # The newest forecast taken, so an older copy a cache serves is not taken for a
+        # newer one: see fetch. It is kept in the state file and not worked out from
+        # the items, since one kept from before the cell moved carries the other cell's
+        # time, which may be the later. A state file from before it was kept there
+        # names none.
+        self._newest = self._newest or max(
             (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
             default=None,
         )
+
+    def extra_state(self) -> dict[str, Any]:
+        """Return when the newest forecast taken was updated, for the state file."""
+        return {"newest": None if self._newest is None else self._newest.isoformat()}
+
+    def restore(self, data: Mapping[str, Any]) -> None:
+        """Take back when the newest forecast taken was updated."""
+        self._newest = _NEWEST.validate_python(data.get("newest"))
 
     def reads(self, trigger: Trigger) -> bool:
         """Whether ``trigger`` is a forecast trigger."""
@@ -189,6 +208,8 @@ class ForecastPoller(PolledSource):
             self.log.info("Ignored a copy of the NWS forecast older than the one held")
             return fetched.served
         if updated is not None:
+            if updated != self._newest:
+                self._unsaved = True
             self._newest = updated
         skipped.sort()
         if skipped and skipped != self._skipped:

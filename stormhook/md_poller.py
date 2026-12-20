@@ -21,7 +21,7 @@ from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import Settings, SpcMdTrigger, Trigger
-from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
+from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import spc_md
 from stormhook.sources.nws_alerts import FetchError
@@ -110,8 +110,12 @@ class SpcMdPoller(PolledSource):
             return True
         return not self.retired and bool(self._long_failing())
 
-    def unread(self) -> tuple[str, str] | None:
-        """Say that texts went unfetched or unread, while the list itself is fetched."""
+    def unread(self) -> Unread | None:
+        """Say that texts went unfetched or unread, while the list itself is fetched.
+
+        The texts are one part, whichever of the two it is: a text that failed and then
+        could not be read is the same text still unread, and is not reported twice.
+        """
         if super().stale or not self._long_failing():
             return None
         how = " or ".join(
@@ -119,7 +123,8 @@ class SpcMdPoller(PolledSource):
             for word, held in (("fetched", self._failing), ("read", self._overdue_unreadable()))
             if self._long(held.values())
         )
-        return (
+        return Unread(
+            frozenset({"texts"}),
             f"the text of one or more discussions could not be {how}",
             "no recent discussion's text is overdue any more",
         )
