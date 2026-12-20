@@ -604,13 +604,265 @@ async def test_a_stale_hazard_is_named_in_the_log_and_the_emails(
     )
     assert "tornado probabilities have not been read for over 120 minutes" in caplog.text
     assert current.title == "SPC outlooks are current again"
-    assert current.detail.startswith("The tornado probabilities were read again.")
+    # The all-clear claims no read: a hazard also stops being overdue when no trigger
+    # reads it any more.
+    assert current.detail.startswith("No hazard's probabilities are overdue any more.")
     if read_first:
         assert "Everything was last read at 2026-12-05 23:00 UTC" in current.detail
     else:
         assert "Not everything had been read since stormhook started." in current.detail
     for text in (stale.detail, current.detail, caplog.text):
         assert "successful fetch" not in text and "No fetch had succeeded" not in text
+
+
+WIND_TRIGGER = """
+[[triggers]]
+id = "wind-tomorrow"
+name = "Fifteen percent wind risk tomorrow"
+target = "ha-prep"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "wind"
+day = "tomorrow"
+at_least_percent = 15
+require_conditional_intensity = false
+"""
+
+CATEGORICAL_TRIGGER = """
+[[triggers]]
+id = "severe-tomorrow"
+name = "Enhanced risk or higher tomorrow"
+target = "ha-prep"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"
+at_least = "ENH"
+"""
+
+
+def ticking_poller(
+    data_dir: Path,
+    spc: Spc,
+    target: Target,
+    ticks: list[float],
+    recorder: Recorder,
+    more_triggers: str = "",
+) -> SpcOutlookPoller:
+    """Make a poller whose clocks read ``ticks[0]`` seconds after NOW, mailing ``recorder``."""
+    if more_triggers:
+        text = CONFIG_TOML + more_triggers
+        (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    return SpcOutlookPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+
+
+async def at(
+    poller: SpcOutlookPoller, ticks: list[float], minute: int, *, fails: bool = False
+) -> None:
+    """Poll once at ``minute`` after the start, and check staleness as the loop does."""
+    ticks[0] = minute * 60.0
+    if fails:
+        with pytest.raises(FetchError):
+            await poller.poll_once()
+    else:
+        await poller.poll_once()
+    poller._check_staleness()
+
+
+NEUTRAL = "No hazard's probabilities are overdue any more."
+
+
+@pytest.mark.anyio
+async def test_a_second_hazard_gone_stale_while_the_first_still_is_gets_an_email_of_its_own(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder, WIND_TRIGGER)
+    await at(poller, ticks, 0)
+    spc.failing.add("day2otlk_torn")
+    await at(poller, ticks, 61)
+    spc.failing.add("day2otlk_wind")
+    await at(poller, ticks, 121)
+    assert len(recorder.reported) == 1
+    await at(poller, ticks, 182)
+    # Nothing more is unread a minute later, so nothing more is said.
+    await at(poller, ticks, 183)
+    spc.failing.clear()
+    await at(poller, ticks, 190)
+    await poller.aclose()
+    first, second, current = recorder.reported
+    assert first.detail.startswith(
+        "The tornado probabilities have not been read for over 120 minutes."
+    )
+    assert second.title == "SPC outlooks are stale"
+    assert second.detail.startswith(
+        "The tornado and wind probabilities have not been read for over 120 minutes."
+    )
+    assert "tornado and wind probabilities have not been read for over 120 minutes" in caplog.text
+    # When everything was last read is what it was when the first of them went stale.
+    assert current.detail.startswith(f"{NEUTRAL} Everything was last read at 2026-12-05 23:00 UTC")
+
+
+@pytest.mark.anyio
+async def test_the_all_clear_counts_from_the_last_read_before_the_first_hazard_went_stale(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set())
+    hail = WIND_TRIGGER.replace("wind", "hail").replace("Wind", "Hail")
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder, WIND_TRIGGER + hail)
+    await at(poller, ticks, 0)
+    spc.failing.add("day2otlk_torn")
+    await at(poller, ticks, 61)
+    spc.failing.add("day2otlk_wind")
+    await at(poller, ticks, 69)
+    spc.failing.add("day2otlk_hail")
+    await at(poller, ticks, 121)
+    await at(poller, ticks, 182)
+    # Tornado is read again before hail goes stale; wind keeps the source stale.
+    spc.failing.discard("day2otlk_torn")
+    await at(poller, ticks, 185)
+    await at(poller, ticks, 190)
+    spc.failing.clear()
+    await at(poller, ticks, 195)
+    await poller.aclose()
+    _, second, third, current = recorder.reported
+    assert second.detail.startswith(
+        "The tornado and wind probabilities have not been read for over 120 minutes."
+    )
+    assert third.detail.startswith(
+        "The wind and hail probabilities have not been read for over 120 minutes."
+    )
+    # Everything was last read together before tornado first failed, not when what was
+    # unread at the third email was last read.
+    assert current.detail == (
+        f"{NEUTRAL} Everything was last read at 2026-12-05 23:00 UTC, 195 minutes earlier."
+    )
+
+
+@pytest.mark.anyio
+async def test_an_outlook_not_fetched_at_all_after_a_hazard_went_stale_is_emailed_too(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder)
+    await at(poller, ticks, 0)
+    spc.failing.add("day2otlk_torn")
+    await at(poller, ticks, 121)
+    spc.failing.add("day1otlk_cat")
+    await at(poller, ticks, 125, fails=True)
+    assert len(recorder.reported) == 1
+    await at(poller, ticks, 242, fails=True)
+    spc.failing.clear()
+    await at(poller, ticks, 250)
+    await poller.aclose()
+    first, second, current = recorder.reported
+    assert first.detail.startswith(
+        "The tornado probabilities have not been read for over 120 minutes."
+    )
+    # The wider failure is not left under the narrower one's name.
+    assert second.detail.startswith("No successful fetch of SPC outlooks for over 120 minutes.")
+    assert "SPC outlooks are stale: no successful fetch for over 120 minutes" in caplog.text
+    assert current.detail.startswith(f"{NEUTRAL} Everything was last read at 2026-12-05 23:00 UTC")
+
+
+@pytest.mark.anyio
+async def test_a_hazard_still_unread_once_the_outlook_is_fetched_again_is_named(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder)
+    await at(poller, ticks, 0)
+    spc.failing.update({"day1otlk_cat", "day2otlk_torn"})
+    await at(poller, ticks, 121, fails=True)
+    spc.failing.discard("day1otlk_cat")
+    await at(poller, ticks, 130)
+    spc.failing.clear()
+    await at(poller, ticks, 140)
+    await poller.aclose()
+    first, second, current = recorder.reported
+    assert first.detail.startswith("No successful fetch of SPC outlooks for over 120 minutes.")
+    assert second.detail.startswith(
+        "The tornado probabilities have not been read for over 120 minutes."
+    )
+    # A fetch succeeded at minute 130, so the all-clear does not say one succeeded "again".
+    assert current.detail.startswith(
+        f"{NEUTRAL} Everything was last read at 2026-12-05 23:00 UTC, 140 minutes earlier."
+    )
+
+
+@pytest.mark.anyio
+async def test_the_all_clear_claims_no_read_when_the_stale_hazard_is_no_longer_read(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), {"day2otlk_torn"})
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder, CATEGORICAL_TRIGGER)
+    await at(poller, ticks, 121)
+    # The tornado trigger is turned off while its file still fails.
+    text = (CONFIG_TOML + CATEGORICAL_TRIGGER).replace(
+        "require_conditional_intensity = false", "enabled = false"
+    )
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    poller._settings = config.load(data_dir)
+    poller.sender._settings = poller._settings
+    await at(poller, ticks, 126)
+    await poller.aclose()
+    stale, current = recorder.reported
+    assert stale.detail.startswith(
+        "The tornado probabilities have not been read for over 120 minutes."
+    )
+    assert current.detail == f"{NEUTRAL} Not everything had been read since stormhook started."
+    assert "read again" not in current.detail
+
+
+@pytest.mark.anyio
+async def test_a_hazard_already_named_is_not_emailed_again_within_one_stale_period(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(data_dir, spc, target, ticks, recorder, WIND_TRIGGER)
+    await at(poller, ticks, 0)
+    spc.failing.update({"day2otlk_torn", "day2otlk_wind"})
+    await at(poller, ticks, 121)
+    # Wind is read again, then fails again for longer than the limit; tornado never is.
+    spc.failing.discard("day2otlk_wind")
+    await at(poller, ticks, 125)
+    spc.failing.add("day2otlk_wind")
+    await at(poller, ticks, 247)
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "The tornado and wind probabilities have not been read for over 120 minutes."
+    )
+    assert poller.stale
 
 
 @pytest.mark.anyio

@@ -209,8 +209,11 @@ Two collisions to keep straight:
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
   been fetched and read whole for too long, the email naming the part that went unread
-  where the rest was fetched. Delivery failures on triggers that expect no callback are
-  not emailed; they show in the delivery history and the health check.
+  where the rest was fetched. While a source is stale, more of it going unread is
+  emailed too, once for each part and once for the source as a whole, so no email names
+  less than is unread; its all-clear claims no read. Delivery failures on triggers that
+  expect no callback are not emailed; they show in the delivery history and the health
+  check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery. An email
   goes a minute after the first event, carrying every event in that minute. A source
@@ -275,9 +278,13 @@ Two collisions to keep straight:
   grid cell whose forecast is held is recorded on the second line of
   `nws-forecast.point`, owner-only beside the coordinates and written nowhere else, so
   that a forecast from another cell is read though it is the older, even after a
-  restart. A forecast `started` refused until its range has ended is still sent on its
-  next try, with its `ended` after it, if that try comes before the next poll. Once a
-  poll has queued its `ended`, the two are dropped together, as for an alert.
+  restart. The state file keeps when the newest forecast taken was updated, since an
+  item kept from the cell before carries that cell's time. A forecast `started` refused
+  until its range has ended is still sent on its next try, with its `ended` after it,
+  if the trigger reports `ended` and that try comes before the next poll. Once a poll
+  has queued its `ended`, the two are dropped together, as for an alert. Where the
+  trigger reports no `ended`, the late `started` is dropped, since nothing would follow
+  it.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.

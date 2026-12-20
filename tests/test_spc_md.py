@@ -23,6 +23,7 @@ from stormhook.delivery import plan
 from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, SpcMdPoller
 from stormhook.service import Service
 from stormhook.sources import spc_md
+from stormhook.sources.nws_alerts import FetchError
 from stormhook.sources.spc_md import DiscussionItem, diff, parse
 
 LATITUDE, LONGITUDE = 35.2226, -97.4395
@@ -726,6 +727,162 @@ async def test_a_text_that_keeps_failing_is_named_as_not_fetched(
     assert stale.detail.startswith(
         "The text of one or more discussions could not be fetched for over 30 minutes."
     )
+
+
+def ticking_poller(
+    data_dir: Path, api: Handler, target: Target, ticks: list[float], recorder: Recorder
+) -> SpcMdPoller:
+    """Make a poller whose clocks read ``ticks[0]`` seconds after NOW, mailing ``recorder``."""
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    return SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_failing_text_that_then_cannot_be_read_stays_stale_from_when_it_first_failed(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0060": (ISSUED, text())})
+    poller = ticking_poller(data_dir, api, target, ticks, recorder)
+    await poller.poll_once()
+    api.products["aaaa-0061"] = (ISSUED + timedelta(minutes=1), "nothing to read here")
+    api.failing.add("aaaa-0061")
+    ticks[0] = 60.0
+    await poller.poll_once()
+    ticks[0] = 32 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.stale
+    # The text now arrives, and cannot be read. Nothing was read whole meanwhile, so
+    # the source is as stale as it was: no all-clear, and no new count from here.
+    api.failing.clear()
+    ticks[0] = 34 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.stale
+    assert poller.last_good() == NOW
+    ticks[0] = 70 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.title == "SPC mesoscale discussions are stale"
+    assert api.texts.count("/products/aaaa-0061") == 3
+
+
+@pytest.mark.anyio
+async def test_texts_not_fetched_and_not_read_are_both_named(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api(
+        {
+            "aaaa-0062": (ISSUED, text()),
+            "aaaa-0063": (ISSUED + timedelta(minutes=1), "nothing to read here"),
+        }
+    )
+    api.failing.add("aaaa-0062")
+    poller = ticking_poller(data_dir, api, target, ticks, recorder)
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "The text of one or more discussions could not be fetched or read for over 30 minutes."
+    )
+
+
+@pytest.mark.anyio
+async def test_a_list_that_cannot_be_fetched_is_reported_as_no_fetch_at_all(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0064": (ISSUED, text())})
+    api.failing.add("aaaa-0064")
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = ticking_poller(data_dir, handler, target, ticks, recorder)
+    await poller.poll_once()
+    # The list goes too. A text is overdue as well, but the whole source is unfetched,
+    # and saying only that a text went unread would understate it.
+    down[0] = True
+    ticks[0] = 31 * 60.0
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "No successful fetch of SPC mesoscale discussions for over 30 minutes."
+    )
+    assert "no successful fetch for over 30 minutes" in caplog.text
+    assert "one or more discussions" not in stale.detail + caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_list_that_goes_too_after_a_text_was_reported_is_emailed_as_well(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0065": (ISSUED, text())})
+    api.failing.add("aaaa-0065")
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = ticking_poller(data_dir, handler, target, ticks, recorder)
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert len(recorder.reported) == 1
+    # Then the list cannot be fetched either, for longer than the limit: the wider
+    # failure is not left under the name of the narrower one.
+    down[0] = True
+    for minute in (32, 63):
+        ticks[0] = minute * 60.0
+        with pytest.raises(FetchError):
+            await poller.poll_once()
+        poller._check_staleness()
+    down[0] = False
+    api.failing.clear()
+    ticks[0] = 65 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    first, second, current = recorder.reported
+    assert first.detail.startswith(
+        "The text of one or more discussions could not be fetched for over 30 minutes."
+    )
+    assert second.detail.startswith(
+        "No successful fetch of SPC mesoscale discussions for over 30 minutes."
+    )
+    assert current.detail.startswith("No recent discussion's text is overdue any more.")
 
 
 @pytest.mark.anyio

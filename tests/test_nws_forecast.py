@@ -930,6 +930,52 @@ async def test_a_cell_that_moved_while_stopped_is_read_though_its_forecast_is_th
 
 
 @pytest.mark.anyio
+async def test_a_new_cells_next_forecast_is_read_after_a_restart_beside_an_item_the_old_cell_left(
+    data_dir: Path, target: Target
+) -> None:
+    next_night = "2026-12-07T01:00:00+00:00/PT14H"
+    old_cell = grid_body(
+        lows=[(NIGHT, 29), (next_night, 37)], highs=[], updated="2026-12-05T21:00:00+00:00"
+    )
+    first = poller_for(data_dir, Api(ok(old_cell)), target)
+    await first.poll_once()
+    await first.aclose()
+    # The new cell's forecast is the older and reaches one night less far, so the
+    # second night is kept as the old cell gave it, with the old cell's later time.
+    api = Api(ok(one_night(20, "2026-12-05T18:00:00+00:00")))
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    moved = poller_for(data_dir, api, target)
+    await moved.poll_once()
+    await moved.aclose()
+    assert moved.items["min_temperature/2026-12-07"].value("F") == 37
+    # After a restart the new cell's next forecast is still older than that item's.
+    api = Api(ok(one_night(10, "2026-12-05T19:00:00+00:00")))
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    again = poller_for(data_dir, api, target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 10
+
+
+@pytest.mark.anyio
+async def test_a_state_file_that_names_no_newest_forecast_takes_the_newest_item(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    # A state file written before the time was kept in it.
+    path = data_dir / STATE_FILE
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state.pop("newest") == "2026-12-05T21:00:00+00:00"
+    path.write_text(json.dumps(state), encoding="utf-8")
+    again = poller_for(data_dir, Api(ok(one_night(20, "2026-12-05T18:00:00+00:00"))), target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 29
+
+
+@pytest.mark.anyio
 async def test_an_older_copy_from_the_same_cell_is_still_ignored_after_a_restart(
     data_dir: Path, target: Target
 ) -> None:
@@ -1049,6 +1095,37 @@ async def test_a_start_refused_until_a_poll_ends_its_item_is_dropped_with_its_en
     sent = [(b["transition"], b["item"].get("end_reason")) for b in target.bodies]
     assert sent == [("started", None)]
     assert poller.sender.pending == []
+
+
+@pytest.mark.anyio
+async def test_a_start_alone_is_not_sent_for_a_range_that_ended_while_it_was_refused(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="stormhook")
+    edited(data_dir, 'report = ["started", "updated", "ended"]', 'report = ["started"]')
+    clock = [NIGHT_ENDING]
+
+    async def past_the_range(seconds: float) -> None:
+        clock[0] = NIGHT_OVER
+
+    target.refuse()
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir, lambda: clock[0]),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=past_the_range,
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # The trigger reports no end, so no end would follow a late start: sent now it
+    # would be an alarm, alone, for a night that is over.
+    sent = [b["transition"] for b in target.bodies]
+    assert sent == ["started"]
+    assert poller.sender.pending == []
+    assert "Dropped delivery" in caplog.text
 
 
 @pytest.mark.anyio
