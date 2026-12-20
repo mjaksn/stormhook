@@ -10,8 +10,10 @@ with the items, and sent by :class:`stormhook.delivery.Sender`, exactly as for a
 The poller runs as one source of a :class:`stormhook.service.Service`, beside the
 alerts, while an enabled trigger reads the forecast, or until it has finished what its
 state file holds for a trigger that no longer does. Neither the ``/points`` URL nor the
-gridpoint's is logged or written to disk: the one holds the coordinates, the other
-names the home's grid cell.
+gridpoint's is ever logged: the one holds the coordinates, the other names the home's
+grid cell. The gridpoint's is written to one place, the point file, which is owner-only
+and already holds the coordinates, so that a restart can tell a forecast held for
+another cell.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import httpx2
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from stormhook import mail
-from stormhook.config import Settings
+from stormhook.config import NwsForecastTrigger, Settings
 from stormhook.delivery import Delivery, Sender, Sent, plan
 from stormhook.service import Service, run_together
 from stormhook.sources import nws_forecast
@@ -35,7 +37,8 @@ from stormhook.sources.nws_forecast import FetchError, ForecastItem, Grid, GridM
 from stormhook.storage import write_atomic
 
 STATE_FILE = "nws-forecast.json"
-# The point the state was kept for, beside it, owner-only like nws-alerts.point.
+# The point the state was kept for, beside it, owner-only like nws-alerts.point. Its
+# second line names the grid cell whose forecast the state holds.
 POINT_FILE = "nws-forecast.point"
 STATE_VERSION = 1
 # The gridpoint is cached for an hour and updated a few times a day; asking every 15
@@ -73,7 +76,7 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
         return False
     point = f"{location.latitude:.4f},{location.longitude:.4f}"
     try:
-        recorded = (data_dir / POINT_FILE).read_text(encoding="utf-8").strip()
+        recorded, _ = _recorded((data_dir / POINT_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
     except OSError, ValueError:
@@ -85,6 +88,14 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
         return bool(data.get("outbox")) or bool(data.get("sent"))
     except OSError, ValueError, RecursionError, AttributeError:
         return False
+
+
+def _recorded(text: str) -> tuple[str, str | None]:
+    """Return the point a point file names, and the grid cell if it names one."""
+    lines = text.strip().splitlines()
+    point = lines[0].strip() if lines else ""
+    cell = lines[1].strip() if len(lines) > 1 else ""
+    return point, cell or None
 
 
 class ForecastPoller:
@@ -126,8 +137,8 @@ class ForecastPoller:
         self.watch_seconds = WATCH_SECONDS
         self._timer: asyncio.TimerHandle | None = None
         self._grid: Grid | None = None
-        # The cell last looked up, kept when a gridpoint that has moved clears _grid,
-        # to tell another cell from the same one. In memory only: it places the home.
+        # The cell whose forecast is held, to tell another cell's from an older copy
+        # of the same one's. It places the home, so it is kept only in the point file.
         self._cell: str | None = None
         self._lookup_warned = False
         self._looked_up = 0.0
@@ -177,9 +188,10 @@ class ForecastPoller:
     async def poll_once(self) -> list[nws_forecast.Change]:
         """Fetch once, record what changed, and queue what the triggers report.
 
-        A failed fetch raises :class:`FetchError` and changes nothing. A 304 is a good
-        fetch with no new forecast: items whose range has passed still end, and a
-        trigger still starts for one its window has reached.
+        A failed fetch raises :class:`FetchError` and changes nothing, and so does a
+        forecast with no low or high an enabled trigger reads. A 304 is a good fetch
+        with no new forecast: items whose range has passed still end, and a trigger
+        still starts for one its window has reached.
         """
         try:
             grid = self._grid
@@ -204,6 +216,7 @@ class ForecastPoller:
         if fetched.body is not None:
             skipped: list[str] = []
             current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
+            self._refuse_empty(current)
             updated = max(
                 (i.forecast_updated_at for i in current.values() if i.forecast_updated_at),
                 default=None,
@@ -226,6 +239,10 @@ class ForecastPoller:
             self._skipped = skipped
             if current is not None:
                 self._last_modified = fetched.last_modified
+                if self._cell != grid.url:
+                    # Recorded only now, with the state that holds its forecast.
+                    self._cell = grid.url
+                    self._point_recorded = False
         result = nws_forecast.diff(self.items, current, now=now, ended=self.ended)
         if result.changes or result.tracked != self.items or result.ended != self.ended:
             self._unsaved = True
@@ -301,13 +318,26 @@ class ForecastPoller:
         self._last_modified = None
         if self._cell is not None and grid.url != self._cell:
             # And it may be older than the one held, which is another office's: it is
-            # not a copy from a cache that is behind. The cell is never saved, so one
-            # that moved while stormhook was stopped is not seen here; its forecast is
-            # read once it is newer than the one held.
+            # not a copy from a cache that is behind. The cell held is the point
+            # file's, so this holds for one that moved while stormhook was stopped.
             self._newest = None
-        self._cell = grid.url
         self._grid = grid
         return grid
+
+    def _refuse_empty(self, current: dict[str, ForecastItem]) -> None:
+        """Raise for a forecast with no low or high that an enabled trigger reads.
+
+        The gridpoint always carries a week of each. One with none is damage, and
+        taken as a good fetch it would look exactly like mild weather.
+        """
+        read = {
+            t.metric
+            for t in self._settings.config.triggers
+            if isinstance(t, NwsForecastTrigger) and t.enabled
+        }
+        missing = sorted(read - {i.metric for i in current.values()})
+        if missing:
+            raise FetchError(f"no {' or '.join(missing)} could be read from the forecast")
 
     @property
     def needed(self) -> bool:
@@ -463,7 +493,7 @@ class ForecastPoller:
     def _same_point(self) -> bool:
         recorded = None
         try:
-            recorded = self._point_path.read_text(encoding="utf-8").strip()
+            recorded, self._cell = _recorded(self._point_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
@@ -477,8 +507,10 @@ class ForecastPoller:
             return True
         if recorded == self._point:
             return True
-        # Another point, or none recorded: its lows and highs are not this one's.
+        # Another point, or none recorded: its lows and highs are not this one's, and
+        # nor is its cell.
         self._point_recorded = False
+        self._cell = None
         try:
             if self._state_path.exists():
                 log.warning(
@@ -496,7 +528,8 @@ class ForecastPoller:
         return False
 
     def _record_point(self) -> None:
-        write_atomic(self._point_path, self._point + "\n", private=True)
+        cell = f"{self._cell}\n" if self._cell else ""
+        write_atomic(self._point_path, f"{self._point}\n{cell}", private=True)
         self._point_recorded = True
         self._point_warned = False
 
