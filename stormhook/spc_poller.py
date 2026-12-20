@@ -133,15 +133,22 @@ class SpcOutlookPoller(PolledSource):
         A hazard whose files keep failing, or keep disagreeing on the issue, would
         otherwise freeze at its last figures while every poll looked good.
         """
-        if super().stale:
-            return True
-        if self.retired:
-            return False
+        return super().stale or (not self.retired and bool(self._stale_hazards()))
+
+    def _stale_hazards(self) -> list[Hazard]:
         limit = 60.0 * self.staleness_minutes
         now = self._monotonic()
-        return any(
-            now - self._hazard_fresh.get(h, self._started_at) > limit for h in self.hazards()
-        )
+        return [
+            h for h in self.hazards() if now - self._hazard_fresh.get(h, self._started_at) > limit
+        ]
+
+    def unread(self) -> str | None:
+        """Name the hazards gone unread, while the outlook itself is still fetched."""
+        hazards = self._stale_hazards()
+        if super().stale or not hazards:
+            return None
+        names = hazards[0] if len(hazards) == 1 else f"{', '.join(hazards[:-1])} and {hazards[-1]}"
+        return f"{names} probabilities"
 
     def last_good(self) -> datetime | None:
         """Return the last read of all that is now stale, the earliest of them.
