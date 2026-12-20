@@ -4,18 +4,18 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service loads and checks its configuration at
-start, answers a health check, polls NWS alerts for the configured point, and sends
-what each alert trigger reports to its target. While a trigger reads the NWS forecast,
-it also polls the point's gridpoint forecast and reports when a daily low or high
-crosses a threshold within the next hours, and while a trigger reads the SPC
-outlook, it reports when today's, tomorrow's or the day after's risk at the point
-reaches a level, or today's or tomorrow's tornado, wind or hail probability reaches a
-percent, and when an SPC mesoscale discussion covers the point. If email is set up, it
-emails the owner when a source goes stale and when it is current again. A trigger can expect a
-callback from the receiving automation, and one that does not come in time or reports
-a failure is emailed. `AGENTS.md` records the design decisions so far, and
-`docs/research/` records what the data sources and Home Assistant actually do.
+**Status: early development.** The service loads and checks its configuration at start,
+answers a health check, polls NWS alerts for the configured point, and sends what each
+alert trigger reports to its target. While a trigger reads the NWS forecast, it also
+polls the point's gridpoint forecast and reports when a daily low or high crosses a
+threshold within the next hours, and while a trigger reads the SPC outlook, it reports
+when today's, tomorrow's or the day after's risk at the point reaches a level, or
+today's or tomorrow's tornado, wind or hail probability reaches a percent, and when an
+SPC mesoscale discussion covers the point. If email is set up, it emails the owner when
+a source goes stale and when it is current again. A trigger can expect a callback from
+the receiving automation, and one that does not come in time or reports a failure is
+emailed. `AGENTS.md` records the design decisions so far, and `docs/research/` records
+what the data sources and Home Assistant actually do.
 
 ## Running it
 
@@ -37,9 +37,9 @@ docker build -t stormhook .
 docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
-With `[email]` set in both files, stormhook emails the address in `secrets.toml` when
-a source it polls goes stale and again when it is current, and when a trigger that expects a
-callback does not get one in time, gets one reporting a failure, or cannot deliver. To
+With `[email]` set in both files, stormhook emails the address in `secrets.toml` when a
+source it polls goes stale and again when it is current, and when a trigger that expects
+a callback does not get one in time, gets one reporting a failure, or cannot deliver. To
 check the email settings, send a test email; it says whether that worked and exits:
 
 ```
@@ -47,18 +47,22 @@ stormhook --test-email --data-dir .
 docker run --rm --volume stormhook-data:/data stormhook --test-email
 ```
 
-The configuration is two files in the data directory: `config.toml`, which holds
-nothing secret, and `secrets.toml`, which holds the location, webhook URLs and email
+The configuration is two files in the data directory: `config.toml`, which holds nothing
+secret, and `secrets.toml`, which holds the location, webhook URLs and email
 credentials. Neither has to exist for a first run. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
-them again, and `nws-alerts.point`, the location it was kept for. Changing the
-location empties the alert state, and stormhook starts tracking afresh. The one
-exception is a start at which `nws-alerts.point` cannot be read: the state is kept, so
-after a move made at the same time the old location's alerts are reported ended. A
-trigger that expects a callback needs `callbacks.base_url`, the address the receiver
-reaches stormhook at; the automation posts to the callback URL each delivery carries.
-The token in it is made with `callback.key`, created at the first start, and what is
-awaited is kept in `callbacks.json`.
+them again, and `nws-alerts.point`, the location it was kept for. Changing the location
+empties the alert state, and stormhook starts tracking afresh. The one exception is a
+start at which `nws-alerts.point` cannot be read: the state is kept, so after a move
+made at the same time the old location's alerts are reported ended. Each other source
+keeps the same pair of files, named `nws-forecast`, `spc-outlook` and `spc-md`, and they
+are emptied the same way. Every `.point` file holds the location, and
+`nws-forecast.point` also names the forecast grid cell it falls in, so all are written
+for the service's user only. A trigger that expects a callback needs
+`callbacks.base_url`, the address the receiver reaches stormhook at; the automation
+posts to the callback URL each delivery carries. The token in it is made with
+`callback.key`, created at the first start, and what is awaited is kept in
+`callbacks.json`.
 
 `GET /health` answers `{"status": "ok", "version": "...", "stale_sources": []}` once
 sources are polled. Until a location and a contact address are set there is no
@@ -67,8 +71,9 @@ source it polls has gone without a successful fetch for longer than its `[stalen
 limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
 `spc_outlook_minutes` and `spc_md_minutes`, 1 to 10080), it answers 503 with
 `"status": "stale"`, and `stale_sources` names them (`"nws.alerts"`, `"nws.forecast"`,
-`"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. A forecast or an
-outlook that arrives but cannot be read is no successful fetch. A source is also stale
+`"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. A forecast that
+arrives with no low, or no high, that an enabled trigger reads is no successful fetch,
+nor is an outlook with a risk area whose category cannot be read. A source is also stale
 when a part of it has gone unread that long though the rest was fetched: one hazard's
 SPC probability files, or the text of a recent mesoscale discussion. If an enabled
 trigger reads a source but none can be polled, because the location or the contact

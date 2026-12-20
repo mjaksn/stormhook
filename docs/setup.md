@@ -202,10 +202,11 @@ automation stormhook:
 ```
 
 `local_only: true` makes Home Assistant take the request only from an address it counts
-as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x) or a link-local
-one. If stormhook's requests come from any other address, such as a Tailscale one, set
-`local_only: false`. Otherwise Home Assistant answers 200 to every request and runs
-nothing, and only a trigger that expects a callback would report it.
+as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x, or IPv6's
+`fc00::/7`) or a link-local one. If stormhook's requests come from any other address,
+such as a Tailscale one, set `local_only: false`. Otherwise Home Assistant answers 200
+to every request and runs nothing, and only a trigger that expects a callback would
+report it.
 
 Avoid `continue_on_error: true` before the callback on anything that matters: it lets
 the automation reach the callback after a failure. Where an action returns a response,
