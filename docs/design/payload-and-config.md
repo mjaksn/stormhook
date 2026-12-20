@@ -4,7 +4,7 @@ Status: **design, decided 2026-12-04; partly built.** Built: the configuration m
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
 `nws.alerts`, `nws.forecast` and `spc.outlook` triggers, `[units]` for
-temperature, the staleness limits for NWS alerts and forecasts and SPC outlooks, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
+temperature, the staleness limits for NWS alerts and forecasts, SPC outlooks and SPC mesoscale discussions, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
 ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
 `stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
 rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
@@ -547,7 +547,9 @@ skip the login without saying so.
   reports no `ended`, with what follows it if the alert is over by then. If the save
   before a request fails as well, the file still says it was never tried, and a restart
   may then drop a `started` that arrived.
-- **`/health`** counts the deliveries that failed since the start, in
+- **`/health`** names the sources that are stale in `stale_sources`, as items name
+  their source, and answers 503 while any is. It counts the deliveries that failed
+  since the start, in
   `failed_deliveries`, and the callbacks that did not come within the timeout, in
   `missed_callbacks`; a callback that reports a failure is emailed but not counted
   there. Neither changes its status: the service itself is still working. If email is

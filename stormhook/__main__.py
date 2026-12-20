@@ -164,6 +164,7 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
         isinstance(t, config.SpcMdTrigger) and t.enabled for t in triggers
     ):
         SpcMdPoller(settings, directory, service=service)
+    log.info("Polling %s", ", ".join(source.source for source in service.sources))
     return service
 
 

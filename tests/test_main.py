@@ -78,15 +78,21 @@ def test_no_service_without_a_location_and_contact(
     )
 
 
-def test_a_service_polling_alerts_once_both_are_set(tmp_path: Path) -> None:
+def test_a_service_polling_alerts_once_both_are_set(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     (tmp_path / config.SECRETS_FILE).write_text(
         "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
         '[contact]\nemail = "someone@example.com"\n',
         encoding="utf-8",
     )
+    caplog.set_level(logging.INFO, logger="stormhook")
     service = make_service(load_settings(tmp_path), tmp_path)
     assert service is not None
     assert [type(s) for s in service.sources] == [AlertsPoller]
+    # The start-up log says which sources are read, so a trigger whose source is not
+    # polled shows there.
+    assert caplog.records[-1].getMessage() == "Polling nws.alerts"
 
 
 def test_stopped_polling_ends_the_process_with_an_error(

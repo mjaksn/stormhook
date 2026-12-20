@@ -12,8 +12,8 @@ that describes what happened. It is meant to run in Docker on a Raspberry Pi, wi
 Assistant webhook automations as the usual receiver.
 
 **Status: early.** The service runs and answers `GET /health`, with a 503 while a
-source it polls is stale or while an enabled trigger reads a source that cannot be
-polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
+source it polls is stale (named in `stale_sources`) or while an enabled trigger reads a
+source that cannot be polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
 also counts the deliveries that have failed since the start, the callbacks that did not
 come in time and, if email is set up, the failure emails that could not be sent. At
 start it loads `config.toml` and `secrets.toml` from `--data-dir`
@@ -41,6 +41,8 @@ every 2 minutes, reads each recent one's text once, and tracks those whose area 
 the point until their window closes (`stormhook/md_poller.py`,
 `stormhook/sources/spc_md.py`). Pollers besides the alerts share
 `stormhook/polled.py`. No other source is read.
+`docs/setup.md` walks through a Raspberry Pi install with Home Assistant, from the
+example files in `examples/`, which `tests/test_examples.py` keeps loadable.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
 

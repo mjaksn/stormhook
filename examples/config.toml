@@ -1,0 +1,97 @@
+# A starting config.toml for stormhook. Nothing here is secret: the location, the
+# webhook URLs and the email login go in secrets.toml. Edit a copy, then put it in the
+# data directory as docs/setup.md step 3 shows; stormhook reads it at start.
+
+[callbacks]
+# How Home Assistant reaches stormhook to say an automation ran. Use the address of
+# the machine stormhook runs on, as Home Assistant sees it.
+base_url = "http://192.0.2.10:5002"
+# How long an automation has to call back, from when stormhook sent the request.
+timeout_seconds = 300
+
+[email]
+# The server stormhook sends its own failure email through: a stale source, a
+# delivery that failed, or an automation that did not call back.
+smtp_host = "smtp.example.com"
+smtp_port = 587
+security = "starttls"   # "starttls", "tls" or "none"
+
+[units]
+temperature = "F"       # "F" or "C"
+speed = "mph"
+length = "in"
+
+[staleness]
+# How long each source may go without a successful fetch before the failure email.
+nws_alerts_minutes = 10
+nws_forecast_minutes = 180
+spc_outlook_minutes = 120
+spc_md_minutes = 30
+
+# Targets: where a trigger sends its request. The URL for each id is in
+# secrets.toml under [targets.<id>].
+
+[[targets]]
+id = "ha-warning"
+name = "Home Assistant: warning at home"
+
+[[targets]]
+id = "ha-prep"
+name = "Home Assistant: severe weather prep"
+
+[[targets]]
+id = "ha-freeze"
+name = "Home Assistant: freeze coming"
+
+# Triggers: what to watch for, and which target hears about it. report lists the
+# transitions that are sent: "started", "updated" and "ended".
+
+[[triggers]]
+id = "tornado-warning"
+name = "Tornado or severe thunderstorm warning at home"
+target = "ha-warning"
+expect_callback = true
+report = ["started", "updated", "ended"]
+source = "nws.alerts"
+events = ["Tornado Warning", "Severe Thunderstorm Warning"]
+
+[[triggers]]
+id = "severe-tomorrow"
+name = "Enhanced risk or higher tomorrow"
+target = "ha-prep"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"        # "today", "tomorrow" or "day_after_tomorrow"
+at_least = "ENH"        # "TSTM", "MRGL", "SLGT", "ENH", "MDT" or "HIGH"
+
+[[triggers]]
+id = "tornado-tomorrow"
+name = "Ten percent tornado risk tomorrow"
+target = "ha-prep"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"     # "tornado", "wind" or "hail"
+day = "tomorrow"        # "today" or "tomorrow"
+at_least_percent = 10
+require_conditional_intensity = false
+
+[[triggers]]
+id = "md-here"
+name = "Mesoscale discussion covering home"
+target = "ha-prep"
+report = ["started", "ended"]
+source = "spc.md"
+# Leave this out to hear about every discussion covering home.
+min_watch_probability_percent = 40
+
+[[triggers]]
+id = "freeze-24h"
+name = "Freeze in the next 24 hours"
+target = "ha-freeze"
+report = ["started", "ended"]
+source = "nws.forecast"
+metric = "min_temperature"   # or "max_temperature" with above = ...
+below = 32
+unit = "F"
+within_hours = 24
