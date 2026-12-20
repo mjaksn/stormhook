@@ -484,8 +484,9 @@ stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. It reports:
 
 - a source not fetched and read whole for longer than its `[staleness]` limit, naming
-  the part that went unread where the rest was fetched, and an all-clear once it is
-  current again;
+  the part that went unread where the rest was fetched, then once more for each further
+  part, or the whole source, that goes unread while it is stale, and an all-clear once
+  it is current again;
 - a delivery to a callback-expecting trigger's target that could not be made after its
   retries, a callback that did not come in time or reported a failure, and a callback
   that came late.
