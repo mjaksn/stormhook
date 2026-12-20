@@ -176,16 +176,11 @@ class ForecastPoller:
         self.ended: dict[str, datetime] = {}
         self.sent: Sent = {}
         self._newest: datetime | None = None
-        self.items, self.ended, outbox, self.sent, newest = self._load()
         # The newest forecast taken, so an older copy a cache serves is not taken for a
         # newer one: see poll_once. It is kept in the state file and not worked out
         # from the items, since one kept from before the cell moved carries the other
-        # cell's time, which may be the later. A state file from before it was kept
-        # there names none.
-        self._newest = newest or max(
-            (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
-            default=None,
-        )
+        # cell's time, which may be the later: see _load.
+        self.items, self.ended, outbox, self.sent, self._newest = self._load()
         # Not sent before the first good poll: see Sender.settle.
         self.sender.add(outbox)
         service.sources.append(self)
@@ -563,12 +558,21 @@ class ForecastPoller:
                 raise data
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
+            items = {k: ForecastItem.model_validate(v) for k, v in data["items"].items()}
             return (
-                {k: ForecastItem.model_validate(v) for k, v in data["items"].items()},
+                items,
                 {k: _ENDED.validate_python(v) for k, v in data.get("ended", {}).items()},
                 [Delivery.model_validate(d) for d in data.get("outbox", [])],
                 _SENT.validate_python(data.get("sent", {})),
-                _NEWEST.validate_python(data.get("newest")),
+                # A file from before the time was kept names none, and the newest of
+                # its items stands in. One that names it as null is believed: no
+                # forecast has been taken from the cell the point file names.
+                _NEWEST.validate_python(data["newest"])
+                if "newest" in data
+                else max(
+                    (i.forecast_updated_at for i in items.values() if i.forecast_updated_at),
+                    default=None,
+                ),
             )
         except (
             OSError,

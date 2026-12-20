@@ -976,6 +976,25 @@ async def test_a_state_file_that_names_no_newest_forecast_takes_the_newest_item(
 
 
 @pytest.mark.anyio
+async def test_a_state_file_that_says_no_forecast_was_taken_is_believed(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(one_night(29, "2026-12-05T21:00:00+00:00"))), target)
+    await first.poll_once()
+    await first.aclose()
+    # Saved with no time, as after a cell move whose forecast gave none: the items'
+    # times are then another cell's, and are not taken in its place.
+    path = data_dir / STATE_FILE
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["newest"] = None
+    path.write_text(json.dumps(state), encoding="utf-8")
+    again = poller_for(data_dir, Api(ok(one_night(20, "2026-12-05T18:00:00+00:00"))), target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
 async def test_an_older_copy_from_the_same_cell_is_still_ignored_after_a_restart(
     data_dir: Path, target: Target
 ) -> None:
@@ -1098,7 +1117,7 @@ async def test_a_start_refused_until_a_poll_ends_its_item_is_dropped_with_its_en
 
 
 @pytest.mark.anyio
-async def test_a_start_alone_is_not_sent_for_a_range_that_ended_while_it_was_refused(
+async def test_a_start_refused_until_its_range_ended_is_not_tried_again_where_no_end_follows(
     data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger="stormhook")
@@ -1122,10 +1141,41 @@ async def test_a_start_alone_is_not_sent_for_a_range_that_ended_while_it_was_ref
     await poller.aclose()
     # The trigger reports no end, so no end would follow a late start: sent now it
     # would be an alarm, alone, for a night that is over.
+    # Only the first try, which was refused, ever went.
     sent = [b["transition"] for b in target.bodies]
     assert sent == ["started"]
     assert poller.sender.pending == []
     assert "Dropped delivery" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_newest_forecasts_time_is_saved_though_it_changed_no_item(
+    data_dir: Path, target: Target
+) -> None:
+    clock = [NIGHT_ENDING]
+    api = Api(ok(one_night(29, "2026-12-05T21:00:00+00:00")))
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir, lambda: clock[0]),
+        client=client(api),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    clock[0] = NIGHT_OVER
+    await poller.poll_once()
+    await drain(poller.sender)
+    assert poller.items == {}
+    # A newer forecast that lists only the night that is over starts nothing again.
+    api.answers.append(ok(one_night(29, "2026-12-06T15:10:00+00:00")))
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert state["items"] == {}
+    assert state["newest"] == "2026-12-06T15:10:00+00:00"
 
 
 @pytest.mark.anyio
