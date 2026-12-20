@@ -184,6 +184,7 @@ READS = [
     'source = "nws.forecast"\nmetric = "min_temperature"\nbelow = 32\nwithin_hours = 24',
     'source = "spc.outlook"\nproduct = "categorical"\nday = "tomorrow"\nat_least = "ENH"',
     'source = "spc.outlook"\nproduct = "tornado"\nday = "tomorrow"\nat_least_percent = 10',
+    'source = "spc.md"',
 ]
 
 
