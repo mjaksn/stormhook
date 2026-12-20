@@ -285,8 +285,8 @@ def diff(
     point, and ``withdrawn`` the keys whose newest product does not. A discussion seen
     covering the point while its window is open starts. One tracked updates when a
     correction changes it, ends as ``gone`` when a correction moves its area off the
-    point, and ends as expired once its window closes, whether or not it is still
-    listed.
+    point, and ends as expired once its window closes, as the newest version gives it,
+    whether or not it is still listed.
     """
     changes: list[Change] = []
     tracked: dict[str, DiscussionItem] = {}
@@ -296,9 +296,11 @@ def diff(
         if key in withdrawn and key not in current:
             # A later issue can cover the point again, so nothing is remembered.
             changes.append(Change("ended", held, "gone"))
-        elif held.is_over(now) or (key in current and current[key].is_over(now)):
+        elif (latest := current.get(key, held)).is_over(now):
+            # The newest version decides: a correction can close the window early, or
+            # keep it open past the end first given.
             changes.append(Change("ended", held, "expired"))
-            memory[key] = held.valid_to + REMEMBER_ENDED
+            memory[key] = max(held.valid_to, latest.valid_to) + REMEMBER_ENDED
         else:
             tracked[key] = held
     for key in sorted(current):

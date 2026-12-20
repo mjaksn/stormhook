@@ -312,9 +312,10 @@ the rest; one that cannot be read is logged once. A discussion whose area
 holds the point starts, and ends as `expired` when its window closes. A corrected
 discussion is a new product under the same number, and the newest one decides: a
 correction that changes the discussion is an `updated`, one that moves its area off
-the point ends it as `gone`, and one that lowers its watch probability below a
-trigger's minimum ends it for that trigger with `forecast_changed`. The state file is
-`spc-md.json`.
+the point ends it as `gone`, one that lowers its watch probability below a trigger's
+minimum ends it for that trigger with `forecast_changed`, and the window it gives is
+the one the discussion expires by, so a correction can keep it open past the end first
+given. The state file is `spc-md.json`.
 
 ### `item` for `nws.forecast`
 

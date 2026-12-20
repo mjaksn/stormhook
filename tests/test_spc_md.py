@@ -201,6 +201,21 @@ def test_a_correction_that_closes_the_window_ends_it_as_expired() -> None:
     assert second.tracked == {}
 
 
+def test_a_correction_that_extends_the_window_keeps_it_going_past_the_old_end() -> None:
+    item = read(text())
+    longer = read(text(valid="Valid 040021Z - 040330Z"))
+    assert item is not None and longer is not None
+    first = diff({}, {item.id: item}, now=NOW)
+    # Polled after the window first given has closed, but within the corrected one.
+    after = datetime(2026, 12, 4, 1, 50, tzinfo=UTC)
+    second = diff(first.tracked, {longer.id: longer}, now=after, ended=first.ended)
+    assert [c.transition for c in second.changes] == ["updated"]
+    assert second.tracked[item.id].valid_to == datetime(2026, 12, 4, 3, 30, tzinfo=UTC)
+    closed = datetime(2026, 12, 4, 3, 31, tzinfo=UTC)
+    third = diff(second.tracked, {longer.id: longer}, now=closed, ended=second.ended)
+    assert [(c.transition, c.end_reason) for c in third.changes] == [("ended", "expired")]
+
+
 CONFIG_TOML = """
 [[targets]]
 id = "ha-prep"
