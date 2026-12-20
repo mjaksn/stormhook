@@ -959,3 +959,114 @@ async def test_the_sender_records_each_delivery_s_outcome(tmp_path: Path) -> Non
     assert failed.outcome == "Failed: HTTP 404; not retried"
     assert (sent.transition, sent.result) == ("ended", "sent")
     assert "made-up" not in history.entries[0].model_dump_json()
+
+
+# Fixes from the first review
+
+
+@pytest.mark.anyio
+async def test_guesses_sent_together_are_held_back_as_they_come(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    async for client, token in signed_in(ui):
+        await client.post("/logout", data={"csrf": token})
+        answers = await asyncio.gather(
+            *(client.post("/login", data={"csrf": token, "password": "nope"}) for _ in range(20))
+        )
+    codes = sorted(a.status_code for a in answers)
+    assert codes.count(400) == auth.FREE_TRIES
+    assert codes.count(429) == 20 - auth.FREE_TRIES
+
+
+def test_tries_from_many_addresses_add_up() -> None:
+    throttle = auth.Throttle(clock=lambda: 0.0)
+    for n in range(auth.ALL_FREE_TRIES):
+        throttle.failed(f"address-{n}")
+    assert throttle.wait("someone-new") > 0
+
+
+@pytest.mark.anyio
+async def test_text_that_is_not_ascii_is_refused_rather_than_failing(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        token = csrf_of(await client.get("/setup"))
+        forged = await client.post("/setup", data={"csrf": "é", "code": CODE})
+        assert forged.status_code == 403
+        response = await client.post("/setup", data={"csrf": token, "code": "١٢٣٤٥-٦٧٨٩٠"})
+        assert response.status_code == 400
+    assert not auth.setup_code_matches(CODE, "١٢٣٤٥-٦٧٨٩٠")
+
+
+@pytest.mark.anyio
+async def test_adding_a_target_cannot_replace_one(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    response = await client.post(
+        "/targets",
+        data={"csrf": token, "id": "ha", "name": "Other", "url": "http://192.0.2.99/x"},
+    )
+    assert response.status_code == 400
+    assert any("already used" in p for p in problems_in(response))
+    assert saved(data_dir) == before
+
+
+@pytest.mark.anyio
+async def test_a_new_smtp_server_needs_the_password_again(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {
+        "csrf": token,
+        "smtp_host": "smtp.example.com",
+        "security": "starttls",
+        "to": "to@example.com",
+        "from": "from@example.com",
+        "username": "user@example.com",
+        "password": "smtp-secret-value",
+    }
+    await client.post("/settings/email", data=form)
+    for change in ({"smtp_host": "smtp.example.net"}, {"username": "other@example.com"}):
+        response = await client.post("/settings/email", data={**form, **change, "password": ""})
+        assert response.status_code == 400
+        assert any(p.startswith("email.password:") for p in problems_in(response))
+    assert saved(data_dir)[0]["email"]["smtp_host"] == "smtp.example.com"
+
+
+@pytest.mark.anyio
+async def test_a_threshold_that_is_not_a_number_is_refused(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    for value in ("nan", "inf"):
+        form = trigger_form(
+            token,
+            "nws.forecast",
+            "f",
+            metric="min_temperature",
+            direction="below",
+            threshold=value,
+            within_hours="24",
+        )
+        assert (await client.post("/triggers", data=form)).status_code == 400
+
+
+def test_saves_after_a_restart_use_that_start_s_event_loop(data_dir: Path) -> None:
+    # Each start runs on a new event loop; a lock kept from an earlier one would refuse.
+    async def two_saves(ui: UiContext) -> list[int]:
+        out: list[int] = []
+        async for client, token in signed_in(ui):
+            answers = await asyncio.gather(
+                *(
+                    client.post(
+                        "/settings/general",
+                        data={"csrf": token, "base_url": BASE_URL, "temperature": "F"},
+                    )
+                    for _ in range(3)
+                )
+            )
+            out = [a.status_code for a in answers]
+        return out
+
+    assert asyncio.run(two_saves(ui_for(data_dir))) == [200, 200, 200]
+    (data_dir / config.SECRETS_FILE).write_text(SECRETS, encoding="utf-8")
+    assert asyncio.run(two_saves(ui_for(data_dir))) == [200, 200, 200]

@@ -139,14 +139,16 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        try:
-            async with _polling(app):
+        async with _polling(app):
+            try:
                 yield
-        finally:
-            if ui is not None:
-                await ui.probes.aclose()
-                if service is None:
-                    await ui.history.aclose()
+            finally:
+                if ui is not None:
+                    # Before the service closes its history, so a test stopped here
+                    # still has its entry saved.
+                    await ui.probes.aclose()
+                    if service is None:
+                        await ui.history.aclose()
 
     @contextlib.asynccontextmanager
     async def _polling(app: FastAPI) -> AsyncIterator[None]:

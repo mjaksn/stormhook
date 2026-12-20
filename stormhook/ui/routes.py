@@ -9,6 +9,7 @@ disk on each request, so what they show is what is saved.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 from collections.abc import Mapping
 from datetime import datetime
@@ -29,8 +30,6 @@ log = logging.getLogger("stormhook.ui")
 
 router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
-# One save at a time: each reads both files, changes them and writes them back.
-_saving = asyncio.Lock()
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -50,7 +49,22 @@ def _ui(request: Request) -> UiContext:
 
 
 def _who(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    """Name the address a try came from: an IPv6 host by its /64, which it may fill."""
+    host = request.client.host if request.client else "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is None:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return host
+
+
+async def _password_matches(ui: UiContext, password: str, stored: str) -> bool:
+    # scrypt takes a tenth of a second and 16 MiB; off the event loop, so polling goes
+    # on, and two at a time, so a burst of tries cannot fill the Pi's memory.
+    async with ui.checking:
+        return await asyncio.to_thread(auth.check_password, password, stored)
 
 
 def _load(request: Request) -> Settings:
@@ -207,7 +221,7 @@ async def setup_submit(request: Request) -> Response:
     who = _who(request)
     if (wait := ui.throttle.wait(who)) > 0:
         return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
-    async with _saving:
+    async with _ui(request).saving:
         settings = _load(request)
         if _password_hash(settings) is not None:
             return _redirect("/login")
@@ -284,10 +298,10 @@ async def login_submit(request: Request) -> Response:
     stored = _password_hash(settings)
     if stored is None:
         return _redirect("/setup")
-    # scrypt takes a tenth of a second; off the event loop, so polling goes on.
-    ok = await asyncio.to_thread(auth.check_password, form.get("password", ""), stored)
+    # Counted before the check, so tries sent together are held back as they come.
+    ui.throttle.failed(who)
+    ok = await _password_matches(ui, form.get("password", ""), stored)
     if not ok:
-        ui.throttle.failed(who)
         log.warning("A wrong UI password was entered")
         return _page(request, "login.html", {"problem": "That password is not right."}, status=400)
     ui.throttle.succeeded(who)
@@ -395,7 +409,7 @@ async def _change(
     and change it in place. A problem shows the page again with what is wrong.
     """
     form = await _form(request)
-    async with _saving:
+    async with _ui(request).saving:
         settings = _load(request)
         _signed_in_or_403(request, settings)
         cfg_data = forms.config_data(settings.config)
@@ -437,12 +451,20 @@ async def save_location(request: Request) -> Response:
 
 @router.post("/settings/email", response_class=HTMLResponse)
 async def save_email(request: Request) -> Response:
-    """Set up the failure email, or turn it off. A blank password keeps the saved one."""
+    """Set up the failure email, or turn it off.
+
+    A blank password keeps the saved one, but only while the server and the username
+    stay the same: otherwise a session could send the saved password somewhere new.
+    """
+    moved = False
 
     def server(form: dict[str, Any], data: dict[str, Any]) -> None:
+        nonlocal moved
         if form.get("off"):
             data.pop("email", None)
             return
+        old_host = (data.get("email") or {}).get("smtp_host")
+        moved = old_host != form.get("smtp_host", "").strip()
         data["email"] = {
             "smtp_host": form.get("smtp_host", "").strip(),
             "smtp_port": _number(form.get("smtp_port", "")) or 587,
@@ -462,7 +484,12 @@ async def save_email(request: Request) -> Response:
         password = form.get("password", "")
         if username:
             new["username"] = username
-            new["password"] = password or old.get("password")
+            same = not moved and old.get("username") == username
+            new["password"] = password or (old.get("password") if same else None)
+            if new["password"] is None:
+                raise forms.FormError(
+                    ["email.password: Enter the password again for a new server or username"]
+                )
         data["email"] = {k: v for k, v in new.items() if v is not None}
 
     return await _change(request, server, account)
@@ -537,6 +564,8 @@ async def save_target(request: Request) -> Response:
         targets = data.setdefault("targets", [])
         for target in targets:
             if target["id"] == target_id:
+                if not form.get("existing"):
+                    raise forms.FormError([f"id: {target_id} is already used by another target"])
                 target["name"] = name
                 return
         if form.get("existing"):
@@ -690,7 +719,7 @@ async def save_trigger(request: Request) -> Response:
     kind = form.get("kind", "")
     new = not form.get("existing")
     trigger_id = form.get("id", "").strip()
-    async with _saving:
+    async with _ui(request).saving:
         settings = _load(request)
         _signed_in_or_403(request, settings)
         data = forms.config_data(settings.config)
@@ -757,23 +786,23 @@ async def change_password(request: Request) -> Response:
         return _page(
             request, "account.html", {"nav": "account", "problem": _wait_message(wait)}, status=429
         )
-    async with _saving:
+    async with _ui(request).saving:
         settings = _load(request)
         _signed_in_or_403(request, settings)
         stored = _password_hash(settings)
         assert stored is not None  # signed in, so one is set
-        ok = await asyncio.to_thread(auth.check_password, form.get("current", ""), stored)
+        ui.throttle.failed(who)
+        ok = await _password_matches(ui, form.get("current", ""), stored)
         problem = None
         if not ok:
-            ui.throttle.failed(who)
             problem = "The current password is not right."
         else:
+            ui.throttle.succeeded(who)
             problem = auth.password_problem(form.get("password", ""), form.get("again", ""))
         if problem:
             return _page(
                 request, "account.html", {"nav": "account", "problem": problem}, status=400
             )
-        ui.throttle.succeeded(who)
         stored = await asyncio.to_thread(auth.hash_password, form["password"])
         new = settings.secrets.model_copy(
             update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]

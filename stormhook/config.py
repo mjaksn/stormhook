@@ -235,8 +235,8 @@ class NwsForecastTrigger(_Trigger):
 
     source: Literal["nws.forecast"]
     metric: Literal["min_temperature", "max_temperature"]
-    below: float | None = None
-    above: float | None = None
+    below: float | None = Field(default=None, allow_inf_nan=False)
+    above: float | None = Field(default=None, allow_inf_nan=False)
     unit: Literal["F", "C"] | None = None
     within_hours: int = Field(ge=1, le=168)
 

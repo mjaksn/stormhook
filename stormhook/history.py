@@ -110,14 +110,16 @@ class History:
 
     async def flush(self) -> None:
         """Write what is not saved yet."""
-        if not self._dirty:
-            return
-        self._dirty = False
-        text = _ENTRIES.dump_json(list(self._entries), indent=1).decode("utf-8") + "\n"
-        try:
-            await asyncio.to_thread(write_atomic, self._path, text, private=True)
-        except OSError as e:
-            log.warning("Could not save %s (%s)", FILE, type(e).__name__)
+        # Again while entries came in during the write, whose own save saw it under
+        # way and scheduled none.
+        while self._dirty:
+            self._dirty = False
+            text = _ENTRIES.dump_json(list(self._entries), indent=1).decode("utf-8") + "\n"
+            try:
+                await asyncio.to_thread(write_atomic, self._path, text, private=True)
+            except OSError as e:
+                log.warning("Could not save %s (%s)", FILE, type(e).__name__)
+                return
 
     async def aclose(self) -> None:
         """Save what is left, before the process stops or starts again."""

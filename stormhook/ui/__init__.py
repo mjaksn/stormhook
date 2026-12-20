@@ -8,6 +8,7 @@ asks for a restart, which :func:`stormhook.__main__.main` does in the same proce
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +54,11 @@ class UiContext:
     service: Service | None = None
     throttle: Throttle = field(default_factory=Throttle)
     probes: Probes = field(default_factory=Probes)
+    # One save at a time, since each reads both files, changes them and writes them
+    # back; and at most two password checks, since each takes 16 MiB. Both belong to
+    # this start's event loop, which a restart replaces.
+    saving: asyncio.Lock = field(default_factory=asyncio.Lock)
+    checking: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     _history: History | None = None
 
     @property

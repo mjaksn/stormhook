@@ -39,9 +39,12 @@ CSRF_COOKIE = "stormhook_csrf"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 _KEY_LABEL = b"stormhook ui session v1"
 
-# Failed logins from one address before it must wait, and the longest wait.
+# Failed logins from one address before it must wait, from all addresses together
+# before every one must, and the longest wait.
 FREE_TRIES = 5
+ALL_FREE_TRIES = 25
 LONGEST_WAIT_SECONDS = 15 * 60
+_ALL = "*"
 
 
 def _b64(data: bytes) -> str:
@@ -140,7 +143,12 @@ def new_csrf_token() -> str:
 
 def csrf_matches(cookie: str | None, form: str | None) -> bool:
     """Say whether a form's CSRF token is the one its cookie carries."""
-    return bool(cookie) and bool(form) and hmac.compare_digest(str(cookie), str(form))
+    # As bytes: compare_digest refuses a str that is not ASCII.
+    return (
+        bool(cookie)
+        and bool(form)
+        and hmac.compare_digest(str(cookie).encode("utf-8"), str(form).encode("utf-8"))
+    )
 
 
 def new_setup_code() -> str:
@@ -151,17 +159,23 @@ def new_setup_code() -> str:
 
 def setup_code_matches(code: str, given: str) -> bool:
     """Say whether ``given`` is ``code``, ignoring spaces and hyphens."""
-    plain = "".join(c for c in given if c.isdigit())
-    return hmac.compare_digest(code.replace("-", ""), plain)
+    # ASCII digits only: str.isdigit takes other scripts' digits too.
+    plain = "".join(c for c in given if c in "0123456789")
+    return hmac.compare_digest(code.replace("-", "").encode("ascii"), plain.encode("ascii"))
 
 
 @dataclass
 class Throttle:
     """Slows down guessing: after :data:`FREE_TRIES` failures an address must wait.
 
-    Each failure past those doubles the wait, up to :data:`LONGEST_WAIT_SECONDS`. A
-    success clears the address. Kept in memory: a restart forgets it, which costs a
-    guesser a restart they cannot cause.
+    Each failure past those doubles the wait, up to :data:`LONGEST_WAIT_SECONDS`.
+    Failures from every address together count too, past :data:`ALL_FREE_TRIES`, so
+    a host with many addresses gains little. A success clears the address and the
+    total. Kept in memory: a restart forgets it, which costs a guesser a restart they
+    cannot cause.
+
+    Count a try with :meth:`failed` before checking it and clear it with
+    :meth:`succeeded` after, so tries sent all at once are counted before any ends.
     """
 
     clock: Callable[[], float] = time.monotonic
@@ -170,23 +184,28 @@ class Throttle:
 
     def wait(self, who: str) -> int:
         """Return the whole seconds ``who`` must still wait before trying again."""
-        left = self._until.get(who, 0.0) - self.clock()
-        return max(0, int(left + 0.999))
+        until = max(self._until.get(who, 0.0), self._until.get(_ALL, 0.0))
+        return max(0, int(until - self.clock() + 0.999))
 
     def failed(self, who: str) -> None:
-        """Count a failure from ``who``."""
-        count = self._failures.get(who, 0) + 1
-        self._failures[who] = count
-        if count >= FREE_TRIES:
-            seconds = min(LONGEST_WAIT_SECONDS, 2 ** (count - FREE_TRIES + 1))
-            self._until[who] = self.clock() + seconds
+        """Count a failure, or a try not yet checked, from ``who``."""
+        self._count(who, FREE_TRIES)
+        self._count(_ALL, ALL_FREE_TRIES)
         # A bound on what a scan of many addresses can make this hold.
         if len(self._failures) > 1000:
-            oldest = next(iter(self._failures))
+            oldest = next(k for k in self._failures if k != _ALL)
             self._failures.pop(oldest)
             self._until.pop(oldest, None)
 
+    def _count(self, key: str, free: int) -> None:
+        count = self._failures.get(key, 0) + 1
+        self._failures[key] = count
+        if count >= free:
+            seconds = min(LONGEST_WAIT_SECONDS, 2 ** (count - free + 1))
+            self._until[key] = self.clock() + seconds
+
     def succeeded(self, who: str) -> None:
-        """Clear ``who``'s failures."""
-        self._failures.pop(who, None)
-        self._until.pop(who, None)
+        """Clear ``who``'s failures, and the total."""
+        for key in (who, _ALL):
+            self._failures.pop(key, None)
+            self._until.pop(key, None)
