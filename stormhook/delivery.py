@@ -98,6 +98,9 @@ class Opened(BaseModel):
     # its end is in the same unit even if the trigger is removed. Left out of the
     # state file for an alert, whose memory is saved as it was before forecasts.
     unit: Unit | None = Field(default=None, exclude_if=lambda value: value is None)
+    # For an outlook, the day the trigger watched when it started the period, so a
+    # trigger moved to another day ends it. Left out for other sources, likewise.
+    day: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Started(BaseModel):
@@ -370,10 +373,12 @@ def plan(
 
     def start(trigger: Trigger, item: Item, mine: dict[str, Opened]) -> None:
         unit = _unit(trigger, temperature_unit) if isinstance(item, ForecastItem) else None
+        day = getattr(trigger, "day", None) if isinstance(item, OutlookItem) else None
         mine[item.id] = Opened(
             target=trigger.target,
             expects_end={"started", "ended"} <= set(trigger.report),
             unit=unit,
+            day=day,
         )
         say(trigger, "started", item, trigger.target, unit=unit)
 
@@ -390,12 +395,23 @@ def plan(
             opened.unit,
         )
 
+    def new_day(trigger: Trigger, item: Item, opened: Opened) -> bool:
+        return isinstance(item, OutlookItem) and opened.day != getattr(trigger, "day", None)
+
     def moved(trigger: Trigger, item: Item, opened: Opened) -> bool:
-        # Pointed at another target, or for a forecast now reporting in another unit:
-        # either way the trigger stops where it was and starts afresh.
-        if opened.target != trigger.target:
+        # Pointed at another target, for a forecast now reporting in another unit, or
+        # for an outlook now watching another day: the trigger stops where it was.
+        if opened.target != trigger.target or new_day(trigger, item, opened):
             return True
         return isinstance(item, ForecastItem) and opened.unit != _unit(trigger, temperature_unit)
+
+    def restart(trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened]) -> None:
+        # It starts again where it is pointed now, if it still watches the item there:
+        # a period of the day an outlook trigger has left must meet its new day.
+        stop(trigger, item, opened)
+        del mine[item.id]
+        if matches(trigger, item, opened=not new_day(trigger, item, opened)):
+            start(trigger, item, mine)
 
     touched = {c.item.id for c in changes}
     for trigger in active:
@@ -433,8 +449,7 @@ def plan(
                 if not _same_value(change, opened.unit):
                     say(trigger, "updated", item, opened.target, unit=opened.unit)
             else:
-                stop(trigger, item, opened)
-                start(trigger, item, mine)
+                restart(trigger, item, opened, mine)
         # Items in force with no change this poll: one this trigger has not started
         # (a new, re-enabled or retargeted trigger, or one whose events now include
         # it), or one it started that it no longer watches or sends elsewhere.
@@ -449,8 +464,7 @@ def plan(
                 del mine[item.id]
                 stop(trigger, item, opened)
             elif moved(trigger, item, opened):
-                stop(trigger, item, opened)
-                start(trigger, item, mine)
+                restart(trigger, item, opened, mine)
         # Anything it remembers that is no longer tracked has ended without an
         # ``ended`` it could send, as when the state was emptied.
         for key in [k for k in mine if k not in tracked]:

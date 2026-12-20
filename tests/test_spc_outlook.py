@@ -14,7 +14,7 @@ import httpx2
 import pytest
 from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
 
-from stormhook import config
+from stormhook import config, spc_poller
 from stormhook.__main__ import make_service
 from stormhook.delivery import plan
 from stormhook.geometry import contains
@@ -532,3 +532,79 @@ def test_the_service_reads_the_outlook_only_while_a_trigger_does(data_dir: Path)
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+# What review found
+
+
+def test_a_trigger_moved_to_another_day_ends_the_old_day_and_starts_the_new(
+    data_dir: Path,
+) -> None:
+    tomorrow = read(cake("ENH"))
+    after = read(cake("ENH", issue="202612051930", expire="202612081200"), 3)
+    first = tracked_of(tomorrow, after)
+    out, memory = planned(config.load(data_dir), first.changes, first.tracked)
+    assert out == [("started", tomorrow.id, None, "ENH")]
+    settings = edited(data_dir, 'day = "tomorrow"', 'day = "day_after_tomorrow"')
+    again = diff(first.tracked, {}, now=NOW, ended=first.ended)
+    out, memory = planned(settings, again.changes, again.tracked, memory)
+    assert out == [
+        ("ended", tomorrow.id, "trigger_changed", "ENH"),
+        ("started", after.id, None, "ENH"),
+    ]
+    assert set(memory["severe-tomorrow"].items) == {after.id}
+
+
+@pytest.mark.anyio
+async def test_a_failed_time_zone_lookup_keeps_the_zone_known(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    spc = Spc(files())
+    poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    down = spc.__call__
+
+    def nws_down(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.weather.gov":
+            return httpx2.Response(503)
+        return down(request)
+
+    poller.client = client(nws_down)
+    poller._looked_up -= spc_poller.LOOKUP_SECONDS + 1
+    await poller.poll_once()
+    await poller.aclose()
+    assert poller.today(NOW) == date(2026, 12, 5)
+    assert "keeping the one known" in caplog.text
+
+
+def test_a_probability_trigger_alone_does_not_keep_the_poller_needed(data_dir: Path) -> None:
+    text = CONFIG_TOML.replace(
+        'product = "categorical"\nday = "tomorrow"\nat_least = "ENH"',
+        'product = "tornado"\nday = "tomorrow"\nat_least_percent = 10',
+    )
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    service = Service(config.load(data_dir), data_dir, clock=lambda: NOW, callback_key=b"k" * 32)
+    poller = SpcOutlookPoller(config.load(data_dir), data_dir, service=service)
+    assert not poller.needed
+
+
+@pytest.mark.anyio
+async def test_a_start_for_a_period_that_left_the_files_still_goes(
+    data_dir: Path, target: Target
+) -> None:
+    edited(data_dir, 'day = "tomorrow"', 'day = "today"')
+    # Day 1 now holds tomorrow's period; today's has left every file but runs to 12Z.
+    today = read(cake("ENH", expire="202612061200"), 1)
+    spc = Spc(
+        {
+            1: cake("SLGT", issue="202612060600"),
+            2: cake("TSTM"),
+            3: cake("TSTM", expire="202612081200"),
+        }
+    )
+    poller = poller_for(data_dir, spc, target)
+    poller.items = {today.id: today}
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [(b["transition"], b["item"]["id"]) for b in target.bodies] == [("started", today.id)]

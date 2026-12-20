@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx2
 
 from stormhook import polled
-from stormhook.config import Settings
+from stormhook.config import NwsForecastTrigger, Settings, Trigger
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
 from stormhook.service import Service
 from stormhook.sources import nws_forecast
@@ -85,6 +85,10 @@ class ForecastPoller(PolledSource):
             (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
             default=None,
         )
+
+    def reads(self, trigger: Trigger) -> bool:
+        """Whether ``trigger`` is a forecast trigger."""
+        return isinstance(trigger, NwsForecastTrigger)
 
     @property
     def staleness_minutes(self) -> int:

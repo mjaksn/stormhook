@@ -255,13 +255,15 @@ the point (its time zone from the NWS API's `/points`, looked up daily), once th
 category there is at least `at_least`. It updates when a later issue changes the
 category and it is still at least that, and ends with `"end_reason":
 "forecast_changed"` when a later issue lowers it below, with `"expired"` at 12Z when the
-period is over, or with `"trigger_changed"`. The day is checked only to start: once
+period is over, or with `"trigger_changed"`, which includes a trigger moved to another
+day: that ends the old day's period and starts the new day's. The day is checked only
+to start: once
 started, tomorrow's risk is not ended at local midnight when it becomes today's, so a
 receiver's reminders run until the weather is over. The Day 1, 2 and 3 files are
 polled every 5 minutes with `If-None-Match`; of two copies of one period, the later
 issue is the one taken, and an issue older than the one held, from a cache that is
 behind, is ignored. A file that cannot be fetched or read fails the poll and changes
-nothing. The state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
+nothing; a failed daily time zone lookup keeps the zone already known. The state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
 
 ### `item` for `spc.md`
 

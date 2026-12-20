@@ -26,7 +26,7 @@ import httpx2
 from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from stormhook import mail
-from stormhook.config import Settings
+from stormhook.config import Settings, Trigger
 from stormhook.delivery import AnyChange, Delivery, Sender, Sent, plan
 from stormhook.service import Service, run_together
 from stormhook.sources.nws_alerts import FetchError
@@ -232,10 +232,14 @@ class PolledSource(ABC):
                 self._point_failed(e)
         return changes
 
+    def reads(self, trigger: Trigger) -> bool:
+        """Whether ``trigger`` is one this poller serves: by default, any on its source."""
+        return trigger.source == self.source
+
     @property
     def needed(self) -> bool:
         """Whether an enabled trigger reads the source, or something is left to finish."""
-        reads = any(t.source == self.source and t.enabled for t in self._settings.config.triggers)
+        reads = any(t.enabled and self.reads(t) for t in self._settings.config.triggers)
         return reads or bool(self.sent) or bool(self.sender.pending)
 
     @property
