@@ -73,7 +73,7 @@ limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
 `"status": "stale"`, and `stale_sources` names them (`"nws.alerts"`, `"nws.forecast"`,
 `"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. A forecast that
 arrives with no low, or no high, that an enabled trigger reads is no successful fetch,
-nor is an outlook with a risk area whose category cannot be read. A source is also stale
+nor is an outlook file that arrives but cannot be read whole. A source is also stale
 when a part of it has gone unread that long though the rest was fetched: one hazard's
 SPC probability files, or the text of a recent mesoscale discussion. If an enabled
 trigger reads a source but none can be polled, because the location or the contact
