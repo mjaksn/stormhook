@@ -52,8 +52,9 @@ __all__ = [
 SOURCE: Final = "spc.md"
 API = "https://api.weather.gov/products/"
 LIST_URL = f"{API}types/SWO/locations/MCD"
-# A product id goes into a URL path, so only these characters are taken from the list.
-_ID = re.compile(r"^[A-Za-z0-9-]{1,80}$")
+# A product id goes into a URL path, so only these characters are taken from the list,
+# and the whole id must be made of them: ``$`` would let a newline at the end through.
+_ID = re.compile(r"[A-Za-z0-9-]{1,80}")
 
 _NUMBER = re.compile(r"Mesoscale Discussion\s+(\d{1,4})", re.IGNORECASE)
 # It may wrap: it runs to the next blank line.
@@ -149,7 +150,7 @@ async def fetch_list(
     for entry in graph:
         try:
             product = entry["id"]
-            if not isinstance(product, str) or not _ID.match(product):
+            if not isinstance(product, str) or not _ID.fullmatch(product):
                 continue
             out.append(Listed(product, _issued(entry["issuanceTime"])))
         except KeyError, TypeError, ValueError, OverflowError:
@@ -161,7 +162,7 @@ async def fetch_text(
     client: httpx2.AsyncClient, product: str, *, contact: str, deadline: float = 25.0
 ) -> str:
     """Fetch one discussion's product text."""
-    if not _ID.match(product):
+    if not _ID.fullmatch(product):
         raise FetchError("a product id that cannot go in a URL")
     body, _ = await _get(client, f"{API}{product}", contact, deadline)
     text = body.get("productText") if isinstance(body, dict) else None

@@ -418,8 +418,11 @@ async def test_a_text_that_cannot_be_read_is_logged_once_and_not_fetched_again(
 
 
 @pytest.mark.anyio
-async def test_an_id_that_cannot_go_in_a_url_is_left_out(data_dir: Path, target: Target) -> None:
-    api = Api({"../alerts?x=1": (ISSUED, text())})
+@pytest.mark.parametrize("product", ["../alerts?x=1", "aaaa-0001\n", ""])
+async def test_an_id_that_cannot_go_in_a_url_is_left_out(
+    data_dir: Path, target: Target, product: str
+) -> None:
+    api = Api({product: (ISSUED, text())})
     poller = poller_for(data_dir, api, target)
     await poller.poll_once()
     await poller.aclose()
