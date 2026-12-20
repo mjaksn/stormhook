@@ -383,8 +383,10 @@ async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir
     await answered(callbacks, OTHER)
     await settle(lambda: callbacks.missed == 2)
     assert [e.title for e in reported] == ["no callback for trigger tornado-warning"] * 2
-    # Saved in the background, after the timer.
-    await settle(lambda: states(data_dir) == ["missed", "missed"])
+    # Saved in the background, after the timer. Waited for before the file is read: on
+    # Windows a save cannot replace a file the test has open, as polling it did.
+    await callbacks.flush()
+    assert states(data_dir) == ["missed", "missed"]
     async with asgi(poller) as client:
         assert (await client.get("/health")).json()["missed_callbacks"] == 2
         assert (await client.post(f"/callbacks/{token(data_dir, DLV)}")).status_code == 204
@@ -818,7 +820,9 @@ async def test_a_try_whose_outbox_was_lost_is_not_said_to_have_been_answered(
 @pytest.mark.anyio
 async def test_a_missed_callback_is_forgotten_once_its_late_window_ends(data_dir: Path) -> None:
     mono = [0.0]
-    callbacks = callbacks_in(data_dir, timeout=0.05, monotonic=lambda: mono[0])
+    # The timeout leaves a slow runner time to finish answering, and to move the clock
+    # below, before the miss is noticed; at 0.05 s a 3.15 runner was not given it.
+    callbacks = callbacks_in(data_dir, timeout=0.5, monotonic=lambda: mono[0])
     await answered(callbacks)
     # A day later by the monotonic clock when the miss is noticed: nothing more to take.
     mono[0] = 24 * 3600.0 + 1
