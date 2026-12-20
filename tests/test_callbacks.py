@@ -295,14 +295,15 @@ async def test_a_callback_in_time_is_taken_once(data_dir: Path, sent: bytes) -> 
     reported: list[mail.Event] = []
     poller = poller_for(data_dir, answering(), Target())
     poller.callbacks = poller.service.callbacks = callbacks_in(
-        data_dir, timeout=0.1, report=reported.append
+        data_dir, timeout=0.5, report=reported.append
     )
     await answered(poller.callbacks)
     async with asgi(poller) as client:
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
         assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
-    # Past its timeout now, and nothing is reported.
-    await asyncio.sleep(0.3)
+    # Past its timeout now, and nothing is reported. The timeout leaves a slow runner
+    # time to post the callback before it passes, as Windows CI was not given at 0.1 s.
+    await asyncio.sleep(0.7)
     assert reported == []
     assert poller.callbacks.missed == 0
     assert poller.callbacks.records == []
