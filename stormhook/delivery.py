@@ -143,6 +143,10 @@ class Delivery(BaseModel):
     end_reason: DeliveryEndReason | None = None
     # As it was when planned, for a trigger removed before the delivery is made.
     trigger_name: str = ""
+    # For an outlook, the day the trigger watched when this was planned, so a start
+    # saved before the trigger moved to another day is not sent. Left out for other
+    # sources, and absent from deliveries saved before it was kept.
+    day: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
     in_flight: bool = False
 
@@ -306,6 +310,7 @@ def plan(
         item: Item,
         reason: DeliveryEndReason | None = None,
         unit: Unit | None = None,
+        day: str | None = None,
     ) -> None:
         if reports:
             out.append(
@@ -317,6 +322,7 @@ def plan(
                     item=_in_unit(item, unit),
                     end_reason=reason,
                     trigger_name=name,
+                    day=day,
                 )
             )
 
@@ -383,6 +389,7 @@ def plan(
             item,
             reason,
             unit,
+            getattr(trigger, "day", None) if isinstance(item, OutlookItem) else None,
         )
 
     def start(trigger: Trigger, item: Item, mine: dict[str, Opened]) -> None:
@@ -821,9 +828,9 @@ class Sender:
         Saved before a restart, perhaps under another configuration, or waiting to be
         tried again while the alert changed: what the trigger and the alert are now
         decides. So a trigger disabled, removed, no longer reporting the transition,
-        pointed elsewhere or not watching the alert's event now starts and updates
-        nothing; the payload is still the one planned. An ``ended`` always goes, so the
-        target it started at can stand down.
+        pointed elsewhere, moved to another day or not watching the alert's event now
+        starts and updates nothing; the payload is still the one planned. An
+        ``ended`` always goes, so the target it started at can stand down.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
@@ -840,6 +847,8 @@ class Sender:
             if delivery.transition not in trigger.report
             else f"now sends to target {trigger.target}"
             if trigger.target != delivery.target
+            else f"now watches {getattr(trigger, 'day', None)}"
+            if delivery.day is not None and getattr(trigger, "day", None) != delivery.day
             else f"does not watch {getattr(item, 'event', None) or item.describe()}"
             if not _matches(
                 trigger,

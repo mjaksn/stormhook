@@ -556,6 +556,28 @@ def test_a_trigger_moved_to_another_day_ends_the_old_day_and_starts_the_new(
 
 
 @pytest.mark.anyio
+async def test_a_saved_start_for_a_day_the_trigger_left_is_dropped(
+    data_dir: Path, target: Target
+) -> None:
+    edited(data_dir, 'report = ["started", "updated", "ended"]', 'report = ["started"]')
+    first = poller_for(data_dir, Spc(files()), target)
+    await first.poll_once()
+    # Saved, not yet sent, when stormhook stops.
+    assert [d.transition for d in first.sender.pending] == ["started"]
+    await first.aclose()
+    text = (data_dir / config.CONFIG_FILE).read_text(encoding="utf-8")
+    (data_dir / config.CONFIG_FILE).write_text(
+        text.replace('day = "tomorrow"', 'day = "today"'), encoding="utf-8"
+    )
+    again = poller_for(data_dir, Spc(files()), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    # Today is only Marginal, and tomorrow is no longer watched.
+    assert target.bodies == []
+
+
+@pytest.mark.anyio
 async def test_a_failed_time_zone_lookup_keeps_the_zone_known(
     data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
 ) -> None:
