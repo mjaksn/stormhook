@@ -398,7 +398,7 @@ and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 582 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
+| Test | `pytest` | 585 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
