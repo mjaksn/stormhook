@@ -577,6 +577,35 @@ async def test_a_saved_start_for_a_day_the_trigger_left_is_dropped(
     assert target.bodies == []
 
 
+@pytest.mark.parametrize("geometry", [None, "absent", {"type": "Point", "coordinates": [0, 0]}])
+def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
+    body = cake("ENH")
+    top = body["features"][-1]
+    if geometry == "absent":
+        del top["geometry"]
+    else:
+        top["geometry"] = geometry
+    with pytest.raises(ValueError, match="risk has no area"):
+        read(body)
+
+
+@pytest.mark.anyio
+async def test_a_damaged_area_keeps_what_was_started(data_dir: Path, target: Target) -> None:
+    spc = Spc(files())
+    poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    damaged = cake("ENH", issue="202612051930")
+    damaged["features"][-1]["geometry"] = None
+    spc.files[2] = damaged
+    with pytest.raises(FetchError, match="ENH risk has no area"):
+        await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # Not taken for a downgrade: the risk stays started, and no end goes.
+    assert [b["transition"] for b in target.bodies] == ["started"]
+    assert any(i.level == 3 for i in poller.items.values())
+
+
 @pytest.mark.anyio
 async def test_a_failed_time_zone_lookup_keeps_the_zone_known(
     data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture

@@ -26,7 +26,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from stormhook import __version__
 from stormhook.clock import stamp
-from stormhook.geometry import contains
+from stormhook.geometry import contains, is_area
 from stormhook.sources.nws_alerts import FetchError, served_time
 
 __all__ = ["SOURCE", "Category", "Change", "FetchError", "OutlookItem", "fetch", "parse"]
@@ -207,7 +207,8 @@ def parse(
 
     Raises :class:`ValueError` for a file that cannot be read whole, since a category
     read from part of one could be lower than the truth: its features must agree on
-    the issue and expiry times, and every polygon must be readable.
+    the issue and expiry times, and every category it knows must have a readable
+    area.
     """
     features = body["features"]
     times: set[tuple[datetime, datetime]] = set()
@@ -221,7 +222,11 @@ def parse(
                 # The empty product's one feature, or a category stormhook does not
                 # know; the latter is never higher than the ones it does.
                 continue
-            if contains(feature.get("geometry"), longitude, latitude) and (
+            geometry = feature.get("geometry")
+            if not is_area(geometry):
+                # A risk area that has lost its shape is damage, not a downgrade.
+                raise ValueError(f"the Day {day} outlook's {label} risk has no area")
+            if contains(geometry, longitude, latitude) and (
                 best is None or LEVELS[label][0] > LEVELS[best][0]
             ):
                 best = label

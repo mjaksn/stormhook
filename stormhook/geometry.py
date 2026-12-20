@@ -34,6 +34,15 @@ def _polygon(longitude: float, latitude: float, rings: Sequence[Any]) -> bool:
     return inside
 
 
+# The geometry types that can hold a point.
+AREAS = frozenset({"Polygon", "MultiPolygon", "GeometryCollection"})
+
+
+def is_area(geometry: Any) -> bool:
+    """Whether ``geometry`` is a GeoJSON geometry of a kind that can hold a point."""
+    return isinstance(geometry, dict) and geometry.get("type") in AREAS
+
+
 def contains(geometry: Any, longitude: float, latitude: float) -> bool:
     """Whether the point lies inside ``geometry``, a GeoJSON geometry object.
 
