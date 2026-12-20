@@ -841,13 +841,17 @@ class Sender:
         starts and updates nothing; the payload is still the one planned. An
         ``ended`` always goes, so the target it started at can stand down.
 
-        Time passing is not such a change. A forecast start tried again after its range
-        has passed still goes, since the next poll sends its ``ended``, which would
-        otherwise reach a target that never heard the start.
+        Time passing is not such a change where the trigger reports ``ended``. A
+        forecast start tried again after its range has passed still goes, since the
+        next poll sends its ``ended``, which would otherwise reach a target that never
+        heard the start. Where the trigger reports no ``ended``, nothing would follow
+        it, and a start for a range that is over is dropped, as for an alert.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
-        now = _moment(item, self._clock())
+        now: datetime | None = self._clock()
+        if trigger is not None and "ended" in trigger.report:
+            now = _moment(item, now)
         why = (
             None
             if delivery.transition == "ended"
