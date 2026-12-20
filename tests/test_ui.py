@@ -1384,6 +1384,10 @@ async def test_a_delivery_sent_again_after_a_restart_keeps_one_entry(tmp_path: P
     assert len(history.entries) == 2
     assert outcomes["dlv_once"] == "Sent, and the automation called back"
     assert outcomes["dlv_open"] == "Failed after 3 tries"
+    # The replayed result is the newest, so it comes first.
+    history.delivery(delivery(id="dlv_once_more"), "Sent, and the receiver answered", "sent")
+    history.delivery(delivery(id="dlv_open"), "Sent, and the receiver answered", "sent")
+    assert history.entries[0].delivery == "dlv_open"
     await history.aclose()
 
 

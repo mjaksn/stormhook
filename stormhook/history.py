@@ -91,24 +91,28 @@ class History:
         """Record how ``delivery`` ended, or how its callback already said it did.
 
         A delivery sent again after a restart, as when saving its removal from the
-        outbox failed, updates its entry rather than adding a second one, and keeps the
-        outcome its callback already gave.
+        outbox failed, moves its entry to the front with the new outcome rather than
+        adding a second one, unless its callback already gave the outcome.
         """
         early = self._early.pop(delivery.id, None)
         if early is not None:
             outcome, result = early
-        for index, entry in enumerate(self._entries):
+        for entry in self._entries:
             if entry.delivery == delivery.id:
                 if not entry.settled:
-                    self._entries[index] = entry.model_copy(
-                        update={
-                            "at": self._clock(),
-                            "outcome": outcome,
-                            "result": result,
-                            "settled": early is not None,
-                        }
+                    # Moved to the front with its new time, so the newest stay first
+                    # and the oldest go first when the history is full.
+                    self._entries.remove(entry)
+                    self.add(
+                        entry.model_copy(
+                            update={
+                                "at": self._clock(),
+                                "outcome": outcome,
+                                "result": result,
+                                "settled": early is not None,
+                            }
+                        )
                     )
-                    self._touched()
                 return
         self.add(
             Entry(
