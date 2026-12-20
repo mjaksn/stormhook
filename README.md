@@ -9,8 +9,9 @@ start, answers a health check, polls NWS alerts for the configured point, and se
 what each alert trigger reports to its target. While a trigger reads the NWS forecast,
 it also polls the point's gridpoint forecast and reports when a daily low or high
 crosses a threshold within the next hours, and while a trigger reads the SPC
-categorical outlook, it reports when today's, tomorrow's or the day after's risk at the
-point reaches a level. If email is set up, it emails the owner
+outlook, it reports when today's, tomorrow's or the day after's risk at the point
+reaches a level, or today's or tomorrow's tornado, wind or hail probability reaches a
+percent. If email is set up, it emails the owner
 when the alerts go stale and when they are current again. A trigger can expect a
 callback from the receiving automation, and one that does not come in time or reports
 a failure is emailed. `AGENTS.md` records the design decisions so far, and

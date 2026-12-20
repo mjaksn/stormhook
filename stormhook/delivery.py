@@ -35,6 +35,7 @@ from stormhook.config import (
     NwsForecastTrigger,
     Settings,
     SpcCategoricalTrigger,
+    SpcProbabilityTrigger,
     Transition,
     Trigger,
 )
@@ -216,10 +217,21 @@ def _matches(
     ``at_least``. The day is checked only to start: for an item the trigger has
     already started (``opened``) the category alone decides, so tomorrow's Enhanced
     risk does not end at midnight when it becomes today's. With no ``today`` the day is
-    not checked.
+    not checked. A probability trigger is the same, for the hazard's percent at the
+    point reaching ``at_least_percent`` and, with ``require_conditional_intensity``, the
+    point lying in a conditional intensity group.
     """
-    if isinstance(trigger, SpcCategoricalTrigger) and isinstance(item, OutlookItem):
-        if item.product != trigger.product or item.level < LEVELS[trigger.at_least][0]:
+    if isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger) and isinstance(
+        item, OutlookItem
+    ):
+        if item.product != trigger.product:
+            return False
+        if isinstance(trigger, SpcCategoricalTrigger):
+            if item.level < LEVELS[trigger.at_least][0]:
+                return False
+        elif item.percent < trigger.at_least_percent or (
+            trigger.require_conditional_intensity and not item.intensified
+        ):
             return False
         if opened or today is None:
             return True

@@ -7,7 +7,11 @@ so the contact address is not sent here: it goes only to sources that ask for it
 
 Each day's categorical outlook is a small layered GeoJSON file, ``day{1,2,3}otlk_cat``,
 whose polygons nest like a wedding cake, so the point's category is the highest of the
-polygons that hold it. A forecast period is the SPC's own day, 12Z to 12Z, and keeps one
+polygons that hold it. Days 1 and 2 also have a probability file for each of tornado,
+wind and hail (``torn``, ``wind``, ``hail``), whose DN is the percent, and a file of
+conditional intensity groups for each (``cigtorn`` and so on), the hatched areas on
+SPC's maps. A hazard's two files are written separately, so they are read together only
+when they agree on the issue time. A forecast period is the SPC's own day, 12Z to 12Z, and keeps one
 identity, the product and the period's start, as it moves from the Day 3 file through
 Day 2 to Day 1's updates; each issuance is a new version of it. ``docs/research/spc.md``
 holds what the files were seen to hold.
@@ -16,6 +20,7 @@ holds what the files were seen to hold.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -29,13 +34,37 @@ from stormhook.clock import stamp
 from stormhook.geometry import contains
 from stormhook.sources.nws_alerts import FetchError, _http_date
 
-__all__ = ["SOURCE", "Category", "Change", "FetchError", "OutlookItem", "fetch", "parse"]
+__all__ = [
+    "SOURCE",
+    "Category",
+    "Change",
+    "FetchError",
+    "OutlookItem",
+    "Probability",
+    "fetch",
+    "parse",
+    "parse_probability",
+]
 
 SOURCE: Final = "spc.outlook"
 BASE = "https://www.spc.noaa.gov/products/outlook/"
 OutlookDay = Literal[1, 2, 3]
 DAYS: tuple[OutlookDay, ...] = (1, 2, 3)
 Label = Literal["TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH"]
+Product = Literal["categorical", "tornado", "wind", "hail"]
+Hazard = Literal["tornado", "wind", "hail"]
+HAZARDS: tuple[Hazard, ...] = ("tornado", "wind", "hail")
+# Only Days 1 and 2 have a probability for each hazard.
+HAZARD_DAYS: tuple[OutlookDay, ...] = (1, 2)
+# Each file's name in the URL.
+FILES: dict[Product, str] = {
+    "categorical": "cat",
+    "tornado": "torn",
+    "wind": "wind",
+    "hail": "hail",
+}
+Intensity = Literal["CIG1", "CIG2", "CIG3"]
+_CIG = re.compile(r"^CIG([123])$")
 
 # The familiar ladder, not SPC's internal DN values, which a receiver should never need.
 LEVELS: dict[Label, tuple[int, str]] = {
@@ -51,9 +80,9 @@ LEVELS: dict[Label, tuple[int, str]] = {
 _DN: dict[int, Label] = {2: "TSTM", 3: "MRGL", 4: "SLGT", 5: "ENH", 6: "MDT", 8: "HIGH"}
 
 
-def file_url(day: OutlookDay) -> str:
-    """Return the URL of one day's layered categorical outlook."""
-    return f"{BASE}day{day}otlk_cat.lyr.geojson"
+def file_url(day: OutlookDay, name: str = "cat") -> str:
+    """Return the URL of one day's layered outlook file, ``cat`` by default."""
+    return f"{BASE}day{day}otlk_{name}.lyr.geojson"
 
 
 def page_url(day: OutlookDay) -> str:
@@ -77,26 +106,38 @@ class Category(BaseModel):
         return cls(label=label, level=level, name=name)
 
 
-class OutlookItem(BaseModel):
-    """One forecast period's categorical outlook at the point, as last issued.
+class Probability(BaseModel):
+    """A hazard's probability at the point, and its conditional intensity group."""
 
-    ``category`` is ``None`` where the point is in no risk area, not even general
-    thunderstorms. ``previous_category`` is the category before the last change, or
-    ``None`` until it has changed.
+    model_config = ConfigDict(frozen=True)
+
+    percent: int
+    conditional_intensity: Intensity | None
+
+
+class OutlookItem(BaseModel):
+    """One forecast period's outlook at the point for one product, as last issued.
+
+    For the categorical product, ``category`` is ``None`` where the point is in no risk
+    area, not even general thunderstorms, and ``previous_category`` is the category
+    before the last change, or ``None`` until it has changed. For a hazard,
+    ``probability`` is the percent at the point, 0 outside every area, with its
+    conditional intensity group or ``None`` outside every one.
     """
 
     model_config = ConfigDict(frozen=True)
 
     source: Literal["spc.outlook"] = SOURCE
     id: str
-    product: Literal["categorical"] = "categorical"
+    product: Product = "categorical"
     local_date: date
     valid_from: AwareDatetime
     valid_to: AwareDatetime
     outlook_day: OutlookDay
     issued_at: AwareDatetime
-    category: Category | None
+    category: Category | None = None
     previous_category: Category | None = None
+    probability: Probability | None = None
     url: str
 
     @property
@@ -104,20 +145,53 @@ class OutlookItem(BaseModel):
         """The category's level, or -1 outside every risk area."""
         return -1 if self.category is None else self.category.level
 
+    @property
+    def percent(self) -> int:
+        """The hazard's probability at the point, or 0."""
+        return 0 if self.probability is None else self.probability.percent
+
+    @property
+    def intensified(self) -> bool:
+        """Whether the point is in a conditional intensity group, CIG1 or higher."""
+        return self.probability is not None and self.probability.conditional_intensity is not None
+
+    @property
+    def reading(self) -> tuple[object, ...]:
+        """What a change in is an update: the category, or the percent and group."""
+        if self.product == "categorical":
+            return (self.level,)
+        group = None if self.probability is None else self.probability.conditional_intensity
+        return (self.percent, group)
+
     def is_over(self, now: datetime) -> bool:
         """Whether the period has ended."""
         return self.valid_to <= now
 
     def describe(self) -> str:
         """Name the item for the log and the failure email."""
-        label = self.category.label if self.category else "no risk"
-        return f"SPC {self.product} outlook {self.local_date.isoformat()} ({label})"
+        reading: str
+        if self.product == "categorical":
+            reading = self.category.label if self.category else "no risk"
+        else:
+            reading = f"{self.percent}%"
+        return f"SPC {self.product} outlook {self.local_date.isoformat()} ({reading})"
 
     def payload(self) -> dict[str, Any]:
-        """Return the item as the payload's ``item`` carries it."""
+        """Return the item as the payload's ``item`` carries it.
+
+        A hazard's has ``probability`` in place of ``category`` and has no previous
+        value, as the design decided; the categorical outlook's has no probability.
+        """
         item = self.model_dump(mode="json")
         for name in ("valid_from", "valid_to", "issued_at"):
             item[name] = stamp(getattr(self, name))
+        if self.product == "categorical":
+            del item["probability"]
+        else:
+            del item["category"], item["previous_category"]
+            item["probability"] = (
+                self.probability or Probability(percent=0, conditional_intensity=None)
+            ).model_dump(mode="json")
         return item
 
 
@@ -134,12 +208,13 @@ class Fetched:
 async def fetch(
     client: httpx2.AsyncClient,
     day: OutlookDay,
+    name: str = "cat",
     *,
     etag: str | None = None,
     last_modified: str | None = None,
     deadline: float = 25.0,
 ) -> Fetched:
-    """Fetch one day's categorical outlook, asking only for a newer copy.
+    """Fetch one day's outlook file, ``cat`` by default, asking only for a newer copy.
 
     A 304 comes back with no body; anything else but a 200 with a FeatureCollection
     raises :class:`FetchError`.
@@ -151,7 +226,7 @@ async def fetch(
         headers["If-Modified-Since"] = last_modified
     try:
         async with asyncio.timeout(deadline):
-            response = await client.get(file_url(day), headers=headers)
+            response = await client.get(file_url(day, name), headers=headers)
     except TimeoutError:
         raise FetchError(f"no complete response within {deadline:g} seconds") from None
     except httpx2.HTTPError as e:
@@ -160,18 +235,18 @@ async def fetch(
     if response.status_code == 304:
         return Fetched(None, etag, last_modified, served)
     if response.status_code != 200:
-        raise FetchError(f"HTTP {response.status_code} for the Day {day} outlook")
+        raise FetchError(f"HTTP {response.status_code} for the Day {day} {name} outlook")
     try:
         body = response.json()
     except ValueError, RecursionError:
-        raise FetchError(f"the Day {day} outlook was not JSON") from None
+        raise FetchError(f"the Day {day} {name} outlook was not JSON") from None
     if not (
         isinstance(body, dict)
         and body.get("type") == "FeatureCollection"
         and isinstance(body.get("features"), list)
         and body["features"]
     ):
-        raise FetchError(f"the Day {day} outlook was not a FeatureCollection")
+        raise FetchError(f"the Day {day} {name} outlook was not a FeatureCollection")
     return Fetched(
         body, response.headers.get("ETag"), response.headers.get("Last-Modified"), served
     )
@@ -243,6 +318,87 @@ def parse(
     )
 
 
+def _times(features: Any, what: str) -> tuple[datetime, datetime]:
+    times = {(_time(f["properties"], "ISSUE"), _time(f["properties"], "EXPIRE")) for f in features}
+    if len(times) != 1:
+        raise ValueError(f"the {what} outlook's features disagree on its times")
+    ((issued, expires),) = times
+    return issued, expires
+
+
+def _percent(properties: Mapping[str, Any]) -> int | None:
+    dn = properties.get("DN")
+    if isinstance(dn, int) and not isinstance(dn, bool) and dn > 0:
+        return dn
+    label = properties.get("LABEL")
+    if isinstance(label, str) and label:
+        value = round(float(label) * 100)
+        return value if value > 0 else None
+    return None
+
+
+class NotTogether(ValueError):
+    """A hazard's probability and intensity files are from different issues."""
+
+
+def parse_probability(
+    probability: Mapping[str, Any],
+    intensity: Mapping[str, Any],
+    hazard: Hazard,
+    day: OutlookDay,
+    *,
+    latitude: float,
+    longitude: float,
+) -> OutlookItem:
+    """Return the period a hazard's two files cover, with the percent and group at the point.
+
+    Raises :class:`NotTogether` when the two files disagree on the issue, as they do
+    for the seconds between one being written and the other, and :class:`ValueError`
+    for a file that cannot be read whole.
+    """
+    what = f"Day {day} {hazard}"
+    try:
+        issued, expires = _times(probability["features"], what)
+        cig_issued, cig_expires = _times(intensity["features"], f"{what} intensity")
+        if (issued, expires) != (cig_issued, cig_expires):
+            raise NotTogether(f"the {what} files are from different issues")
+        percent = 0
+        for feature in probability["features"]:
+            value = _percent(feature["properties"])
+            if (
+                value is not None
+                and value > percent
+                and contains(feature.get("geometry"), longitude, latitude)
+            ):
+                percent = value
+        group: Intensity | None = None
+        for feature in intensity["features"]:
+            match = _CIG.match(str(feature["properties"].get("LABEL") or ""))
+            if match is None:
+                continue
+            label: Intensity = f"CIG{match[1]}"  # type: ignore[assignment]
+            if (group is None or label > group) and contains(
+                feature.get("geometry"), longitude, latitude
+            ):
+                group = label
+    except NotTogether:
+        raise
+    except (KeyError, TypeError, AttributeError, OverflowError) as e:
+        raise ValueError(f"the {what} outlook could not be read ({type(e).__name__})") from None
+    start = expires - timedelta(days=1)
+    return OutlookItem(
+        id=f"{hazard}/{start.strftime('%Y-%m-%dT%H:%MZ')}",
+        product=hazard,
+        local_date=start.date(),
+        valid_from=start,
+        valid_to=expires,
+        outlook_day=day,
+        issued_at=issued,
+        probability=Probability(percent=percent, conditional_intensity=group),
+        url=page_url(day),
+    )
+
+
 def newest(items: list[OutlookItem]) -> dict[str, OutlookItem]:
     """Return one item per period: of copies from two files, the one issued later."""
     out: dict[str, OutlookItem] = {}
@@ -288,7 +444,8 @@ def diff(
     """Compare the periods tracked with the latest copy of each file.
 
     A period seen for the first time starts; one whose category at the point changed
-    is updated, carrying the category it had as ``previous_category``; a newer issue
+    is updated, carrying the category it had as ``previous_category`` (a hazard's, when
+    its percent or intensity group changed, with no previous value); a newer issue
     with the same category replaces the version held without a change, and an older
     one, from a cache that is behind, is ignored. A period stays tracked after it
     leaves the files, until it has ended, which it does as expired at 12Z; one that has
@@ -306,7 +463,7 @@ def diff(
         item = current.get(key)
         if item is None or item.issued_at < held.issued_at:
             tracked[key] = held
-        elif item.level != held.level:
+        elif item.reading != held.reading:
             item = item.model_copy(update={"previous_category": held.category})
             changes.append(Change("updated", item, before=held))
             tracked[key] = item

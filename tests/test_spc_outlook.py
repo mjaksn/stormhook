@@ -577,17 +577,6 @@ async def test_a_failed_time_zone_lookup_keeps_the_zone_known(
     assert "keeping the one known" in caplog.text
 
 
-def test_a_probability_trigger_alone_does_not_keep_the_poller_needed(data_dir: Path) -> None:
-    text = CONFIG_TOML.replace(
-        'product = "categorical"\nday = "tomorrow"\nat_least = "ENH"',
-        'product = "tornado"\nday = "tomorrow"\nat_least_percent = 10',
-    )
-    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
-    service = Service(config.load(data_dir), data_dir, clock=lambda: NOW, callback_key=b"k" * 32)
-    poller = SpcOutlookPoller(config.load(data_dir), data_dir, service=service)
-    assert not poller.needed
-
-
 @pytest.mark.anyio
 async def test_a_start_for_a_period_that_left_the_files_still_goes(
     data_dir: Path, target: Target

@@ -102,7 +102,11 @@ def main(argv: list[str] | None = None) -> None:
 
     needs_polling = any(
         isinstance(
-            t, config.NwsAlertsTrigger | config.NwsForecastTrigger | config.SpcCategoricalTrigger
+            t,
+            config.NwsAlertsTrigger
+            | config.NwsForecastTrigger
+            | config.SpcCategoricalTrigger
+            | config.SpcProbabilityTrigger,
         )
         and t.enabled
         for t in settings.config.triggers
@@ -149,7 +153,8 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
     ):
         ForecastPoller(settings, directory, service=service)
     if spc_poller.has_unfinished(directory, settings) or any(
-        isinstance(t, config.SpcCategoricalTrigger) and t.enabled for t in triggers
+        isinstance(t, config.SpcCategoricalTrigger | config.SpcProbabilityTrigger) and t.enabled
+        for t in triggers
     ):
         SpcOutlookPoller(settings, directory, service=service)
     return service

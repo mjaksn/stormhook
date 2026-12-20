@@ -1,8 +1,10 @@
 """Polling the SPC convective outlooks for the configured point.
 
-Every five minutes the Day 1, 2 and 3 categorical files are fetched, each asking only
-for a copy newer than the last one seen (:mod:`stormhook.sources.spc_outlook`), and
-each forecast period is tracked as an item with the category at the point. Which
+Every five minutes the Day 1, 2 and 3 categorical files are fetched, and for each hazard
+a trigger reads, its Day 1 and 2 probability and intensity files, each asking only for a
+copy newer than the last one seen (:mod:`stormhook.sources.spc_outlook`). Each forecast
+period is tracked as an item per product, with the category or the percent at the
+point. Which
 period is today's, tomorrow's or the day after's depends on the local date at the
 point, so its time zone is looked up in the NWS API's ``/points`` once a day. What the
 triggers report is delivered as :class:`stormhook.polled.PolledSource` does.
@@ -12,20 +14,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2
 
 from stormhook import polled
-from stormhook.config import Settings, SpcCategoricalTrigger, Trigger
+from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
 from stormhook.sources.nws_alerts import FetchError
-from stormhook.sources.spc_outlook import DAYS, OutlookDay, OutlookItem
+from stormhook.sources.spc_outlook import (
+    DAYS,
+    HAZARD_DAYS,
+    Hazard,
+    NotTogether,
+    OutlookDay,
+    OutlookItem,
+)
 
 STATE_FILE = "spc-outlook.json"
 POINT_FILE = "spc-outlook.point"
@@ -66,9 +76,11 @@ class SpcOutlookPoller(PolledSource):
         self._zone: ZoneInfo | None = None
         self._looked_up = 0.0
         self._lookup_warned = False
-        # Per file: what to ask with next, and the period it last held.
-        self._asked: dict[OutlookDay, tuple[str | None, str | None]] = {}
-        self._latest: dict[OutlookDay, OutlookItem] = {}
+        # Per file: what to ask with next, and its last body; per product and day, the
+        # period it last held.
+        self._asked: dict[tuple[OutlookDay, str], tuple[str | None, str | None]] = {}
+        self._bodies: dict[tuple[OutlookDay, str], Mapping[str, Any]] = {}
+        self._latest: dict[tuple[OutlookDay, str], OutlookItem] = {}
         super().__init__(
             settings,
             data_dir,
@@ -80,8 +92,19 @@ class SpcOutlookPoller(PolledSource):
         )
 
     def reads(self, trigger: Trigger) -> bool:
-        """Whether ``trigger`` is a categorical outlook trigger, the only kind read yet."""
-        return isinstance(trigger, SpcCategoricalTrigger)
+        """Whether ``trigger`` is an outlook trigger, categorical or a hazard's."""
+        return isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger)
+
+    def hazards(self) -> list[Hazard]:
+        """Return the hazards to fetch: those an enabled trigger reads, or one started."""
+        wanted: set[str] = {
+            t.product
+            for t in self._settings.config.triggers
+            if isinstance(t, SpcProbabilityTrigger) and t.enabled
+        }
+        for memo in self.sent.values():
+            wanted.update(i.split("/", 1)[0] for i in memo.items)
+        return [h for h in spc_outlook.HAZARDS if h in wanted]
 
     @property
     def staleness_minutes(self) -> int:
@@ -123,28 +146,57 @@ class SpcOutlookPoller(PolledSource):
                 self._looked_up = self._monotonic()
                 self._lookup_warned = False
         served: datetime | None = None
-        asked = dict(self._asked)
-        latest = dict(self._latest)
-        for day in DAYS:
-            etag, modified = asked.get(day, (None, None))
+        asked, bodies, latest = dict(self._asked), dict(self._bodies), dict(self._latest)
+        files = [(day, "cat") for day in DAYS]
+        for hazard in self.hazards():
+            name = spc_outlook.FILES[hazard]
+            files += [(day, n) for day in HAZARD_DAYS for n in (name, f"cig{name}")]
+        changed: set[tuple[OutlookDay, str]] = set()
+        for day, name in files:
+            etag, modified = asked.get((day, name), (None, None))
             fetched = await spc_outlook.fetch(
-                self.client, day, etag=etag, last_modified=modified, deadline=DEADLINE_SECONDS
+                self.client,
+                day,
+                name,
+                etag=etag,
+                last_modified=modified,
+                deadline=DEADLINE_SECONDS,
             )
             served = served or fetched.served
-            if fetched.body is None and day in latest:
-                continue
             if fetched.body is None:
-                # A 304 for a file never read this run: ask again in full next time.
-                asked.pop(day, None)
                 continue
-            try:
-                latest[day] = spc_outlook.parse(
-                    fetched.body, day, latitude=self.latitude, longitude=self.longitude
-                )
-            except ValueError as e:
-                raise spc_outlook.FetchError(str(e)) from None
-            asked[day] = (fetched.etag, fetched.last_modified)
-        self._asked, self._latest = asked, latest
+            bodies[(day, name)] = fetched.body
+            asked[(day, name)] = (fetched.etag, fetched.last_modified)
+            changed.add((day, name))
+        try:
+            for day, name in changed:
+                if name == "cat":
+                    latest[(day, "categorical")] = spc_outlook.parse(
+                        bodies[(day, name)], day, latitude=self.latitude, longitude=self.longitude
+                    )
+            for hazard in self.hazards():
+                name = spc_outlook.FILES[hazard]
+                for day in HAZARD_DAYS:
+                    pair = ((day, name), (day, f"cig{name}"))
+                    if not any(p in changed for p in pair) or not all(p in bodies for p in pair):
+                        continue
+                    try:
+                        latest[(day, hazard)] = spc_outlook.parse_probability(
+                            bodies[pair[0]],
+                            bodies[pair[1]],
+                            hazard,
+                            day,
+                            latitude=self.latitude,
+                            longitude=self.longitude,
+                        )
+                    except NotTogether:
+                        # One written and the other not yet: both are asked for in full
+                        # next time, and the hazard keeps what it held until then.
+                        for p in pair:
+                            asked.pop(p, None)
+        except ValueError as e:
+            raise spc_outlook.FetchError(str(e)) from None
+        self._asked, self._bodies, self._latest = asked, bodies, latest
         return served
 
     def compare(self, now: datetime) -> Compared:
