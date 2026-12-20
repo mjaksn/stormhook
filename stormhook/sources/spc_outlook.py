@@ -32,8 +32,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from stormhook import __version__
 from stormhook.clock import stamp
-from stormhook.geometry import contains
-from stormhook.sources.nws_alerts import FetchError, _http_date
+from stormhook.geometry import contains, is_area
+from stormhook.sources.nws_alerts import FetchError, served_time
 
 __all__ = [
     "SOURCE",
@@ -233,7 +233,7 @@ async def fetch(
         raise FetchError(f"no complete response within {deadline:g} seconds") from None
     except httpx2.HTTPError as e:
         raise FetchError(f"request failed: {type(e).__name__}") from None
-    served = _http_date(response.headers.get("Date"))
+    served = served_time(response.headers)
     if response.status_code == 304:
         return Fetched(None, etag, last_modified, served)
     if response.status_code != 200:
@@ -277,6 +277,18 @@ def _label(properties: Mapping[str, Any]) -> Label | None:
     return None
 
 
+def _area(feature: Mapping[str, Any], what: str) -> Any:
+    """Return a risk feature's geometry, refusing one that has lost its area.
+
+    A risk area that has lost its shape is damage, not a downgrade, so it fails the
+    poll rather than reading as no risk at the point.
+    """
+    geometry = feature.get("geometry")
+    if not is_area(geometry):
+        raise ValueError(f"the {what} risk has no area")
+    return geometry
+
+
 def parse(
     body: Mapping[str, Any], day: OutlookDay, *, latitude: float, longitude: float
 ) -> OutlookItem:
@@ -284,7 +296,8 @@ def parse(
 
     Raises :class:`ValueError` for a file that cannot be read whole, since a category
     read from part of one could be lower than the truth: its features must agree on
-    the issue and expiry times, and every polygon must be readable.
+    the issue and expiry times, and every category it knows must have a readable
+    area.
     """
     features = body["features"]
     times: set[tuple[datetime, datetime]] = set()
@@ -298,7 +311,8 @@ def parse(
                 # The empty product's one feature, or a category stormhook does not
                 # know; the latter is never higher than the ones it does.
                 continue
-            if contains(feature.get("geometry"), longitude, latitude) and (
+            geometry = _area(feature, f"Day {day} {label}")
+            if contains(geometry, longitude, latitude) and (
                 best is None or LEVELS[label][0] > LEVELS[best][0]
             ):
                 best = label
@@ -374,11 +388,10 @@ def parse_probability(
         percent = 0
         for feature in probability["features"]:
             value = _percent(feature["properties"])
-            if (
-                value is not None
-                and value > percent
-                and contains(feature.get("geometry"), longitude, latitude)
-            ):
+            if value is None:
+                continue
+            geometry = _area(feature, f"{what} {value}%")
+            if value > percent and contains(geometry, longitude, latitude):
                 percent = value
         group: Intensity | None = None
         for feature in intensity["features"]:
@@ -386,9 +399,8 @@ def parse_probability(
             if match is None:
                 continue
             label: Intensity = f"CIG{match[1]}"  # type: ignore[assignment]
-            if (group is None or label > group) and contains(
-                feature.get("geometry"), longitude, latitude
-            ):
+            geometry = _area(feature, f"{what} {label}")
+            if (group is None or label > group) and contains(geometry, longitude, latitude):
                 group = label
     except NotTogether:
         raise

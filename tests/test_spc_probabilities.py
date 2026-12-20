@@ -113,6 +113,20 @@ def test_the_label_gives_the_percent_when_the_dn_does_not() -> None:
     assert read(body, hatched(None)).percent == 15
 
 
+@pytest.mark.parametrize("which", ["probability", "intensity"])
+@pytest.mark.parametrize("geometry", [None, "absent", {"type": "Point", "coordinates": [0, 0]}])
+def test_a_risk_without_an_area_is_refused(which: str, geometry: Any) -> None:
+    # A lost area is damage, not a lower risk: reading it as one could end a trigger.
+    probability, intensity = chances(2, 5, 10), hatched()
+    feature = (probability if which == "probability" else intensity)["features"][-1]
+    if geometry == "absent":
+        del feature["geometry"]
+    else:
+        feature["geometry"] = geometry
+    with pytest.raises(ValueError, match="risk has no area"):
+        read(probability, intensity)
+
+
 def test_files_from_different_issues_are_not_read_together() -> None:
     with pytest.raises(NotTogether):
         read(chances(5), hatched(issue="202612051930"))
@@ -394,6 +408,39 @@ async def test_a_hazard_caught_between_writes_keeps_what_it_had(
     assert poller.items["tornado/2026-12-06T12:00Z"].percent == 15
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(("percents", "sent"), [((2, 5, 10), ["started"]), ((2, 5), [])])
+async def test_a_saved_start_waits_for_its_hazard_to_be_read_again(
+    data_dir: Path, target: Target, percents: tuple[int, ...], sent: list[str]
+) -> None:
+    files = every_file()
+    first = poller_for(data_dir, Spc(files), target)
+    await first.poll_once()
+    # Saved, not yet sent, when stormhook stops.
+    assert [d.transition for d in first.sender.pending] == ["started"]
+    await first.aclose()
+    spc = Spc(files)
+    down = {"torn": True}
+
+    def tornado_down(request: httpx2.Request) -> httpx2.Response:
+        if down["torn"] and "torn" in request.url.path:
+            return httpx2.Response(503)
+        return spc(request)
+
+    again = poller_for(data_dir, tornado_down, target)
+    await again.poll_once()
+    await drain(again.sender)
+    # The tornado files could not be read: the saved figures are not news.
+    assert target.bodies == []
+    down["torn"] = False
+    files["day2otlk_torn"] = chances(*percents, issue="202612051930")
+    files["day2otlk_cigtorn"] = hatched(None, issue="202612051930")
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [b["transition"] for b in target.bodies] == sent
+
+
 # What review found
 
 
@@ -468,6 +515,46 @@ async def test_a_hazard_that_never_reads_whole_makes_the_source_stale(
     # Every poll succeeds, but the tornado files never agree: that is stale.
     assert poller.stale
     await poller.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("read_first", [True, False])
+async def test_a_stale_hazard_says_when_it_was_last_read(
+    data_dir: Path, target: Target, read_first: bool
+) -> None:
+    # The categorical files read at every poll; the all-clear still says how long the
+    # tornado figures went unread, not when the last poll was.
+    ticks = [0.0]
+    files = every_file()
+    spc = Failing(files, set() if read_first else {"day2otlk_cigtorn"})
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = SpcOutlookPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    spc.failing.add("day2otlk_cigtorn")
+    ticks[0] = 60 * 60.0
+    await poller.poll_once()
+    ticks[0] = 121 * 60.0
+    await poller.poll_once()
+    await poller.aclose()
+    assert poller.stale
+    assert poller.last_success == NOW + timedelta(minutes=121)
+    expected = NOW if read_first else None
+    assert poller.last_good() == expected
+    poller._check_staleness()
+    assert poller._stale_after == expected
 
 
 @pytest.mark.anyio

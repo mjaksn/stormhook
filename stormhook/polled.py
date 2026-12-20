@@ -58,15 +58,22 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
 
     Then the source is polled even with no enabled trigger reading it, so that a
     trigger disabled or removed while stormhook was stopped still ends what it started,
-    and what was queued still goes. State kept for another location, or a file that
-    cannot be read, counts as nothing to finish.
+    and what was queued still goes. State kept for another location or for none, or a
+    state file that cannot be read, counts as nothing to finish. A point file that
+    cannot be read does not: loading keeps the state then, as it is no move.
     """
     point = point_of(settings)
     if point is None:
         return False
     try:
-        if (data_dir / point_file).read_text(encoding="utf-8").strip() != point:
-            return False
+        recorded = (data_dir / point_file).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return False
+    except OSError, ValueError:
+        recorded = point
+    if recorded != point:
+        return False
+    try:
         data = json.loads((data_dir / state_file).read_text(encoding="utf-8"))
         return bool(data.get("outbox")) or bool(data.get("sent"))
     except OSError, ValueError, RecursionError, AttributeError:
@@ -287,10 +294,12 @@ class PolledSource(ABC):
             else:
                 self._succeeded()
             self._check_staleness()
-            if not self.needed and self.sender.idle:
+            if not self.needed and self.sender.idle and not self._unsaved:
                 # Polled only to finish what a trigger since disabled or removed had
-                # started, and that is done. Not returning, which would stop the
-                # service: waiting, with the sender still running.
+                # started, and that is done and saved: until it is saved, each poll
+                # tries again, or the next start would send it all again. Not
+                # returning, which would stop the service: waiting, with the sender
+                # still running.
                 self.log.info("No trigger reads %s any more; no longer polled", self.name)
                 self.retired = True
                 self._check_staleness()
@@ -365,6 +374,13 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason = None
 
+    def last_good(self) -> datetime | None:
+        """Return when the source last read whole, for the email when it goes stale.
+
+        The last good poll, or None if there has been none since the start.
+        """
+        return self.last_success
+
     def _check_staleness(self) -> None:
         if self.retired:
             # Nothing reads it, so neither its going stale nor its coming back is news.
@@ -378,7 +394,7 @@ class PolledSource(ABC):
                 "%s are stale: no successful fetch for over %d minutes", self.name, minutes
             )
             event = mail.stale(self.name, minutes, at=self.trusted_now())
-            self._stale_after = self.last_success
+            self._stale_after = self.last_good()
         elif self._stale and not stale:
             self.log.info("%s are current again", self.name)
             event = mail.current(self.name, at=self.trusted_now(), last=self._stale_after)

@@ -23,7 +23,7 @@ import contextlib
 import email.utils
 import re
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 import httpx2
@@ -174,8 +174,9 @@ async def fetch(
     own timeouts apply to each read, so a server sending a byte at a time would
     otherwise hold a poll, and the staleness check after it, for ever.
 
-    ``served`` collects the time the response gives in its ``Date`` header, when it
-    gives one with a zone, so the caller can check its own clock against it.
+    ``served`` collects the server's time as the response gives it (see
+    :func:`served_time`), when it gives one with a zone, so the caller can check its
+    own clock against it.
     """
     try:
         async with asyncio.timeout(deadline):
@@ -209,9 +210,29 @@ async def fetch(
         and isinstance(body.get("features"), list)
     ):
         raise FetchError("the response was not a FeatureCollection")
-    if served is not None and (when := _http_date(response.headers.get("Date"))):
+    if served is not None and (when := served_time(response.headers)):
         served.append(when)
     return body
+
+
+def served_time(headers: Mapping[str, str]) -> datetime | None:
+    """Return the server's time as a response gives it, or None if it gives none.
+
+    That is its ``Date`` plus any ``Age``. A cache that serves a stored response may
+    keep the origin's ``Date`` and say how long it has held it in ``Age``; then
+    ``Date`` alone is behind by up to the response's whole lifetime, an hour for the
+    forecast, which would make a right clock look wrong. The NWS API's own edge was
+    seen (2026-12-20) to write ``Date`` afresh on each cached response and send no
+    ``Age``, so this only matters for a cache between stormhook and the API.
+    """
+    when = _http_date(headers.get("Date"))
+    age = headers.get("Age", "").strip()
+    if when is None or not age.isdigit() or not age.isascii():
+        return when
+    try:
+        return when + timedelta(seconds=int(age))
+    except OverflowError:
+        return None
 
 
 def _http_date(value: str | None) -> datetime | None:
