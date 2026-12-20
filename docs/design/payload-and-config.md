@@ -351,8 +351,10 @@ later keeps the item going; and an item whose range has passed is not started ag
 a day after, so a night that is over never gives a second alarm. A forecast that
 crosses the threshold back and forth before the night does give a start each time it
 crosses back past it, with a `forecast_changed` end between. A copy of the gridpoint
-older than the forecast held, as a cache can serve, is ignored. A `started` still being
-tried again when its range ends is sent all the same, and its `ended` follows it.
+older than the forecast held, as a cache can serve, is ignored. A `started` refused
+until its range has ended is still sent on its next try, and its `ended` follows it, if
+that try comes before the next poll; once a poll has queued its `ended`, the two are
+dropped together, as for an alert.
 
 A forecast with no low that can be read, or no high, while an enabled trigger reads
 that one, fails the poll and changes nothing: the gridpoint always carries a week of
