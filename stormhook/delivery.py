@@ -35,13 +35,15 @@ from stormhook.config import (
     NwsForecastTrigger,
     Settings,
     SpcCategoricalTrigger,
+    SpcMdTrigger,
     SpcProbabilityTrigger,
     Transition,
     Trigger,
 )
-from stormhook.sources import nws_alerts, nws_forecast, spc_outlook
+from stormhook.sources import nws_alerts, nws_forecast, spc_md, spc_outlook
 from stormhook.sources.nws_alerts import AlertItem
 from stormhook.sources.nws_forecast import ForecastItem, Unit
+from stormhook.sources.spc_md import DiscussionItem
 from stormhook.sources.spc_outlook import LEVELS, OutlookItem
 from stormhook.tracking import Change, EndReason
 
@@ -67,12 +69,15 @@ for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 # What a delivery is about: an item from one source, which its ``source`` names.
-Item = Annotated[AlertItem | ForecastItem | OutlookItem, Field(discriminator="source")]
+Item = Annotated[
+    AlertItem | ForecastItem | OutlookItem | DiscussionItem, Field(discriminator="source")
+]
 # One poll's change, from whichever source.
-AnyChange = Change | nws_forecast.Change | spc_outlook.Change
+AnyChange = Change | nws_forecast.Change | spc_outlook.Change | spc_md.Change
 # Why an item ended for a trigger: the item's own end; a change to the trigger
 # (pointed elsewhere, disabled, removed or no longer watching the event); or, for a
-# forecast or an outlook, a later issue no longer past the trigger's threshold.
+# forecast, an outlook or a corrected discussion, a later issue no longer past the
+# trigger's threshold.
 DeliveryEndReason = EndReason | Literal["trigger_changed", "forecast_changed"]
 # Requests that failed before any of the request could reach the receiver. Any other
 # failure, a timeout after the request was written say, may hide one that arrived.
@@ -224,7 +229,15 @@ def _matches(
     not checked. A probability trigger is the same, for the hazard's percent at the
     point reaching ``at_least_percent`` and, with ``require_conditional_intensity``, the
     point lying in a conditional intensity group.
+
+    A discussion trigger watches a discussion covering the point, stating a watch
+    probability of at least ``min_watch_probability_percent`` if that is set.
     """
+    if isinstance(trigger, SpcMdTrigger) and isinstance(item, DiscussionItem):
+        least = trigger.min_watch_probability_percent
+        return least is None or (
+            item.watch_probability_percent is not None and item.watch_probability_percent >= least
+        )
     if isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger) and isinstance(
         item, OutlookItem
     ):
@@ -304,7 +317,8 @@ def plan(
     past its threshold ends it with ``forecast_changed``, as an item's own end does.
     An outlook trigger depends on ``today``, the local date at the point, and ends
     with ``forecast_changed`` too when a later issue lowers the category below its
-    threshold.
+    threshold, as a discussion trigger does when a correction lowers the watch
+    probability below its minimum.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -341,7 +355,7 @@ def plan(
     def matches(trigger: Trigger, item: Item, *, opened: bool = False) -> bool:
         return _matches(trigger, item, now, temperature_unit, today, opened=opened)
 
-    def matched(trigger: Trigger, prior: ForecastItem | OutlookItem) -> bool:
+    def matched(trigger: Trigger, prior: ForecastItem | OutlookItem | DiscussionItem) -> bool:
         # Whether the trigger as it is now watched the version a newer forecast
         # replaced, which it had started. One whose range has passed is judged at its
         # last moment, as a later forecast can extend a range that the poll comes
@@ -464,13 +478,14 @@ def plan(
                 del mine[item.id]
                 prior = getattr(change, "before", None)
                 if (
-                    isinstance(item, ForecastItem | OutlookItem)
-                    and isinstance(prior, ForecastItem | OutlookItem)
+                    isinstance(item, ForecastItem | OutlookItem | DiscussionItem)
+                    and isinstance(prior, ForecastItem | OutlookItem | DiscussionItem)
                     and not moved(trigger, item, opened)
                     and matched(trigger, prior)
                 ):
                     # A later forecast is back past the threshold, or moved the range
-                    # out of the window, while the trigger is as it was: the item's own
+                    # out of the window, or a corrected discussion's watch probability
+                    # fell below it, while the trigger is as it was: the item's own
                     # end for this trigger, which hears it as it hears any end.
                     say(trigger, "ended", item, opened.target, "forecast_changed", opened.unit)
                 else:

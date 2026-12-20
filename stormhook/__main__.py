@@ -12,10 +12,11 @@ from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__, config, forecast_poller, mail, spc_poller
+from stormhook import __version__, config, forecast_poller, mail, md_poller, spc_poller
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError
 from stormhook.forecast_poller import ForecastPoller
+from stormhook.md_poller import SpcMdPoller
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service
 from stormhook.spc_poller import SpcOutlookPoller
@@ -106,7 +107,8 @@ def main(argv: list[str] | None = None) -> None:
             config.NwsAlertsTrigger
             | config.NwsForecastTrigger
             | config.SpcCategoricalTrigger
-            | config.SpcProbabilityTrigger,
+            | config.SpcProbabilityTrigger
+            | config.SpcMdTrigger,
         )
         and t.enabled
         for t in settings.config.triggers
@@ -135,7 +137,8 @@ def main(argv: list[str] | None = None) -> None:
 def make_service(settings: config.Settings, directory: Path) -> Service | None:
     """Build the service with its pollers, or say why there is none.
 
-    NWS alerts are always polled, and the NWS forecast and SPC outlooks while an
+    NWS alerts are always polled, and the NWS forecast, SPC outlooks and SPC
+    mesoscale discussions while an
     enabled trigger reads them, or while their saved state holds something to finish
     for a trigger that no longer does. No source is polled without both a location and
     a contact address. The service sends the failure email if email is set up. A
@@ -157,6 +160,10 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
         for t in triggers
     ):
         SpcOutlookPoller(settings, directory, service=service)
+    if md_poller.has_unfinished(directory, settings) or any(
+        isinstance(t, config.SpcMdTrigger) and t.enabled for t in triggers
+    ):
+        SpcMdPoller(settings, directory, service=service)
     return service
 
 

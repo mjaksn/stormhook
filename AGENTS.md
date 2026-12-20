@@ -35,7 +35,11 @@ reads the SPC outlook, it polls the Day 1 to 3 categorical files every 5 minutes
 conditional requests, and the Day 1 and 2 probability and intensity files of each hazard
 (tornado, wind, hail) a trigger reads (`stormhook/spc_poller.py`), finds the category or
 percent at the point with a small even-odd test (`stormhook/geometry.py`), and tracks
-each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). Pollers besides the alerts share
+each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). While an
+enabled trigger reads SPC mesoscale discussions, it polls the NWS API's list of them
+every 2 minutes, reads each recent one's text once, and tracks those whose area holds
+the point until their window closes (`stormhook/md_poller.py`,
+`stormhook/sources/spc_md.py`). Pollers besides the alerts share
 `stormhook/polled.py`. No other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
@@ -117,7 +121,7 @@ Two collisions to keep straight:
   in the Day 3 file, until the Day 2 outlook covers it, usually about an hour after
   local midnight.
 - **A mesoscale discussion trigger starts when a discussion covers the point and ends
-  when it expires**, optionally only when it states a watch probability at least as
+  when it expires** or a correction moves it off the point, optionally only when it states a watch probability at least as
   high as the one set. A discussion that states none does not match that minimum.
 - **The configuration lives in a data directory**, `--data-dir`: `/data` in the image, a
   volume owned by the service user, and the current directory when run locally. A
@@ -389,7 +393,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 622 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
+| Test | `pytest` | 659 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

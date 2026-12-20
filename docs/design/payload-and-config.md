@@ -11,8 +11,9 @@ rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and th
 failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
 gridpoint reader and state file (`stormhook/sources/nws_forecast.py`,
 `stormhook/forecast_poller.py`); and the `item` for `spc.outlook`, categorical and
-probabilistic (`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`). Not
-built: the item for `spc.md`.
+probabilistic (`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`); and the
+`item` for `spc.md` (`stormhook/sources/spc_md.py`, `stormhook/md_poller.py`). Every
+source is built.
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
 listed at the end. Field names and examples are still open to change until the code that
@@ -295,6 +296,33 @@ state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
 
 `watch_probability_percent` is `null` when the discussion gives none, which includes
 one about an existing watch.
+
+The SPC publishes no GeoJSON for discussions, so they are read from their product text,
+AWIPS id `SWOMCD`, which the NWS API lists under product type `SWO` and location `MCD`,
+at `/products/types/SWO/locations/MCD`, and serves at `/products/{id}`: the list every 2
+minutes, and each recent discussion's text once. The area is the text's `LAT...LON`
+block (`LLLLOOOO`, with the leading 1 of a longitude of 100 W or more left off), the
+window its `Valid DDHHMMZ - DDHHMMZ` line, and the watch probability its `Probability of
+Watch Issuance...NN percent` line. The research round did not confirm that line's exact
+wording, a longitude west of 100 W or the list's address live, so all three want
+checking against the live API before this is relied on. Texts are fetched four at a
+time, so a slow one holds up only its own slot. A text that fails to fetch is logged
+once and tried again at the next poll, without holding up the rest; one that fails for
+longer than `spc_md_minutes` makes the source stale. One that cannot be read is logged
+once. A discussion whose area holds the point starts, and ends as `expired` when its
+window closes. A corrected discussion is a new product under the same number, and the
+newest one decides: a correction that changes the discussion is an `updated`, one that
+moves its area off the point ends it as `gone`, one that lowers its watch probability
+below a trigger's minimum ends it for that trigger with `forecast_changed`, and the
+window it gives is the one the discussion expires by, so a correction can keep it open
+past the end first given. A correction whose text could not be fetched until that end
+had passed comes after the discussion has ended as `expired`; if its window is still
+open, the discussion starts again for the rest of it. The newest one stays the one that
+decides across a restart, even before its text is fetched again: the state file,
+`spc-md.json`, keeps when the newest product read for each discussion was issued,
+whether it covers the point or not. A `started` saved before a restart and not yet sent
+waits until the discussion's newest text has been read again, since a correction may
+have moved it off the point meanwhile.
 
 ### `item` for `nws.forecast`
 
@@ -701,7 +729,7 @@ single-hazard probability for Day 3, and there is no trigger on Day 3's combined
 probability: the categorical trigger already covers that day.
 
 A mesoscale discussion trigger starts when a discussion's area covers the point and
-ends when the discussion expires. `min_watch_probability_percent` is optional; with
+ends when the discussion expires, or when a correction moves its area off the point. `min_watch_probability_percent` is optional; with
 it, a discussion matches only if it states a watch probability at least that high, so
 one that states none, such as one about a watch already in force, does not match.
 
