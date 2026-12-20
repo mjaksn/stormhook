@@ -245,19 +245,27 @@ also carries a `local_date` in the location's time zone.
   after local midnight, until the Day 2 outlook is issued, so for that hour a
   probability trigger on tomorrow has nothing to read. Its state holds: nothing starts
   or ends until the Day 2 outlook arrives.
-- A hazard's percent is read from its layered probability file and its group from
-  its intensity file (`day{1,2}otlk_torn` and `day{1,2}otlk_cigtorn`, and likewise for
-  wind and hail), fetched only for the hazards an enabled trigger reads or one has
-  started. The two files are written separately, so they are read together only once
-  they agree on the issue time; until then that day keeps what it held. A hazard
+- A hazard's percent is read from its layered probability file and its group from its
+  intensity file (`day{1,2}otlk_torn` and `day{1,2}otlk_cigtorn`, and likewise for wind
+  and hail), fetched only for the hazards an enabled trigger reads or one has started.
+  The two files are written separately, so they are read together only once they agree
+  on the issue time; until then that day keeps what it held, and so does Day 2 when it
+  is Day 1's files that disagree, since Day 1 is read first. A fetch that fails leaves
+  both days as held, since a hazard's files are all fetched before any is read. A hazard
   whose files fail or keep disagreeing holds up neither the categorical outlook nor the
   other hazards, and makes the source stale only once it has gone longer than
   `spc_outlook_minutes` without a good read. The log and the email then name the
   hazard's probabilities as what went unread, since the outlook itself was still
-  fetched, and the all-clear says when its files were last read, not when the last
-  poll was. Until its files are read again, a start for it saved before a restart is
-  not sent; one already being tried again still goes. Outside every area the percent
-  is 0 and the group `null`. An update is a new percent or group.
+  fetched. What is unread is asked again at every check while the source is stale, and
+  logged and emailed again when something not yet reported has gone unread: another
+  hazard, or the outlook as a whole. So each hazard, and the whole outlook, is reported
+  at most once until the source is current, and no email names less than is unread. The
+  all-clear then says that no hazard's probabilities are overdue any more, which claims
+  no read, since a hazard also stops being overdue when no trigger reads it any more;
+  and it says when everything was last read, not when the last poll was. Until its files
+  are read again, a start for it saved before a restart is not sent; one already being
+  tried again still goes. Outside every area the percent is 0 and the group `null`. An
+  update is a new percent or group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general

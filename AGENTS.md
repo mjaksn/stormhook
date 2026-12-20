@@ -201,8 +201,11 @@ Two collisions to keep straight:
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
   been fetched and read whole for too long, the email naming the part that went unread
-  where the rest was fetched. Delivery failures on triggers that expect no callback are
-  not emailed; they show in the delivery history and the health check.
+  where the rest was fetched. While a source is stale, more of it going unread is
+  emailed too, once for each part and once for the source as a whole, so no email names
+  less than is unread; its all-clear claims no read. Delivery failures on triggers that
+  expect no callback are not emailed; they show in the delivery history and the health
+  check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery. An email
   goes a minute after the first event, carrying every event in that minute. A source

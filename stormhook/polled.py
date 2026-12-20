@@ -93,6 +93,26 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
 
 
 @dataclass(frozen=True)
+class Unread:
+    """What a source has not read though its fetches succeed: see PolledSource.unread.
+
+    ``parts`` names what went unread, to tell when more of it has. ``clause`` says so
+    for the log and the email ("the tornado probabilities have not been read").
+    ``settled`` is the all-clear's opening, and claims no read ("no hazard's
+    probabilities are overdue any more"): a part also stops being overdue when it is
+    no longer wanted.
+    """
+
+    parts: frozenset[str]
+    clause: str
+    settled: str
+
+
+# What has gone unread when it is the source as a whole that was not fetched.
+_WHOLE = frozenset({""})
+
+
+@dataclass(frozen=True)
 class Compared:
     """One good fetch compared with what was tracked."""
 
@@ -155,7 +175,10 @@ class PolledSource(ABC):
         self._last_reason: str | None = None
         self._stale = False
         # What unread() gave for the all-clear when the source went stale.
-        self._stale_back: str | None = None
+        # What has been reported unread since the source went stale, and how the
+        # all-clear opens if any of it was a named part: see _check_staleness.
+        self._stale_parts: frozenset[str] = frozenset()
+        self._stale_settled: str | None = None
         self._unsaved = False
         self._save_warned = False
         self.last_success: datetime | None = None
@@ -397,13 +420,10 @@ class PolledSource(ABC):
         """
         return self.last_success
 
-    def unread(self) -> tuple[str, str] | None:
-        """Say what has gone unread, for a source stale though its fetches succeed.
+    def unread(self) -> Unread | None:
+        """Say what has gone unread now, for a source stale though its fetches succeed.
 
-        None when it is the source as a whole that has not been fetched. Otherwise two
-        clauses for the log and the emails: what went unread ("the tornado
-        probabilities have not been read"), and what is true once the source is
-        current again ("the tornado probabilities were read again").
+        None when it is the source as a whole that has not been fetched.
         """
         return None
 
@@ -415,20 +435,36 @@ class PolledSource(ABC):
         stale = self.stale
         minutes = self.staleness_minutes
         event = None
-        if stale and not self._stale:
-            unread, self._stale_back = self.unread() or (None, None)
-            self.log.warning(
-                "%s are stale: %s for over %d minutes",
-                self.name,
-                unread or "no successful fetch",
-                minutes,
-            )
-            event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=unread)
-            self._stale_after = self.last_good()
-        elif self._stale and not stale:
+        if stale:
+            # Asked at every check, not once: more may go unread while the source is
+            # stale, and an email naming less than is unread would understate it. It
+            # is said again only when something not yet reported has gone unread, so
+            # each part, and the source as a whole, is reported once until current.
+            unread = self.unread()
+            parts = _WHOLE if unread is None else unread.parts
+            if not self._stale:
+                self._stale_after = self.last_good()
+                self._stale_parts = frozenset()
+                self._stale_settled = None
+            if unread is not None:
+                self._stale_settled = unread.settled
+            if not parts <= self._stale_parts:
+                self._stale_parts |= parts
+                clause = None if unread is None else unread.clause
+                self.log.warning(
+                    "%s are stale: %s for over %d minutes",
+                    self.name,
+                    clause or "no successful fetch",
+                    minutes,
+                )
+                event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=clause)
+        elif self._stale:
             self.log.info("%s are current again", self.name)
             event = mail.current(
-                self.name, at=self.trusted_now(), last=self._stale_after, back=self._stale_back
+                self.name,
+                at=self.trusted_now(),
+                last=self._stale_after,
+                settled=self._stale_settled,
             )
         self._stale = stale
         if event is not None and self.mailer is not None:
