@@ -11,10 +11,10 @@ polygons that hold it. Days 1 and 2 also have a probability file for each of tor
 wind and hail (``torn``, ``wind``, ``hail``), whose DN is the percent, and a file of
 conditional intensity groups for each (``cigtorn`` and so on), the hatched areas on
 SPC's maps. A hazard's two files are written separately, so they are read together only
-when they agree on the issue time. A forecast period is the SPC's own day, 12Z to 12Z, and keeps one
-identity, the product and the period's start, as it moves from the Day 3 file through
-Day 2 to Day 1's updates; each issuance is a new version of it. ``docs/research/spc.md``
-holds what the files were seen to hold.
+when they agree on the issue time. A forecast period is the SPC's own day, 12Z to 12Z,
+and keeps one identity, the product and the period's start, as it moves from the Day 3
+file through Day 2 to Day 1's updates; each issuance is a new version of it.
+``docs/research/spc.md`` holds what the files were seen to hold.
 """
 
 from __future__ import annotations
@@ -352,7 +352,8 @@ def _percent(properties: Mapping[str, Any]) -> int | None:
     try:
         number = float(label)
     except ValueError:
-        # Not a probability, such as an old "SIGN" hatching feature: no percent.
+        # A label that is no number, such as an old "SIGN" hatching feature's, gives
+        # no percent. A positive DN was taken above, whatever the label says.
         return None
     if not math.isfinite(number):
         return None

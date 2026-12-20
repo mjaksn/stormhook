@@ -178,10 +178,22 @@ def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
     return seen
 
 
+# What a trigger on each source and product says it reads.
+READS = [
+    'source = "nws.alerts"\nevents = ["Tornado Warning"]',
+    'source = "nws.forecast"\nmetric = "min_temperature"\nbelow = 32\nwithin_hours = 24',
+    'source = "spc.outlook"\nproduct = "categorical"\nday = "tomorrow"\nat_least = "ENH"',
+    'source = "spc.outlook"\nproduct = "tornado"\nday = "tomorrow"\nat_least_percent = 10',
+]
+
+
+@pytest.mark.parametrize("reads", READS)
 def test_the_app_is_told_when_a_trigger_needs_polling_that_cannot_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reads: str
 ) -> None:
-    (tmp_path / config.CONFIG_FILE).write_text(TORNADO_TRIGGER, encoding="utf-8")
+    text = TORNADO_TRIGGER.replace('source = "nws.alerts"\nevents = ["Tornado Warning"]', reads)
+    assert reads in text
+    (tmp_path / config.CONFIG_FILE).write_text(text, encoding="utf-8")
     seen = _serve_once(tmp_path, monkeypatch)
     assert seen["poller"] is None
     assert seen["needs_polling"] is True

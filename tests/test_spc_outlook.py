@@ -503,12 +503,27 @@ async def test_a_file_that_fails_fails_the_poll_and_changes_nothing(
     data_dir: Path, target: Target
 ) -> None:
     spc = Spc(files())
-    spc.fail.add(3)
     poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    held = dict(poller.items)
+    # Tomorrow is lowered while the Day 3 file fails: none of that poll is kept.
+    spc.files[2] = cake("SLGT", issue="202612051930")
+    spc.fail.add(3)
     with pytest.raises(FetchError, match="HTTP 503"):
         await poller.poll_once()
+    await drain(poller.sender)
+    assert poller.items == held
+    assert [b["transition"] for b in target.bodies] == ["started"]
+    # Once the file answers, the downgrade is read.
+    spc.fail.clear()
+    await poller.poll_once()
+    await drain(poller.sender)
     await poller.aclose()
-    assert poller.items == {}
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "forecast_changed"),
+    ]
 
 
 @pytest.mark.anyio
@@ -532,6 +547,53 @@ def test_the_service_reads_the_outlook_only_while_a_trigger_does(data_dir: Path)
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_disabled_while_stopped_still_ends_what_it_started(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Spc(files()), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, 'at_least = "ENH"', 'at_least = "ENH"\nenabled = false')
+    # No trigger reads the outlook now, but its state file holds a start to end.
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert sorted(s.source for s in service.sources) == ["nws.alerts", "spc.outlook"]
+    again = poller_for(data_dir, Spc(files()), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "trigger_changed"),
+    ]
+    assert not again.needed
+
+
+def test_the_day_after_tomorrow_starts_at_midnight_when_it_becomes_tomorrow(
+    data_dir: Path,
+) -> None:
+    settings = config.load(data_dir)
+    # Enhanced for the period two days out, in the Day 3 file: not tomorrow's yet.
+    period = read(cake("ENH", issue="202612051930", expire="202612081200"), 3)
+    first = tracked_of(period)
+    out, memory = planned(settings, first.changes, first.tracked)
+    assert out == []
+    # Local midnight passes and no file changes: the period is tomorrow's now.
+    after_midnight = datetime(2026, 12, 6, 7, tzinfo=UTC)
+    second = diff(first.tracked, {}, now=after_midnight, ended=first.ended)
+    out, _ = planned(
+        settings,
+        second.changes,
+        second.tracked,
+        memory,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert out == [("started", period.id, None, "ENH")]
 
 
 # What review found

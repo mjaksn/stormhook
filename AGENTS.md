@@ -40,7 +40,8 @@ enabled trigger reads SPC mesoscale discussions, it polls the NWS API's list of 
 every 2 minutes, reads each recent one's text once, and tracks those whose area holds
 the point until their window closes (`stormhook/md_poller.py`,
 `stormhook/sources/spc_md.py`). Pollers besides the alerts share
-`stormhook/polled.py`. No other source is read.
+`stormhook/polled.py`, and each also polls until it has finished what its state file
+holds for a trigger that no longer reads its source. No other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -386,10 +387,10 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-19 on Python 3.14.5, and the tests and mypy also on Linux
-in the 3.15.2 image. Both images were rebuilt on 3.15.2 that day and answered `/health`.
-The rest was last run on 2026-12-05, then on Python 3.12.10 and 3.14.0 (Run on 3.14.0
-only).
+check were last run on 2026-12-20 on Python 3.14.5. The tests and mypy were also run on
+Linux in the 3.15.2 image on 2026-12-19, and both images were rebuilt on 3.15.2 that day
+and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
+3.14.0 (Run on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |

@@ -15,6 +15,7 @@ from test_delivery import TARGET_URL, Sleeps, Target, client_for, drain
 from test_spc_outlook import LATITUDE, LONGITUDE, NOW, cake, outlook, square
 
 from stormhook import config
+from stormhook.__main__ import make_service
 from stormhook.delivery import plan
 from stormhook.service import Service
 from stormhook.sources import spc_outlook
@@ -564,12 +565,31 @@ async def test_a_hazard_no_trigger_reads_any_more_is_forgotten(
     spc = Spc(every_file())
     poller = poller_for(data_dir, spc, target)
     await poller.poll_once()
+    await drain(poller.sender)
     assert "tornado/2026-12-06T12:00Z" in poller.items
     # The trigger is turned off and its target told; then tornado is no longer fetched.
     poller._settings = edited(data_dir, "require_conditional_intensity = false", "enabled = false")
     poller.sender._settings = poller._settings
     await poller.poll_once()
     await drain(poller.sender)
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "trigger_changed"),
+    ]
+    asked = len(spc.names)
     await poller.poll_once()
     await poller.aclose()
+    assert all("torn" not in name for name in spc.names[asked:])
     assert all(product == "categorical" for _, product in poller._latest)
+
+
+def test_the_service_reads_the_outlook_for_a_probability_trigger_alone(data_dir: Path) -> None:
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert sorted(s.source for s in service.sources) == ["nws.alerts", "spc.outlook"]
+    (poller,) = [s for s in service.sources if isinstance(s, SpcOutlookPoller)]
+    assert poller.needed
+    edited(data_dir, "require_conditional_intensity = false", "enabled = false")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert [s.source for s in service.sources] == ["nws.alerts"]

@@ -2283,11 +2283,12 @@ async def test_a_wall_clock_far_off_the_apis_is_not_trusted(
     messages = [r.getMessage() for r in caplog.records]
     assert (
         messages.count(
-            "The system clock is 300 minutes off the NWS API's; judging alerts by the API's time"
+            "The system clock is 300 minutes off the time a source's server gave;"
+            " judging by the server's time"
         )
         == 1
     )
-    assert "The system clock agrees with the NWS API again" in messages
+    assert "The system clock agrees with the sources' servers again" in messages
 
 
 @pytest.mark.anyio
@@ -2890,7 +2891,7 @@ async def test_a_clock_near_the_tolerance_does_not_flap(
     assert [c for poll in seen for c in poll] == [("started", None), ("ended", "expired")]
     messages = [r.getMessage() for r in caplog.records]
     assert sum("system clock is 5 minutes off" in m for m in messages) == 1
-    assert "The system clock agrees with the NWS API again" not in messages
+    assert "The system clock agrees with the sources' servers again" not in messages
 
 
 @pytest.mark.anyio
