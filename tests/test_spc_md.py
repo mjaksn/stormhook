@@ -675,3 +675,122 @@ async def test_a_failing_text_too_old_to_fetch_no_longer_counts(
     await poller.poll_once()
     await poller.aclose()
     assert not poller.stale
+
+
+def test_a_newer_correction_still_open_starts_again_after_an_early_end() -> None:
+    # The correction extending the window was read only after the window first given
+    # closed: the end has gone, but the receiver still hears of the rest.
+    item = read(text())
+    longer = read(text(valid="Valid 040021Z - 040330Z"))
+    assert item is not None and longer is not None
+    first = diff({}, {item.id: item}, now=NOW)
+    after = datetime(2026, 12, 4, 1, 50, tzinfo=UTC)
+    second = diff(first.tracked, {item.id: item}, now=after, ended=first.ended)
+    assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "expired")]
+    later = after + timedelta(minutes=2)
+    third = diff(
+        second.tracked, {longer.id: longer}, now=later, ended=second.ended, newer={item.id}
+    )
+    assert [c.transition for c in third.changes] == ["started"]
+    assert third.tracked[item.id].valid_to == datetime(2026, 12, 4, 3, 30, tzinfo=UTC)
+    assert item.id not in third.ended
+    # A product read before, or one whose window has closed too, does not.
+    again = diff(second.tracked, {item.id: item}, now=later, ended=second.ended)
+    assert again.changes == []
+    closed = read(text(valid="Valid 040021Z - 040150Z"))
+    assert closed is not None
+    shut = diff(second.tracked, {closed.id: closed}, now=later, ended=second.ended, newer={item.id})
+    assert shut.changes == []
+    assert item.id in shut.ended
+
+
+def clocked_poller(data_dir: Path, api: Api, target: Target, at: list[datetime]) -> SpcMdPoller:
+    service = Service(config.load(data_dir), data_dir, clock=lambda: at[0], callback_key=b"k" * 32)
+    return SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+
+
+@pytest.mark.anyio
+async def test_an_extension_read_after_the_old_window_closed_starts_again(
+    data_dir: Path, target: Target
+) -> None:
+    at = [NOW]
+    api = Api({"aaaa-0010": (ISSUED, text())})
+    poller = clocked_poller(data_dir, api, target, at)
+    await poller.poll_once()
+    await drain(poller.sender)
+    # An extension is issued, but its text fails until after the first window closes.
+    api.products = {
+        "aaaa-0011": (ISSUED + timedelta(hours=1), text(valid="Valid 040021Z - 040330Z")),
+        **api.products,
+    }
+    api.failing.add("aaaa-0011")
+    at[0] = datetime(2026, 12, 4, 1, 50, tzinfo=UTC)
+    await poller.poll_once()
+    await drain(poller.sender)
+    api.failing.clear()
+    at[0] = datetime(2026, 12, 4, 1, 52, tzinfo=UTC)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "expired"),
+        ("started", None),
+    ]
+    assert target.bodies[-1]["item"]["valid_to"] == "2026-12-04T03:30:00Z"
+
+
+async def saved_start(data_dir: Path, found: dict[str, tuple[datetime, str]]) -> None:
+    """Poll once and stop, leaving the discussion's started saved and unsent."""
+    first = poller_for(data_dir, Api(found), Target())
+    await first.poll_once()
+    await first.aclose()
+    assert [d.transition for d in first.sender.pending] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_a_saved_start_waits_until_its_text_is_read_again(
+    data_dir: Path, target: Target
+) -> None:
+    found = {"aaaa-0010": (ISSUED, text())}
+    await saved_start(data_dir, found)
+    api = Api(found)
+    api.failing.add("aaaa-0010")
+    again = poller_for(data_dir, api, target)
+    await again.poll_once()
+    await drain(again.sender)
+    # Kept from before the restart is not confirmed: nothing goes yet.
+    assert target.bodies == []
+    api.failing.clear()
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_a_saved_start_a_correction_moved_away_is_never_sent(
+    data_dir: Path, target: Target
+) -> None:
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    found = {"aaaa-0010": (ISSUED, text())}
+    await saved_start(data_dir, found)
+    # Corrected off the point while stormhook was stopped; at first no text can be read.
+    found = {"aaaa-0011": (ISSUED + timedelta(minutes=10), text(area=elsewhere)), **found}
+    api = Api(found)
+    api.failing.update(found)
+    again = poller_for(data_dir, api, target)
+    await again.poll_once()
+    await drain(again.sender)
+    api.failing.clear()
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert target.bodies == []

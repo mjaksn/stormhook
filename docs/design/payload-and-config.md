@@ -315,9 +315,14 @@ newest one decides: a correction that changes the discussion is an `updated`, on
 moves its area off the point ends it as `gone`, one that lowers its watch probability
 below a trigger's minimum ends it for that trigger with `forecast_changed`, and the
 window it gives is the one the discussion expires by, so a correction can keep it open
-past the end first given. The newest one stays the one that decides across a restart,
-even before its text is fetched again: the state file, `spc-md.json`, keeps when the
-newest product read for each discussion was issued, whether it covers the point or not.
+past the end first given. A correction whose text could not be fetched until that end
+had passed comes after the discussion has ended as `expired`; if its window is still
+open, the discussion starts again for the rest of it. The newest one stays the one that
+decides across a restart, even before its text is fetched again: the state file,
+`spc-md.json`, keeps when the newest product read for each discussion was issued,
+whether it covers the point or not. A `started` saved before a restart and not yet sent
+waits until the discussion's newest text has been read again, since a correction may
+have moved it off the point meanwhile.
 
 ### `item` for `nws.forecast`
 

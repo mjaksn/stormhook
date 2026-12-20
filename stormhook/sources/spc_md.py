@@ -278,15 +278,19 @@ def diff(
     now: datetime,
     ended: Mapping[str, datetime] | None = None,
     withdrawn: Collection[str] = (),
+    newer: Collection[str] = (),
 ) -> Diff:
     """Compare the discussions tracked with those now covering the point.
 
     ``current`` holds, per key, the newest product's discussion where it covers the
-    point, and ``withdrawn`` the keys whose newest product does not. A discussion seen
-    covering the point while its window is open starts. One tracked updates when a
-    correction changes it, ends as ``gone`` when a correction moves its area off the
-    point, and ends as expired once its window closes, as the newest version gives it,
-    whether or not it is still listed.
+    point, ``withdrawn`` the keys whose newest product does not, and ``newer`` the keys
+    whose newest product was first read now. A discussion seen covering the point while
+    its window is open starts. One tracked updates when a correction changes it, ends as
+    ``gone`` when a correction moves its area off the point, and ends as expired once
+    its window closes, as the newest version gives it, whether or not it is still
+    listed. An ended one starts again only from a product newer than any read when it
+    ended, whose window is still open: an extension whose text could not be fetched
+    until the window first given had closed.
     """
     changes: list[Change] = []
     tracked: dict[str, DiscussionItem] = {}
@@ -310,8 +314,12 @@ def diff(
                 changes.append(Change("updated", item, before=tracked[key]))
                 tracked[key] = item
             continue
-        if key in memory or item.is_over(now) or key in previous:
+        if key in previous or item.is_over(now):
             continue
+        if key in memory:
+            if key not in newer:
+                continue
+            del memory[key]
         changes.append(Change("started", item))
         tracked[key] = item
     return Diff(changes, tracked, memory)

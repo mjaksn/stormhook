@@ -206,12 +206,19 @@ class SpcMdPoller(PolledSource):
         before, whose text may not be fetched again yet, is not taken. So a correction
         is not set back to the original, nor a discussion a correction moved off the
         point started again from it.
+
+        Only a discussion whose newest product was read in this run counts as listed. One
+        kept from before a restart whose text has not been read again may have been
+        corrected off the point meanwhile, so a start saved for it waits (see
+        Sender.settle).
         """
         newest: dict[str, tuple[datetime, DiscussionItem | None]] = {}
         for issued, key, item in sorted(self._read.values(), key=lambda read: read[0]):
             newest[key] = (issued, item)
         current: dict[str, DiscussionItem] = {}
         withdrawn: set[str] = set()
+        newer: set[str] = set()
+        confirmed: set[str] = set()
         for key, (issued, item) in newest.items():
             won = self._winners.get(key)
             if won is not None and won > issued:
@@ -221,12 +228,17 @@ class SpcMdPoller(PolledSource):
             if won != issued:
                 self._winners[key] = issued
                 self._unsaved = True
+                newer.add(key)
             if item is None:
                 withdrawn.add(key)
             else:
                 current[key] = item
-        result = spc_md.diff(self.items, current, now=now, ended=self.ended, withdrawn=withdrawn)
-        return Compared(result.changes, result.tracked, result.ended, set(result.tracked))
+                confirmed.add(key)
+        result = spc_md.diff(
+            self.items, current, now=now, ended=self.ended, withdrawn=withdrawn, newer=newer
+        )
+        listed = confirmed & set(result.tracked)
+        return Compared(result.changes, result.tracked, result.ended, listed)
 
 
 __all__ = ["NAME", "POINT_FILE", "STATE_FILE", "FetchError", "SpcMdPoller", "has_unfinished"]
