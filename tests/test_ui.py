@@ -70,6 +70,18 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def restart_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The grace after a save's answer, so the tests need not wait a second for it.
+    monkeypatch.setattr("stormhook.ui.routes.RESTART_DELAY_SECONDS", 0.0)
+
+
+async def restarted(ui: UiContext) -> list[int]:
+    await asyncio.sleep(0.01)
+    restarts: list[int] = ui.restarts  # type: ignore[attr-defined]
+    return restarts
+
+
 @pytest.fixture
 def data_dir(tmp_path: Path) -> Path:
     (tmp_path / config.CONFIG_FILE).write_text(CONFIG, encoding="utf-8")
@@ -292,7 +304,10 @@ async def test_a_new_password_signs_other_browsers_out(data_dir: Path) -> None:
     ui = ui_for(data_dir)
     async for client, token in signed_in(ui):
         async with client_for(ui) as other:
-            other.cookies = client.cookies
+            # Its own copy of the session cookie, as another browser would have.
+            for name, value in client.cookies.items():
+                other.cookies.set(name, value)
+            old = other.cookies[auth.SESSION_COOKIE]
             assert (await other.get("/")).status_code == 200
             new = PASSWORD + " but newer"
             response = await client.post(
@@ -301,9 +316,7 @@ async def test_a_new_password_signs_other_browsers_out(data_dir: Path) -> None:
             )
             assert response.status_code == 303
             assert (await client.get("/")).status_code == 200
-            other.cookies.delete(auth.SESSION_COOKIE)
-            for name, value in [(n, v) for n, v in client.cookies.items() if n == auth.CSRF_COOKIE]:
-                other.cookies.set(name, value)
+            assert other.cookies[auth.SESSION_COOKIE] == old
             assert (await other.get("/")).headers["location"] == "/login"
 
 
@@ -403,7 +416,7 @@ async def test_the_location_and_contact_are_saved_to_secrets_and_restart(
     assert secrets["contact"] == {"email": "a@example.com"}
     assert secrets["targets"]["ha"]["url"] == TARGET_URL
     assert "location" not in cfg
-    assert ui.restarts == [1]  # type: ignore[attr-defined]
+    assert await restarted(ui) == [1]
 
 
 @pytest.mark.anyio
@@ -681,7 +694,7 @@ async def test_editing_turning_off_and_removing_a_trigger(
     )
     await client.post("/triggers/enhanced/delete", data={"csrf": token})
     assert [t["id"] for t in saved(data_dir)[0]["triggers"]] == ["tornado"]
-    assert len(ui.restarts) == 3  # type: ignore[attr-defined]
+    assert len(await restarted(ui)) == 3
 
 
 # Testing a target
@@ -1211,3 +1224,91 @@ def test_the_service_s_callbacks_report_to_its_history(tmp_path: Path) -> None:
 
     service = Service(config.load(tmp_path), tmp_path, callback_key=b"k" * 32)
     assert service.callbacks.history is service.history
+
+
+# Fixes from Greptile's review on the pull request
+
+
+@pytest.mark.anyio
+async def test_a_save_waits_a_moment_before_it_restarts(
+    session: tuple[httpx2.AsyncClient, str, UiContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, token, ui = session
+    monkeypatch.setattr("stormhook.ui.routes.RESTART_DELAY_SECONDS", 0.2)
+    await client.post(
+        "/settings/location",
+        data={"csrf": token, "latitude": "35", "longitude": "-97", "contact": "a@example.com"},
+    )
+    assert ui.restarts == []  # type: ignore[attr-defined]
+    # The page's script can be fetched before the server stops.
+    assert (await client.get("/static/restart.js")).status_code == 200
+    await asyncio.sleep(0.3)
+    assert ui.restarts == [1]  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_a_form_with_a_mistake_keeps_the_other_edits_but_no_secret(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    response = await client.post(
+        "/settings/general",
+        data={
+            "csrf": token,
+            "base_url": BASE_URL,
+            "timeout_seconds": "5",
+            "temperature": "C",
+            "speed": "kt",
+            "length": "mm",
+            "spc_md_minutes": "45",
+        },
+    )
+    assert response.status_code == 400
+    assert 'name="timeout_seconds" inputmode="numeric" value="5"' in response.text
+    assert 'name="spc_md_minutes" inputmode="numeric" value="45"' in response.text
+    assert "<option selected>kt</option>" in response.text
+    added = await client.post(
+        "/targets",
+        data={"csrf": token, "id": "Bad Id", "name": "Kept", "url": "http://192.0.2.5/secret-hook"},
+    )
+    assert added.status_code == 400
+    assert 'value="Kept"' in added.text
+    assert "secret-hook" not in added.text
+
+
+@pytest.mark.anyio
+async def test_a_callback_before_the_answer_still_reaches_the_history(tmp_path: Path) -> None:
+    from test_delivery import delivery
+
+    history = History(tmp_path)
+    history.settle("dlv_early", "Sent; the automation called back to say it failed", "failed")
+    history.delivery(delivery(id="dlv_early"), "Sent; waiting for the automation", "sent")
+    (entry,) = history.entries
+    assert (entry.outcome, entry.result) == (
+        "Sent; the automation called back to say it failed",
+        "failed",
+    )
+    await history.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_test_s_history_entry_leaves_out_the_receiver_s_reason(data_dir: Path) -> None:
+    receiver = Receiver()
+    ui = ui_for(data_dir, receiver)
+    paths: list[str] = []
+    async for client, token in signed_in(ui):
+        receiver.then = lambda p: paths.append(
+            p["delivery"]["callback"]["url"].removeprefix(BASE_URL)
+        )
+        response = await client.post("/triggers/tornado/test", data={"csrf": token})
+        for _ in range(50):
+            if paths:
+                break
+            await asyncio.sleep(0.01)
+        reason = "Could not reach http://192.0.2.9/api/webhook/quoted-secret"
+        await client.post(paths[0], json={"status": "failed", "reason": reason})
+        assert "quoted-secret" in await probe_result(client, response)
+        await asyncio.sleep(0.05)
+    assert "quoted-secret" not in json.dumps(
+        [e.model_dump(mode="json") for e in ui.history.entries]
+    )

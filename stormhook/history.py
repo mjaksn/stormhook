@@ -72,7 +72,11 @@ class History:
         self._clock = clock
         self._entries: deque[Entry] = deque(self._load(), maxlen=LIMIT)
         self._saving: asyncio.Task[None] | None = None
+        self._write: asyncio.Task[None] | None = None
         self._dirty = False
+        # How waits ended for deliveries with no entry yet: a callback can come before
+        # the target's answer, which is when the entry is made. Newest last, bounded.
+        self._early: dict[str, tuple[str, Result]] = {}
         # One write at a time, so an older one cannot land after a newer one.
         self._writing = asyncio.Lock()
 
@@ -82,7 +86,8 @@ class History:
         return list(self._entries)
 
     def delivery(self, delivery: Delivery, outcome: str, result: Result) -> None:
-        """Record how ``delivery`` ended."""
+        """Record how ``delivery`` ended, or how its callback already said it did."""
+        outcome, result = self._early.pop(delivery.id, (outcome, result))
         self.add(
             Entry(
                 at=self._clock(),
@@ -106,6 +111,10 @@ class History:
                 )
                 self._touched()
                 return
+        # Its entry is made when the target answers, which may not have happened yet.
+        self._early[delivery] = (outcome, result)
+        while len(self._early) > LIMIT:
+            del self._early[next(iter(self._early))]
 
     def add(self, entry: Entry) -> None:
         """Record ``entry`` as the newest, and save soon."""
@@ -124,7 +133,10 @@ class History:
     async def _save_later(self) -> None:
         # Gathers the outcomes of an outage, when everything fails at once, into one write.
         await asyncio.sleep(SAVE_DELAY_SECONDS)
-        await self.flush()
+        # Shielded, so cancelling the delay at shutdown never abandons a write midway:
+        # its thread would go on, and could land after the final one.
+        self._write = asyncio.ensure_future(self.flush())
+        await asyncio.shield(self._write)
 
     async def flush(self) -> None:
         """Write what is not saved yet."""
@@ -150,6 +162,8 @@ class History:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        if self._write is not None and not self._write.done():
+            await self._write
         await self.flush()
 
     def _load(self) -> list[Entry]:

@@ -31,6 +31,9 @@ log = logging.getLogger("stormhook.ui")
 router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
+# How long after a save's answer the server stops to start again.
+RESTART_DELAY_SECONDS = 1.0
+
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -168,7 +171,7 @@ async def _save(request: Request, settings: Settings, *, restart: bool = True) -
     """Write both files, then ask for a restart so polling uses them."""
     ui = _ui(request)
     try:
-        config.save(ui.data_dir, settings)
+        await asyncio.to_thread(config.save, ui.data_dir, settings)
     except OSError as e:
         log.error("Could not save the configuration (%s)", type(e).__name__)
         return _page(
@@ -181,7 +184,9 @@ async def _save(request: Request, settings: Settings, *, restart: bool = True) -
     # The page the form was on: /settings for /settings/email, /triggers for a trigger.
     back = "/" + request.url.path.strip("/").split("/")[0]
     if restart and ui.restart is not None:
-        ui.restart()
+        # A moment's grace, so the browser can fetch the script that waits for the
+        # restart before the server stops listening.
+        asyncio.get_running_loop().call_later(RESTART_DELAY_SECONDS, ui.restart)
         return _page(request, "saved.html", {"boot": ui.boot, "next": back})
     return _page(request, "saved.html", {"boot": None, "next": back})
 
@@ -243,7 +248,7 @@ async def setup_submit(request: Request) -> Response:
             update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]
         )
         try:
-            config.save(ui.data_dir, Settings(settings.config, new))
+            await asyncio.to_thread(config.save, ui.data_dir, Settings(settings.config, new))
         except OSError as e:
             log.error("Could not save the UI password (%s)", type(e).__name__)
             return _page(
@@ -422,6 +427,9 @@ async def _change(
             new = Settings(forms.checked_config(cfg_data), forms.checked_secrets(sec_data))
         except forms.FormError as e:
             ctx = (context or _settings_context)(settings, e.problems)
+            # What was typed, so a mistake in one field loses no other edit. Never a
+            # password or a URL: those stay write-only, even on the way back.
+            ctx["form"] = {k: v for k, v in form.items() if k not in ("csrf", "password", "url")}
             return _page(request, page, ctx, status=400)
         return await _save(request, new)
 
@@ -813,7 +821,7 @@ async def change_password(request: Request) -> Response:
             update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]
         )
         try:
-            config.save(ui.data_dir, Settings(settings.config, new))
+            await asyncio.to_thread(config.save, ui.data_dir, Settings(settings.config, new))
         except OSError as e:
             log.error("Could not save the UI password (%s)", type(e).__name__)
             return _page(

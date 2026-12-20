@@ -51,6 +51,8 @@ class Probe:
     target: str
     state: State = "sending"
     message: str = "Sending the test…"
+    # What the history keeps, where the message quotes the receiver's own words.
+    recorded: str | None = None
     token: str | None = None
     deadline: float = 0.0
     ended: float | None = None
@@ -116,6 +118,9 @@ class Probes:
             # The reason is the receiver's own words, shown to the person who asked.
             said = f": {reason[:300]}" if reason else "."
             self._finish(probe, "failed", f"The automation called back to say it failed{said}")
+            # The reason could quote anything, a URL or a token included, so the
+            # history, kept on disk, gets the outcome without it.
+            probe.recorded = "The automation called back to say it failed."
         return True
 
     async def aclose(self) -> None:
@@ -184,7 +189,7 @@ class Probes:
                         target=trigger.target,
                         transition="started",
                         about="A test from the settings page",
-                        outcome=probe.message,
+                        outcome=probe.recorded or probe.message,
                         result="sent" if probe.state == "succeeded" else "failed",
                         test=True,
                     )
