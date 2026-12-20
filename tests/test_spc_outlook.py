@@ -577,7 +577,26 @@ async def test_a_saved_start_for_a_day_the_trigger_left_is_dropped(
     assert target.bodies == []
 
 
-@pytest.mark.parametrize("geometry", [None, "absent", {"type": "Point", "coordinates": [0, 0]}])
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        None,
+        "absent",
+        {"type": "Point", "coordinates": [0, 0]},
+        # The right kind, with nothing in it.
+        {"type": "Polygon", "coordinates": []},
+        {"type": "MultiPolygon", "coordinates": []},
+        {"type": "MultiPolygon", "coordinates": [[[]]]},
+        {"type": "GeometryCollection", "geometries": []},
+        # One polygon kept, away from the point, and one lost.
+        {"type": "MultiPolygon", "coordinates": [[square(1.0, lon=LONGITUDE + 30)], []]},
+        # A ring too short to hold anything.
+        {
+            "type": "Polygon",
+            "coordinates": [[[LONGITUDE - 1, LATITUDE], [LONGITUDE + 1, LATITUDE]]],
+        },
+    ],
+)
 def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
     body = cake("ENH")
     top = body["features"][-1]
@@ -590,12 +609,15 @@ def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_damaged_area_keeps_what_was_started(data_dir: Path, target: Target) -> None:
+@pytest.mark.parametrize("geometry", [None, {"type": "MultiPolygon", "coordinates": []}])
+async def test_a_damaged_area_keeps_what_was_started(
+    data_dir: Path, target: Target, geometry: Any
+) -> None:
     spc = Spc(files())
     poller = poller_for(data_dir, spc, target)
     await poller.poll_once()
     damaged = cake("ENH", issue="202612051930")
-    damaged["features"][-1]["geometry"] = None
+    damaged["features"][-1]["geometry"] = geometry
     spc.files[2] = damaged
     with pytest.raises(FetchError, match="ENH risk has no area"):
         await poller.poll_once()
