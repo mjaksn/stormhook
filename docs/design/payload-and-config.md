@@ -294,15 +294,22 @@ nothing; a failed daily time zone lookup keeps the zone already known. The state
 one about an existing watch.
 
 The SPC publishes no GeoJSON for discussions, so they are read from their product text,
-`SWOMCD`, which the NWS API lists at `/products/types/SWOMCD` and serves at
-`/products/{id}`: the list every 2 minutes, and each recent discussion's text once. The
+AWIPS id `SWOMCD`, which the NWS API lists under product type `SWO` and location `MCD`,
+at `/products/types/SWO/locations/MCD`, and serves at `/products/{id}`: the list every 2
+minutes, and each recent discussion's text once. The
 area is the text's `LAT...LON` block (`LLLLOOOO`, with the leading 1 of a longitude of
 100 W or more left off), the window its `Valid DDHHMMZ - DDHHMMZ` line, and the watch
 probability its `Probability of Watch Issuance...NN percent` line. The research round
-did not confirm that line's exact wording or a longitude west of 100 W live, so both
-want checking against a live discussion before this is relied on. A discussion whose
-text cannot be read is logged once; one whose area holds the point starts, and ends as
-`expired` when its window closes. The state file is `spc-md.json`.
+did not confirm that line's exact wording, a longitude west of 100 W or the list's
+address live, so all three want checking against the live API before this is relied
+on. A text that fails to fetch is logged once and tried again at the next poll, without
+holding up the rest; one that cannot be read is logged once. A discussion whose area
+holds the point starts, and ends as `expired` when its window closes. A corrected
+discussion is a new product under the same number, and the newest one decides: a
+correction that changes the discussion is an `updated`, one that moves its area off
+the point ends it as `gone`, and one that lowers its watch probability below a
+trigger's minimum ends it for that trigger with `forecast_changed`. The state file is
+`spc-md.json`.
 
 ### `item` for `nws.forecast`
 
@@ -708,7 +715,7 @@ single-hazard probability for Day 3, and there is no trigger on Day 3's combined
 probability: the categorical trigger already covers that day.
 
 A mesoscale discussion trigger starts when a discussion's area covers the point and
-ends when the discussion expires. `min_watch_probability_percent` is optional; with
+ends when the discussion expires, or when a correction moves its area off the point. `min_watch_probability_percent` is optional; with
 it, a discussion matches only if it states a watch probability at least that high, so
 one that states none, such as one about a watch already in force, does not match.
 

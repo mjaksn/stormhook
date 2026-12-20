@@ -4,22 +4,28 @@ Terms: NWS and SPC data is public domain (weather.gov/disclaimer); the NWS name 
 are trademarks and no endorsement may be implied. The API asks for a contact address in
 the User-Agent, which goes with these requests only.
 
-The SPC publishes no GeoJSON for discussions. Each is an SPC text product, ``SWOMCD``,
-which the NWS API lists at ``/products/types/SWOMCD`` and serves whole at
-``/products/{id}``. Its text gives the discussion's number, what it concerns, the
-window it is valid for, often a probability that a watch will be issued, and its area
+The SPC publishes no GeoJSON for discussions. Each is an SPC text product, AWIPS id
+``SWOMCD``, which the NWS API lists under product type ``SWO`` and location ``MCD``,
+at ``/products/types/SWO/locations/MCD``, and serves whole at ``/products/{id}``. Its
+text gives the discussion's number, what it concerns, the window it is valid for,
+often a probability that a watch will be issued, and its area
 as a ``LAT...LON`` block of points written ``LLLLOOOO``: latitude and longitude in
 hundredths of a degree, west longitude, with the leading 1 of 100 degrees or more left
 off. A discussion is an item while its area holds the point and its window has not
 closed. ``docs/research/spc.md`` quotes the lines read here; the exact wording of the
-watch probability line and the longitudes west of 100 W were not confirmed live there.
+watch probability line, the longitudes west of 100 W and the list's address were not
+confirmed live there.
+
+A discussion can be corrected: a new product under the same number. The newest product
+for a number decides, so a correction can move its area off the point, change its window
+or change its watch probability.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
@@ -32,16 +38,26 @@ from stormhook.clock import stamp
 from stormhook.geometry import contains
 from stormhook.sources.nws_alerts import FetchError, _http_date
 
-__all__ = ["SOURCE", "Change", "DiscussionItem", "FetchError", "fetch_list", "fetch_text"]
+__all__ = [
+    "SOURCE",
+    "Change",
+    "DiscussionItem",
+    "FetchError",
+    "fetch_list",
+    "fetch_text",
+    "parse",
+    "read",
+]
 
 SOURCE: Final = "spc.md"
 API = "https://api.weather.gov/products/"
-LIST_URL = f"{API}types/SWOMCD"
+LIST_URL = f"{API}types/SWO/locations/MCD"
 # A product id goes into a URL path, so only these characters are taken from the list.
 _ID = re.compile(r"^[A-Za-z0-9-]{1,80}$")
 
 _NUMBER = re.compile(r"Mesoscale Discussion\s+(\d{1,4})", re.IGNORECASE)
-_CONCERNING = re.compile(r"^\s*Concerning\.\.\.(.*?)\s*$", re.MULTILINE)
+# It may wrap: it runs to the next blank line.
+_CONCERNING = re.compile(r"^\s*Concerning\.\.\.(.*?)(?:\n\s*\n|\Z)", re.MULTILINE | re.DOTALL)
 _VALID = re.compile(r"Valid\s+(\d{6})Z\s*-\s*(\d{6})Z")
 _PROBABILITY = re.compile(r"Probability of Watch Issuance\.\.\.\s*(\d{1,3})\s*percent", re.I)
 _LATLON = re.compile(r"LAT\.\.\.LON((?:\s+\d{8})+)")
@@ -188,8 +204,20 @@ def parse(
 ) -> DiscussionItem | None:
     """Return the discussion if its area holds the point, or None if it does not.
 
-    Raises :class:`ValueError` for a text without a number, a window or an area, since
-    those decide whether and when it covers the point.
+    Raises :class:`ValueError` as :func:`read` does.
+    """
+    return read(text, issued, latitude=latitude, longitude=longitude)[1]
+
+
+def read(
+    text: str, issued: datetime, *, latitude: float, longitude: float
+) -> tuple[str, DiscussionItem | None]:
+    """Return the discussion's key, and the discussion if its area holds the point.
+
+    The key is the item's id, ``YYYY-NNNN``, so a correction is known by it whether or
+    not its area holds the point. Raises :class:`ValueError` for a text without a
+    number, a window or an area, since those decide whether and when it covers the
+    point.
     """
     number = _NUMBER.search(text)
     window = _VALID.search(text)
@@ -199,19 +227,21 @@ def parse(
     ring = [_point(p) for p in area[1].split()]
     if len(ring) < 3:
         raise ValueError("a discussion area of fewer than three points")
-    if not contains({"type": "Polygon", "coordinates": [ring]}, longitude, latitude):
-        return None
     start, end = _when(window[1], issued), _when(window[2], issued)
     if end <= start:
         end += timedelta(days=1)
+    value = int(number[1])
+    key = f"{start.year}-{value:04d}"
+    if not contains({"type": "Polygon", "coordinates": [ring]}, longitude, latitude):
+        return key, None
     concerning = _CONCERNING.search(text)
     probability = _PROBABILITY.search(text)
     percent = int(probability[1]) if probability else None
-    value = int(number[1])
-    return DiscussionItem(
-        id=f"{start.year}-{value:04d}",
+    about = " ".join(concerning[1].split()).strip(". ") if concerning else ""
+    return key, DiscussionItem(
+        id=key,
         number=value,
-        concerning=concerning[1].strip(". ") or None if concerning else None,
+        concerning=about or None,
         valid_from=start,
         valid_to=end,
         watch_probability_percent=percent if percent is not None and percent <= 100 else None,
@@ -221,11 +251,11 @@ def parse(
 
 @dataclass(frozen=True)
 class Change:
-    """One discussion starting to cover the point, or ending."""
+    """One discussion starting to cover the point, corrected, or ending."""
 
     transition: Literal["started", "updated", "ended"]
     item: DiscussionItem
-    end_reason: Literal["expired"] | None = None
+    end_reason: Literal["expired", "gone"] | None = None
     before: DiscussionItem | None = None
 
 
@@ -247,26 +277,38 @@ def diff(
     *,
     now: datetime,
     ended: Mapping[str, datetime] | None = None,
+    withdrawn: Collection[str] = (),
 ) -> Diff:
     """Compare the discussions tracked with those now covering the point.
 
-    A discussion seen covering the point while its window is open starts; one tracked
-    ends as expired once its window closes, whether or not it is still listed. A
-    discussion is not reissued under its number, so nothing updates.
+    ``current`` holds, per key, the newest product's discussion where it covers the
+    point, and ``withdrawn`` the keys whose newest product does not. A discussion seen
+    covering the point while its window is open starts. One tracked updates when a
+    correction changes it, ends as ``gone`` when a correction moves its area off the
+    point, and ends as expired once its window closes, whether or not it is still
+    listed.
     """
     changes: list[Change] = []
     tracked: dict[str, DiscussionItem] = {}
     memory = {k: until for k, until in (ended or {}).items() if until > now}
     for key in sorted(previous):
         held = previous[key]
-        if held.is_over(now):
+        if key in withdrawn and key not in current:
+            # A later issue can cover the point again, so nothing is remembered.
+            changes.append(Change("ended", held, "gone"))
+        elif held.is_over(now) or (key in current and current[key].is_over(now)):
             changes.append(Change("ended", held, "expired"))
             memory[key] = held.valid_to + REMEMBER_ENDED
         else:
             tracked[key] = held
     for key in sorted(current):
         item = current[key]
-        if key in tracked or key in memory or item.is_over(now):
+        if key in tracked:
+            if item != tracked[key]:
+                changes.append(Change("updated", item, before=tracked[key]))
+                tracked[key] = item
+            continue
+        if key in memory or item.is_over(now) or key in previous:
             continue
         changes.append(Change("started", item))
         tracked[key] = item

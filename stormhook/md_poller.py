@@ -62,10 +62,13 @@ class SpcMdPoller(PolledSource):
         interval: float = POLL_SECONDS,
     ) -> None:
         """Set up as :class:`stormhook.polled.PolledSource` does."""
-        # Per product id: the discussion if it covers the point, or None if it does
-        # not, so each text is read once in a run.
-        self._read: dict[str, DiscussionItem | None] = {}
+        # Per product id: when it was issued, its discussion's key, and the discussion
+        # if it covers the point or None if it does not, so each text is read once in
+        # a run.
+        self._read: dict[str, tuple[datetime, str, DiscussionItem | None]] = {}
         self._unreadable: set[str] = set()
+        # Products whose text could not be fetched, logged once until it can be.
+        self._failing: set[str] = set()
         super().__init__(
             settings,
             data_dir,
@@ -88,8 +91,9 @@ class SpcMdPoller(PolledSource):
     async def fetch(self) -> datetime | None:
         """Fetch the list, then the text of each recent discussion not yet read.
 
-        A list that fails fails the poll. A text that fails is tried again at the next
-        poll; one that cannot be read is logged once and not fetched again this run.
+        A list that fails fails the poll. A text that fails to fetch is logged once and
+        tried again at the next poll, without holding up the rest; one that cannot be
+        read is logged once and not fetched again this run.
         """
         listed, served = await spc_md.fetch_list(
             self.client, contact=self.contact, deadline=DEADLINE_SECONDS
@@ -100,13 +104,21 @@ class SpcMdPoller(PolledSource):
                 continue
             if newest is not None and entry.issued < newest - LOOK_BACK:
                 continue
-            text = await spc_md.fetch_text(
-                self.client, entry.product, contact=self.contact, deadline=DEADLINE_SECONDS
-            )
             try:
-                self._read[entry.product] = spc_md.parse(
+                text = await spc_md.fetch_text(
+                    self.client, entry.product, contact=self.contact, deadline=DEADLINE_SECONDS
+                )
+            except FetchError as e:
+                if entry.product not in self._failing:
+                    self.log.warning("Could not fetch an SPC mesoscale discussion (%s)", e)
+                    self._failing.add(entry.product)
+                continue
+            self._failing.discard(entry.product)
+            try:
+                key, item = spc_md.read(
                     text, entry.issued, latitude=self.latitude, longitude=self.longitude
                 )
+                self._read[entry.product] = (entry.issued, key, item)
             except ValueError as e:
                 self.log.warning("Could not read an SPC mesoscale discussion (%s)", e)
                 self._unreadable.add(entry.product)
@@ -114,12 +126,20 @@ class SpcMdPoller(PolledSource):
         keep = {entry.product for entry in listed}
         self._read = {k: v for k, v in self._read.items() if k in keep}
         self._unreadable &= keep
+        self._failing &= keep
         return served
 
     def compare(self, now: datetime) -> Compared:
-        """Compare the discussions covering the point with those held."""
-        current = {item.id: item for item in self._read.values() if item is not None}
-        result = spc_md.diff(self.items, current, now=now, ended=self.ended)
+        """Compare the discussions covering the point with those held.
+
+        Where a discussion was corrected, the newest product under its key decides.
+        """
+        newest: dict[str, DiscussionItem | None] = {}
+        for _, key, item in sorted(self._read.values(), key=lambda read: read[0]):
+            newest[key] = item
+        current = {k: v for k, v in newest.items() if v is not None}
+        withdrawn = {k for k, v in newest.items() if v is None}
+        result = spc_md.diff(self.items, current, now=now, ended=self.ended, withdrawn=withdrawn)
         return Compared(result.changes, result.tracked, result.ended, set(result.tracked))
 
 

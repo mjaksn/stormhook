@@ -76,7 +76,8 @@ Item = Annotated[
 AnyChange = Change | nws_forecast.Change | spc_outlook.Change | spc_md.Change
 # Why an item ended for a trigger: the item's own end; a change to the trigger
 # (pointed elsewhere, disabled, removed or no longer watching the event); or, for a
-# forecast or an outlook, a later issue no longer past the trigger's threshold.
+# forecast, an outlook or a corrected discussion, a later issue no longer past the
+# trigger's threshold.
 DeliveryEndReason = EndReason | Literal["trigger_changed", "forecast_changed"]
 # Requests that failed before any of the request could reach the receiver. Any other
 # failure, a timeout after the request was written say, may hide one that arrived.
@@ -308,7 +309,8 @@ def plan(
     past its threshold ends it with ``forecast_changed``, as an item's own end does.
     An outlook trigger depends on ``today``, the local date at the point, and ends
     with ``forecast_changed`` too when a later issue lowers the category below its
-    threshold.
+    threshold, as a discussion trigger does when a correction lowers the watch
+    probability below its minimum.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -455,13 +457,14 @@ def plan(
                 del mine[item.id]
                 prior = getattr(change, "before", None)
                 if (
-                    isinstance(item, ForecastItem | OutlookItem)
-                    and isinstance(prior, ForecastItem | OutlookItem)
+                    isinstance(item, ForecastItem | OutlookItem | DiscussionItem)
+                    and isinstance(prior, ForecastItem | OutlookItem | DiscussionItem)
                     and not moved(trigger, item, opened)
                     and matches(trigger, prior, opened=True)
                 ):
                     # A later forecast is back past the threshold, or moved the range
-                    # out of the window, while the trigger is as it was: the item's own
+                    # out of the window, or a corrected discussion's watch probability
+                    # fell below it, while the trigger is as it was: the item's own
                     # end for this trigger, which hears it as it hears any end.
                     say(trigger, "ended", item, opened.target, "forecast_changed", opened.unit)
                 else:

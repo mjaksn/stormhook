@@ -25,6 +25,7 @@ LATITUDE, LONGITUDE = 35.2226, -97.4395
 CONTACT = "someone@example.com"
 ISSUED = datetime(2026, 12, 4, 0, 21, tzinfo=UTC)
 NOW = datetime(2026, 12, 4, 0, 30, tzinfo=UTC)
+LIST_PATH = "/products/types/SWO/locations/MCD"
 # A box around the point, written as SPC writes it: 3420N 9650W and so on.
 AROUND = "34209850 36209850 36209650 34209650 34209850"
 # A box west of 100 W, with the leading 1 left off: 3420N 10450W and so on.
@@ -116,6 +117,18 @@ def test_a_window_across_a_month_end_is_dated_right() -> None:
     assert item.id == "2026-2484"
 
 
+def test_a_concerning_line_that_wraps_is_read_whole() -> None:
+    item = read(text(concerning="Severe potential...\nTornado Watch likely"))
+    assert item is not None
+    assert item.concerning == "Severe potential... Tornado Watch likely"
+
+
+def test_a_discussion_elsewhere_still_gives_its_key() -> None:
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    key, item = spc_md.read(text(area=elsewhere), ISSUED, latitude=LATITUDE, longitude=LONGITUDE)
+    assert (key, item) == ("2026-2484", None)
+
+
 def test_a_text_without_an_area_cannot_be_read() -> None:
     with pytest.raises(ValueError, match="area"):
         read(text().replace("LAT...LON", "LATLON"))
@@ -149,6 +162,41 @@ def test_a_discussion_starts_and_ends_when_its_window_closes() -> None:
     assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "expired")]
     third = diff(second.tracked, {item.id: item}, now=closed, ended=second.ended)
     assert third.changes == []
+
+
+def test_a_correction_updates_the_discussion() -> None:
+    item = read(text())
+    raised = read(text(probability="Probability of Watch Issuance...80 percent"))
+    assert item is not None and raised is not None
+    first = diff({}, {item.id: item}, now=NOW)
+    second = diff(first.tracked, {raised.id: raised}, now=NOW, ended=first.ended)
+    (change,) = second.changes
+    assert (change.transition, change.before) == ("updated", item)
+    assert second.tracked[item.id].watch_probability_percent == 80
+    again = diff(second.tracked, {raised.id: raised}, now=NOW, ended=second.ended)
+    assert again.changes == []
+
+
+def test_a_correction_off_the_point_ends_the_discussion_as_gone() -> None:
+    item = read(text())
+    assert item is not None
+    first = diff({}, {item.id: item}, now=NOW)
+    second = diff(first.tracked, {}, now=NOW, ended=first.ended, withdrawn={item.id})
+    assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "gone")]
+    assert second.tracked == {}
+    # A later correction back over the point starts it again.
+    third = diff(second.tracked, {item.id: item}, now=NOW, ended=second.ended)
+    assert [c.transition for c in third.changes] == ["started"]
+
+
+def test_a_correction_that_closes_the_window_ends_it_as_expired() -> None:
+    item = read(text())
+    closed = read(text(valid="Valid 040021Z - 040025Z"))
+    assert item is not None and closed is not None
+    first = diff({}, {item.id: item}, now=NOW)
+    second = diff(first.tracked, {closed.id: closed}, now=NOW, ended=first.ended)
+    assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "expired")]
+    assert second.tracked == {}
 
 
 CONFIG_TOML = """
@@ -219,6 +267,36 @@ def test_without_a_minimum_every_discussion_covering_the_point_starts(data_dir: 
     assert planned(config.load(data_dir), none) == ["2026-2486"]
 
 
+def test_a_correction_below_the_minimum_ends_the_discussion(data_dir: Path) -> None:
+    triggers = config.load(data_dir).config.triggers
+    item = read(text())
+    low = read(text(probability="Probability of Watch Issuance...20 percent"))
+    assert item is not None and low is not None
+    first = diff({}, {item.id: item}, now=NOW)
+    _, sent = plan(first.changes, first.tracked, {}, triggers, source=spc_md.SOURCE, now=NOW)
+    second = diff(first.tracked, {low.id: low}, now=NOW, ended=first.ended)
+    deliveries, memory = plan(
+        second.changes, second.tracked, sent, triggers, source=spc_md.SOURCE, now=NOW
+    )
+    assert [(d.transition, d.end_reason) for d in deliveries] == [("ended", "forecast_changed")]
+    assert memory == {}
+
+
+def test_a_correction_above_the_minimum_starts_the_discussion(data_dir: Path) -> None:
+    triggers = config.load(data_dir).config.triggers
+    low = read(text(probability="Probability of Watch Issuance...20 percent"))
+    item = read(text())
+    assert item is not None and low is not None
+    first = diff({}, {low.id: low}, now=NOW)
+    out, sent = plan(first.changes, first.tracked, {}, triggers, source=spc_md.SOURCE, now=NOW)
+    assert out == []
+    second = diff(first.tracked, {item.id: item}, now=NOW, ended=first.ended)
+    deliveries, _ = plan(
+        second.changes, second.tracked, sent, triggers, source=spc_md.SOURCE, now=NOW
+    )
+    assert [d.transition for d in deliveries] == ["started"]
+
+
 # The poller
 
 
@@ -234,7 +312,7 @@ class Api:
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         path = request.url.path
-        if path == "/products/types/SWOMCD":
+        if path == LIST_PATH:
             graph: list[dict[str, Any]] = [
                 {"id": k, "issuanceTime": v[0].isoformat(), "productCode": "SWO"}
                 for k, v in self.products.items()
@@ -248,7 +326,7 @@ class Api:
 
     @property
     def texts(self) -> list[str]:
-        return [r.url.path for r in self.requests if r.url.path != "/products/types/SWOMCD"]
+        return [r.url.path for r in self.requests if r.url.path != LIST_PATH]
 
 
 def poller_for(data_dir: Path, api: Api, target: Target) -> SpcMdPoller:
@@ -329,3 +407,68 @@ def test_the_service_reads_discussions_only_while_a_trigger_does(data_dir: Path)
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert sorted(s.source for s in service.sources) == ["nws.alerts", "spc.md"]
+
+
+@pytest.mark.anyio
+async def test_the_list_is_read_from_the_swo_mcd_products(data_dir: Path, target: Target) -> None:
+    api = Api(products())
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await poller.aclose()
+    assert api.requests[0].url.path == "/products/types/SWO/locations/MCD"
+
+
+@pytest.mark.anyio
+async def test_a_text_that_fails_to_fetch_holds_up_nothing_else(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    found = products()
+    found["aaaa-0004"] = (ISSUED, text(2485))
+    api = Api(found)
+    api.failing.add("aaaa-0001")
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await poller.poll_once()
+    await drain(poller.sender)
+    assert [b["item"]["number"] for b in target.bodies] == [2485]
+    assert caplog.text.count("Could not fetch an SPC mesoscale discussion") == 1
+    assert api.texts.count("/products/aaaa-0001") == 2
+    # Once it can be fetched it is read, and starts.
+    api.failing.clear()
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert sorted(b["item"]["number"] for b in target.bodies) == [2484, 2485]
+
+
+@pytest.mark.anyio
+async def test_the_newest_correction_decides(data_dir: Path, target: Target) -> None:
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    later = ISSUED + timedelta(minutes=10)
+    # Newest first, as the API lists them: the correction moved the area off the point.
+    api = Api({"aaaa-0011": (later, text(area=elsewhere)), "aaaa-0010": (ISSUED, text())})
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert target.bodies == []
+
+
+@pytest.mark.anyio
+async def test_a_correction_off_the_point_ends_what_started(data_dir: Path, target: Target) -> None:
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    api = Api({"aaaa-0010": (ISSUED, text())})
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    api.products = {
+        "aaaa-0011": (ISSUED + timedelta(minutes=10), text(area=elsewhere)),
+        **api.products,
+    }
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "gone"),
+    ]
