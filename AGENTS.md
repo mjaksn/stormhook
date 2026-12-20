@@ -106,7 +106,10 @@ Two collisions to keep straight:
 - **An SPC "day" is the SPC's own period.** A trigger on the outlook for a date means the
   period starting 12Z that date (06:00 CST, 07:00 CDT) and ending 12Z the next, and the
   payload states the exact valid window. It is never approximated to a local calendar
-  day.
+  day. A trigger that has started a period follows it to its end, past the local
+  midnight at which it stops being the period its `day` names. Pointed at another
+  target meanwhile, it ends the period at the old target and starts it at the new one,
+  though a trigger added or enabled then would not start it.
 - **SPC probability triggers cover tornado, wind and hail** for today and tomorrow, at
   or above a chosen percent, optionally only inside a conditional intensity group
   (CIG1 or higher, the hatched areas on SPC's maps). That option stays a yes or no,

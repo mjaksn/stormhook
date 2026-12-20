@@ -262,9 +262,16 @@ today's, so a receiver's reminders run until the weather is over. The Day 1, 2 a
 files are polled every 5 minutes with `If-None-Match`; of two copies of one period, the
 later issue is the one taken, and an issue older than the one held, from a cache that
 is behind, is ignored. A file that cannot be fetched or read fails the poll and changes
-nothing, and so does a risk category whose area is missing, which would otherwise look
-like a downgrade; a failed daily time zone lookup keeps the zone already known. The
-state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
+nothing, and so does a risk category whose area is missing, or an area whose category
+cannot be read at all (no label and no number for it), either of which would otherwise
+look like a downgrade. A category that is read but not known, as one the SPC adds later
+would be, is left out. A failed daily time zone lookup keeps the zone already known.
+The state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
+
+A trigger pointed at another target while it follows a period ends it at the old target
+with `"trigger_changed"` and starts it at the new one, even after local midnight, when
+the period is no longer the one its `day` names: the trigger is still following it, so
+the new target hears of it. A trigger added or enabled then does not start that period.
 
 ### `item` for `spc.md`
 

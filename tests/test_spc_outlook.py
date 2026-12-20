@@ -357,6 +357,45 @@ def test_an_upgrade_updates_and_a_downgrade_ends_with_forecast_changed(data_dir:
     assert memory == {}
 
 
+def test_a_trigger_pointed_elsewhere_after_midnight_starts_its_period_there(
+    data_dir: Path,
+) -> None:
+    settings = config.load(data_dir)
+    first = tracked_of(read(cake("ENH")))
+    _, memory = planned(settings, first.changes, first.tracked)
+    # After local midnight the period is today's, and the trigger still follows it.
+    after_midnight = datetime(2026, 12, 6, 7, tzinfo=UTC)
+    second = diff(first.tracked, {}, now=after_midnight, ended=first.ended)
+    text = CONFIG_TOML.replace('target = "ha-prep"', 'target = "ha-other"')
+    text += '\n[[targets]]\nid = "ha-other"\nname = "Home Assistant: another automation"\n'
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    moved = config.load(data_dir).config.triggers
+    deliveries, _ = plan(
+        second.changes,
+        second.tracked,
+        memory,
+        moved,
+        source=spc_outlook.SOURCE,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert [(d.transition, d.target, d.end_reason) for d in deliveries] == [
+        ("ended", "ha-prep", "trigger_changed"),
+        ("started", "ha-other", None),
+    ]
+    # A trigger added then starts nothing: the period is no longer tomorrow's.
+    added, _ = plan(
+        second.changes,
+        second.tracked,
+        {},
+        moved,
+        source=spc_outlook.SOURCE,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert added == []
+
+
 def test_tomorrows_risk_does_not_end_at_midnight_when_it_becomes_today(data_dir: Path) -> None:
     settings = config.load(data_dir)
     first = tracked_of(read(cake("ENH")))
@@ -668,6 +707,52 @@ def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
         top["geometry"] = geometry
     with pytest.raises(ValueError, match="risk has no area"):
         read(body)
+
+
+# A LABEL and a DN that between them name no category at all.
+UNREADABLE = [(None, "5"), ("", None), ("absent", "absent"), (5, 5.0), (None, True)]
+
+
+def unnamed(body: dict[str, Any], label: Any, dn: Any) -> dict[str, Any]:
+    """Return ``body`` with its top layer's LABEL and DN replaced, or taken away."""
+    properties = body["features"][-1]["properties"]
+    for name, value in (("LABEL", label), ("DN", dn)):
+        if value == "absent":
+            del properties[name]
+        else:
+            properties[name] = value
+    return body
+
+
+@pytest.mark.parametrize(("label", "dn"), UNREADABLE)
+def test_an_area_whose_category_cannot_be_read_is_refused(label: Any, dn: Any) -> None:
+    with pytest.raises(ValueError, match="category could not be read"):
+        read(unnamed(cake("ENH"), label, dn))
+
+
+@pytest.mark.parametrize(("label", "dn"), [("NEW", "x"), (None, 7), ("NEW", 7), ("", 0)])
+def test_a_category_that_is_read_but_not_known_is_left_out(label: Any, dn: Any) -> None:
+    # As one the SPC adds later would be: the layers stormhook knows still read.
+    assert read(unnamed(cake("ENH"), label, dn)).category == Category(
+        label="SLGT", level=2, name="Slight Risk"
+    )
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_category_keeps_what_was_started(
+    data_dir: Path, target: Target
+) -> None:
+    spc = Spc(files())
+    poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    spc.files[2] = unnamed(cake("ENH", issue="202612051930"), None, "5")
+    with pytest.raises(FetchError, match="category could not be read"):
+        await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # Not taken for a downgrade to Slight: the risk stays started, and no end goes.
+    assert [b["transition"] for b in target.bodies] == ["started"]
+    assert any(i.level == 3 for i in poller.items.values())
 
 
 @pytest.mark.anyio
