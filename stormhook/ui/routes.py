@@ -1,0 +1,840 @@
+"""The UI's pages.
+
+Every page but the first-time setup and the login needs a session. Every form that
+changes anything carries a CSRF token, checked against its cookie, and is refused if
+the browser says it came from another site. The pages read the configuration from
+disk on each request, so what they show is what is saved.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from stormhook import __version__, config
+from stormhook.config import Settings
+from stormhook.ui import UiContext, auth, forms
+
+log = logging.getLogger("stormhook.ui")
+
+router = APIRouter(include_in_schema=False)
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+# One save at a time: each reads both files, changes them and writes them back.
+_saving = asyncio.Lock()
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-store",
+}
+
+
+def _ui(request: Request) -> UiContext:
+    ui: UiContext = request.app.state.ui
+    return ui
+
+
+def _who(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _load(request: Request) -> Settings:
+    try:
+        return config.load(_ui(request).data_dir)
+    except config.ConfigError as e:
+        # The message names the file and the setting, never a value.
+        raise HTTPException(500, f"The configuration cannot be read: {e}") from None
+
+
+def _password_hash(settings: Settings) -> str | None:
+    login = settings.secrets.ui
+    return None if login is None else login.password_hash.get_secret_value()
+
+
+def _signed_in(request: Request, settings: Settings) -> bool:
+    stored = _password_hash(settings)
+    value = request.cookies.get(auth.SESSION_COOKIE)
+    return (
+        stored is not None
+        and value is not None
+        and auth.check_session(_ui(request).key, stored, value)
+    )
+
+
+def _secure(request: Request) -> bool:
+    return request.url.scheme == "https"
+
+
+def _page(
+    request: Request,
+    name: str,
+    context: Mapping[str, Any] | None = None,
+    *,
+    status: int = 200,
+) -> HTMLResponse:
+    """Render a page, with a CSRF token for its forms and the UI's security headers."""
+    csrf = request.cookies.get(auth.CSRF_COOKIE) or auth.new_csrf_token()
+    response = templates.TemplateResponse(
+        request,
+        name,
+        {"csrf": csrf, "version": __version__, **(context or {})},
+        status_code=status,
+    )
+    response.set_cookie(
+        auth.CSRF_COOKIE,
+        csrf,
+        httponly=True,
+        samesite="strict",
+        secure=_secure(request),
+    )
+    response.headers.update(SECURITY_HEADERS)
+    return response
+
+
+def _redirect(url: str) -> RedirectResponse:
+    response = RedirectResponse(url, status_code=303)
+    response.headers.update(SECURITY_HEADERS)
+    return response
+
+
+def _gate(request: Request, settings: Settings) -> RedirectResponse | None:
+    """Send someone not signed in to the setup page or the login, or let them through."""
+    if _password_hash(settings) is None:
+        return _redirect("/setup")
+    if not _signed_in(request, settings):
+        return _redirect("/login")
+    return None
+
+
+def _same_origin(request: Request) -> bool:
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        return False
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        return urlsplit(origin).netloc == request.headers.get("host")
+    except ValueError:
+        return False
+
+
+async def _form(request: Request) -> dict[str, Any]:
+    """Read a posted form, refusing one without its CSRF token or from another site."""
+    if not _same_origin(request):
+        raise HTTPException(403, "This form came from another site.")
+    form = await request.form()
+    data: dict[str, Any] = {k: v for k, v in form.multi_items() if isinstance(v, str)}
+    if not auth.csrf_matches(request.cookies.get(auth.CSRF_COOKIE), data.get("csrf")):
+        raise HTTPException(403, "This form has expired. Go back, reload the page and try again.")
+    return data
+
+
+def _signed_in_or_403(request: Request, settings: Settings) -> None:
+    if not _signed_in(request, settings):
+        raise HTTPException(403, "Sign in first.")
+
+
+async def _save(request: Request, settings: Settings, *, restart: bool = True) -> HTMLResponse:
+    """Write both files, then ask for a restart so polling uses them."""
+    ui = _ui(request)
+    try:
+        config.save(ui.data_dir, settings)
+    except OSError as e:
+        log.error("Could not save the configuration (%s)", type(e).__name__)
+        return _page(
+            request,
+            "error.html",
+            {"message": f"The settings could not be saved ({type(e).__name__})."},
+            status=500,
+        )
+    log.info("Saved the configuration from the UI")
+    # The page the form was on: /settings for /settings/email, /triggers for a trigger.
+    back = "/" + request.url.path.strip("/").split("/")[0]
+    if restart and ui.restart is not None:
+        ui.restart()
+        return _page(request, "saved.html", {"boot": ui.boot, "next": back})
+    return _page(request, "saved.html", {"boot": None, "next": back})
+
+
+async def error_page(request: Request, exc: Exception) -> Response:
+    """Show an HTTP error as a page, or as JSON to a client that is not a browser."""
+    assert isinstance(exc, StarletteHTTPException)
+    if "text/html" not in request.headers.get("accept", "") and "hx-request" not in request.headers:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    message = exc.detail if exc.status_code != 404 else "There is no such page."
+    return _page(request, "error.html", {"message": message}, status=exc.status_code)
+
+
+# Pages anyone may see
+
+
+@router.get("/ui/boot")
+async def boot(request: Request) -> JSONResponse:
+    """Name this start, so a page waiting for a restart can tell it happened."""
+    return JSONResponse({"boot": _ui(request).boot}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/setup", response_class=HTMLResponse)
+async def setup_page(request: Request) -> Response:
+    """Set the first password, with the setup code from the log."""
+    settings = _load(request)
+    if _password_hash(settings) is not None:
+        return _redirect("/login")
+    return _page(request, "setup.html", {"problem": None})
+
+
+@router.post("/setup", response_class=HTMLResponse)
+async def setup_submit(request: Request) -> Response:
+    """Check the setup code, set the password and sign in."""
+    form = await _form(request)
+    ui = _ui(request)
+    who = _who(request)
+    if (wait := ui.throttle.wait(who)) > 0:
+        return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
+    async with _saving:
+        settings = _load(request)
+        if _password_hash(settings) is not None:
+            return _redirect("/login")
+        code = ui.setup.code
+        if code is None or not auth.setup_code_matches(code, form.get("code", "")):
+            ui.throttle.failed(who)
+            log.warning("A wrong UI setup code was entered")
+            return _page(
+                request,
+                "setup.html",
+                {"problem": "That is not the setup code. It is in stormhook's log."},
+                status=400,
+            )
+        password, again = form.get("password", ""), form.get("again", "")
+        if problem := auth.password_problem(password, again):
+            return _page(request, "setup.html", {"problem": problem}, status=400)
+        stored = await asyncio.to_thread(auth.hash_password, password)
+        new = settings.secrets.model_copy(
+            update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]
+        )
+        try:
+            config.save(ui.data_dir, Settings(settings.config, new))
+        except OSError as e:
+            log.error("Could not save the UI password (%s)", type(e).__name__)
+            return _page(
+                request,
+                "setup.html",
+                {"problem": f"The password could not be saved ({type(e).__name__})."},
+                status=500,
+            )
+        ui.setup.code = None
+        ui.throttle.succeeded(who)
+    log.info("The UI password was set")
+    return _signed_in_response(request, stored, "/")
+
+
+def _signed_in_response(request: Request, stored: str, to: str) -> RedirectResponse:
+    response = _redirect(to)
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        auth.make_session(_ui(request).key, stored),
+        max_age=auth.SESSION_SECONDS,
+        httponly=True,
+        samesite="strict",
+        secure=_secure(request),
+    )
+    return response
+
+
+def _wait_message(seconds: int) -> str:
+    return f"Too many wrong tries. Wait {seconds} second{'s' if seconds != 1 else ''} first."
+
+
+@router.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request) -> Response:
+    """Sign in."""
+    settings = _load(request)
+    if _password_hash(settings) is None:
+        return _redirect("/setup")
+    if _signed_in(request, settings):
+        return _redirect("/")
+    return _page(request, "login.html", {"problem": None})
+
+
+@router.post("/login", response_class=HTMLResponse)
+async def login_submit(request: Request) -> Response:
+    """Check the password and sign in."""
+    form = await _form(request)
+    ui = _ui(request)
+    who = _who(request)
+    if (wait := ui.throttle.wait(who)) > 0:
+        return _page(request, "login.html", {"problem": _wait_message(wait)}, status=429)
+    settings = _load(request)
+    stored = _password_hash(settings)
+    if stored is None:
+        return _redirect("/setup")
+    # scrypt takes a tenth of a second; off the event loop, so polling goes on.
+    ok = await asyncio.to_thread(auth.check_password, form.get("password", ""), stored)
+    if not ok:
+        ui.throttle.failed(who)
+        log.warning("A wrong UI password was entered")
+        return _page(request, "login.html", {"problem": "That password is not right."}, status=400)
+    ui.throttle.succeeded(who)
+    return _signed_in_response(request, stored, "/")
+
+
+@router.post("/logout")
+async def logout(request: Request) -> Response:
+    """Sign out."""
+    await _form(request)
+    response = _redirect("/login")
+    response.delete_cookie(auth.SESSION_COOKIE)
+    return response
+
+
+# Pages behind the login
+
+
+def _sources(ui: UiContext) -> list[dict[str, Any]]:
+    service = ui.service
+    if service is None:
+        return []
+    rows = []
+    for source in service.sources:
+        last: datetime | None = getattr(source, "last_success", None)
+        rows.append({"name": source.source, "stale": source.stale, "last": last})
+    return sorted(rows, key=lambda row: row["name"])
+
+
+@router.get("/", response_class=HTMLResponse)
+async def status_page(request: Request) -> Response:
+    """Whether stormhook is polling, each source's last good read, and what is missing."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    ui = _ui(request)
+    service = ui.service
+    counts: dict[str, int] = {}
+    if service is not None:
+        counts["Failed deliveries"] = service.failed_deliveries
+        counts["Missed callbacks"] = service.callbacks.missed
+        if service.mailer is not None:
+            counts["Failed emails"] = service.mailer.failed
+    return _page(
+        request,
+        "status.html",
+        {
+            "nav": "status",
+            "polling": service is not None,
+            "sources": _sources(ui),
+            "counts": counts,
+            "missing": settings.problems(),
+            "triggers": len(settings.config.triggers),
+            "enabled": sum(1 for t in settings.config.triggers if t.enabled),
+            "targets": len(settings.config.targets),
+        },
+    )
+
+
+@router.get("/status/sources", response_class=HTMLResponse)
+async def status_sources(request: Request) -> Response:
+    """Show the sources table alone, which the status page reloads in place."""
+    settings = _load(request)
+    if not _signed_in(request, settings):
+        return Response(status_code=403)
+    return _page(request, "_sources.html", {"sources": _sources(_ui(request))})
+
+
+# Settings
+
+
+def _settings_context(settings: Settings, problems: list[str] | None = None) -> dict[str, Any]:
+    secrets = settings.secrets
+    return {
+        "nav": "settings",
+        "problems": problems or [],
+        "cfg": settings.config,
+        "location": secrets.location,
+        "contact": secrets.contact.email if secrets.contact else "",
+        "account": secrets.email,
+        "has_password": bool(secrets.email and secrets.email.password),
+    }
+
+
+@router.get("/settings", response_class=HTMLResponse)
+async def settings_page(request: Request) -> Response:
+    """Location, contact address, failure email, callbacks, units and staleness limits."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    return _page(request, "settings.html", _settings_context(settings))
+
+
+async def _change(
+    request: Request,
+    change_config: Any = None,
+    change_secrets: Any = None,
+    *,
+    page: str = "settings.html",
+    context: Any = None,
+) -> Response:
+    """Apply a change to either file, check it as the loader would, save and restart.
+
+    ``change_config`` and ``change_secrets`` take the form and that file's plain data
+    and change it in place. A problem shows the page again with what is wrong.
+    """
+    form = await _form(request)
+    async with _saving:
+        settings = _load(request)
+        _signed_in_or_403(request, settings)
+        cfg_data = forms.config_data(settings.config)
+        sec_data = forms.secrets_data(settings.secrets)
+        try:
+            if change_config is not None:
+                change_config(form, cfg_data)
+            if change_secrets is not None:
+                change_secrets(form, sec_data)
+            new = Settings(forms.checked_config(cfg_data), forms.checked_secrets(sec_data))
+        except forms.FormError as e:
+            ctx = (context or _settings_context)(settings, e.problems)
+            return _page(request, page, ctx, status=400)
+        return await _save(request, new)
+
+
+def _number(value: str) -> str | None:
+    return value.strip() or None
+
+
+@router.post("/settings/location", response_class=HTMLResponse)
+async def save_location(request: Request) -> Response:
+    """Set the location and the contact address."""
+
+    def change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        lat, lon = _number(form.get("latitude", "")), _number(form.get("longitude", ""))
+        if lat is None and lon is None:
+            data.pop("location", None)
+        else:
+            data["location"] = {"latitude": lat, "longitude": lon}
+        contact = form.get("contact", "").strip()
+        if contact:
+            data["contact"] = {"email": contact}
+        else:
+            data.pop("contact", None)
+
+    return await _change(request, change_secrets=change)
+
+
+@router.post("/settings/email", response_class=HTMLResponse)
+async def save_email(request: Request) -> Response:
+    """Set up the failure email, or turn it off. A blank password keeps the saved one."""
+
+    def server(form: dict[str, Any], data: dict[str, Any]) -> None:
+        if form.get("off"):
+            data.pop("email", None)
+            return
+        data["email"] = {
+            "smtp_host": form.get("smtp_host", "").strip(),
+            "smtp_port": _number(form.get("smtp_port", "")) or 587,
+            "security": form.get("security", "starttls"),
+        }
+
+    def account(form: dict[str, Any], data: dict[str, Any]) -> None:
+        if form.get("off"):
+            data.pop("email", None)
+            return
+        old = data.get("email") or {}
+        new: dict[str, Any] = {
+            "to": form.get("to", "").strip(),
+            "from": form.get("from", "").strip(),
+        }
+        username = form.get("username", "").strip()
+        password = form.get("password", "")
+        if username:
+            new["username"] = username
+            new["password"] = password or old.get("password")
+        data["email"] = {k: v for k, v in new.items() if v is not None}
+
+    return await _change(request, server, account)
+
+
+@router.post("/settings/general", response_class=HTMLResponse)
+async def save_general(request: Request) -> Response:
+    """Set how receivers call back, the default units and the staleness limits."""
+
+    def change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        base = form.get("base_url", "").strip()
+        data["callbacks"] = {
+            "timeout_seconds": _number(form.get("timeout_seconds", "")) or 300,
+            **({"base_url": base} if base else {}),
+        }
+        data["units"] = {
+            "temperature": form.get("temperature", "F"),
+            "speed": form.get("speed", "mph"),
+            "length": form.get("length", "in"),
+        }
+        data["staleness"] = {
+            name: _number(form.get(name, ""))
+            for name in (
+                "nws_alerts_minutes",
+                "nws_forecast_minutes",
+                "spc_outlook_minutes",
+                "spc_md_minutes",
+            )
+            if _number(form.get(name, "")) is not None
+        }
+
+    return await _change(request, change_config=change)
+
+
+# Targets
+
+
+def _targets_context(settings: Settings, problems: list[str] | None = None) -> dict[str, Any]:
+    used: dict[str, list[str]] = {}
+    for trigger in settings.config.triggers:
+        used.setdefault(trigger.target, []).append(trigger.name)
+    rows = []
+    for target in settings.config.targets:
+        url = settings.target_url(target.id)
+        rows.append(
+            {
+                "id": target.id,
+                "name": target.name,
+                "url": forms.mask_url(url) if url else None,
+                "used_by": used.get(target.id, []),
+            }
+        )
+    return {"nav": "targets", "problems": problems or [], "targets": rows}
+
+
+@router.get("/targets", response_class=HTMLResponse)
+async def targets_page(request: Request) -> Response:
+    """Show the webhooks triggers can call, with their URLs masked."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    return _page(request, "targets.html", _targets_context(settings))
+
+
+@router.post("/targets", response_class=HTMLResponse)
+async def save_target(request: Request) -> Response:
+    """Add a target, or change one. A blank URL keeps the saved one."""
+
+    def config_change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        target_id = form.get("id", "").strip()
+        name = form.get("name", "").strip()
+        targets = data.setdefault("targets", [])
+        for target in targets:
+            if target["id"] == target_id:
+                target["name"] = name
+                return
+        if form.get("existing"):
+            raise forms.FormError([f"Target {target_id} no longer exists."])
+        targets.append({"id": target_id, "name": name})
+
+    def secrets_change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        target_id = form.get("id", "").strip()
+        url = form.get("url", "").strip()
+        urls = data.setdefault("targets", {})
+        if url:
+            urls[target_id] = {"url": url}
+        elif target_id not in urls:
+            raise forms.FormError([f"targets.{target_id}.url: A new target needs a URL"])
+
+    return await _change(
+        request, config_change, secrets_change, page="targets.html", context=_targets_context
+    )
+
+
+@router.post("/targets/{target_id}/delete", response_class=HTMLResponse)
+async def delete_target(request: Request, target_id: str) -> Response:
+    """Remove a target no trigger uses."""
+
+    def change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        users = [t["name"] for t in data.get("triggers", []) if t["target"] == target_id]
+        if users:
+            raise forms.FormError(
+                [f"Target {target_id} is used by {', '.join(users)}. Change or remove those first."]
+            )
+        data["targets"] = [t for t in data.get("targets", []) if t["id"] != target_id]
+
+    return await _change(request, change, page="targets.html", context=_targets_context)
+
+
+# Triggers
+
+
+def _trigger_rows(settings: Settings) -> list[dict[str, Any]]:
+    names = {t.id: t.name for t in settings.config.targets}
+    return [
+        {
+            "id": t.id,
+            "name": t.name,
+            "enabled": t.enabled,
+            "kind": forms.KINDS[forms.kind_of(t)],
+            "what": forms.describe(t),
+            "target": names.get(t.target, t.target),
+            "report": ", ".join(t.report),
+            "expect_callback": t.expect_callback,
+        }
+        for t in settings.config.triggers
+    ]
+
+
+def _triggers_context(settings: Settings, problems: list[str] | None = None) -> dict[str, Any]:
+    return {"nav": "triggers", "problems": problems or [], "triggers": _trigger_rows(settings)}
+
+
+@router.get("/triggers", response_class=HTMLResponse)
+async def triggers_page(request: Request) -> Response:
+    """Every trigger: what it watches, where it reports, and whether it is on."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    return _page(request, "triggers.html", _triggers_context(settings))
+
+
+def _edit_context(
+    settings: Settings,
+    kind: str,
+    values: Mapping[str, Any],
+    *,
+    new: bool,
+    problems: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "nav": "triggers",
+        "problems": problems or [],
+        "new": new,
+        "kind": kind,
+        "kinds": forms.KINDS,
+        "v": values,
+        "targets": settings.config.targets,
+        "days": forms.DAYS,
+        "levels": forms.LEVELS,
+        "hazards": forms.HAZARDS,
+        "transitions": forms.TRANSITIONS,
+        "common_events": forms.COMMON_EVENTS,
+        "base_url_set": settings.config.callbacks.base_url is not None,
+    }
+
+
+def _values(trigger: Any) -> dict[str, Any]:
+    values: dict[str, Any] = trigger.model_dump()
+    for transition in forms.TRANSITIONS:
+        values[f"report_{transition}"] = transition in trigger.report
+    if "events" in values:
+        values["events"] = "\n".join(trigger.events)
+    if values.get("source") == "nws.forecast":
+        values["direction"] = "below" if trigger.below is not None else "above"
+        threshold = trigger.below if trigger.below is not None else trigger.above
+        values["threshold"] = f"{threshold:g}"
+    return values
+
+
+DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "report_started": True,
+    "report_updated": True,
+    "report_ended": True,
+    "day": "today",
+    "at_least": "SLGT",
+    "product": "tornado",
+    "metric": "min_temperature",
+    "direction": "below",
+    "within_hours": "24",
+}
+
+
+@router.get("/triggers/new", response_class=HTMLResponse)
+async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
+    """Show a blank trigger of one kind."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    if kind not in forms.KINDS:
+        kind = "nws.alerts"
+    return _page(request, "trigger.html", _edit_context(settings, kind, DEFAULTS, new=True))
+
+
+@router.get("/triggers/{trigger_id}", response_class=HTMLResponse)
+async def edit_trigger(request: Request, trigger_id: str) -> Response:
+    """One trigger, to change."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    trigger = next((t for t in settings.config.triggers if t.id == trigger_id), None)
+    if trigger is None:
+        return _redirect("/triggers")
+    kind = forms.kind_of(trigger)
+    return _page(
+        request, "trigger.html", _edit_context(settings, kind, _values(trigger), new=False)
+    )
+
+
+@router.post("/triggers", response_class=HTMLResponse)
+async def save_trigger(request: Request) -> Response:
+    """Add a trigger, or replace one with what its form says."""
+    form = await _form(request)
+    kind = form.get("kind", "")
+    new = not form.get("existing")
+    trigger_id = form.get("id", "").strip()
+    async with _saving:
+        settings = _load(request)
+        _signed_in_or_403(request, settings)
+        data = forms.config_data(settings.config)
+        triggers = data.setdefault("triggers", [])
+        try:
+            fields = forms.trigger_fields(form, kind, trigger_id)
+            index = next((i for i, t in enumerate(triggers) if t["id"] == trigger_id), None)
+            if new and index is not None:
+                raise forms.FormError([f"id: {trigger_id} is already used by another trigger"])
+            if not new and index is None:
+                raise forms.FormError([f"Trigger {trigger_id} no longer exists."])
+            if index is None:
+                triggers.append(fields)
+            else:
+                triggers[index] = fields
+            checked = forms.checked_config(data)
+        except forms.FormError as e:
+            ctx = _edit_context(settings, kind, form, new=new, problems=e.problems)
+            return _page(request, "trigger.html", ctx, status=400)
+        return await _save(request, Settings(checked, settings.secrets))
+
+
+@router.post("/triggers/{trigger_id}/enabled", response_class=HTMLResponse)
+async def toggle_trigger(request: Request, trigger_id: str) -> Response:
+    """Turn a trigger on or off."""
+
+    def change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        for trigger in data.get("triggers", []):
+            if trigger["id"] == trigger_id:
+                trigger["enabled"] = form.get("enabled") == "true"
+
+    return await _change(request, change, page="triggers.html", context=_triggers_context)
+
+
+@router.post("/triggers/{trigger_id}/delete", response_class=HTMLResponse)
+async def delete_trigger(request: Request, trigger_id: str) -> Response:
+    """Remove a trigger. An item it started is still ended, as for any removed trigger."""
+
+    def change(form: dict[str, Any], data: dict[str, Any]) -> None:
+        data["triggers"] = [t for t in data.get("triggers", []) if t["id"] != trigger_id]
+
+    return await _change(request, change, page="triggers.html", context=_triggers_context)
+
+
+# Account
+
+
+@router.get("/account", response_class=HTMLResponse)
+async def account_page(request: Request) -> Response:
+    """Change the UI password."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    return _page(request, "account.html", {"nav": "account", "problem": None})
+
+
+@router.post("/account", response_class=HTMLResponse)
+async def change_password(request: Request) -> Response:
+    """Check the current password and set a new one, signing every other session out."""
+    form = await _form(request)
+    ui = _ui(request)
+    who = _who(request)
+    if (wait := ui.throttle.wait(who)) > 0:
+        return _page(
+            request, "account.html", {"nav": "account", "problem": _wait_message(wait)}, status=429
+        )
+    async with _saving:
+        settings = _load(request)
+        _signed_in_or_403(request, settings)
+        stored = _password_hash(settings)
+        assert stored is not None  # signed in, so one is set
+        ok = await asyncio.to_thread(auth.check_password, form.get("current", ""), stored)
+        problem = None
+        if not ok:
+            ui.throttle.failed(who)
+            problem = "The current password is not right."
+        else:
+            problem = auth.password_problem(form.get("password", ""), form.get("again", ""))
+        if problem:
+            return _page(
+                request, "account.html", {"nav": "account", "problem": problem}, status=400
+            )
+        ui.throttle.succeeded(who)
+        stored = await asyncio.to_thread(auth.hash_password, form["password"])
+        new = settings.secrets.model_copy(
+            update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]
+        )
+        try:
+            config.save(ui.data_dir, Settings(settings.config, new))
+        except OSError as e:
+            log.error("Could not save the UI password (%s)", type(e).__name__)
+            return _page(
+                request,
+                "account.html",
+                {"nav": "account", "problem": f"Not saved ({type(e).__name__})."},
+                status=500,
+            )
+    log.info("The UI password was changed")
+    return _signed_in_response(request, stored, "/")
+
+
+# Testing a trigger's target
+
+
+@router.post("/triggers/{trigger_id}/test", response_class=HTMLResponse)
+async def test_trigger(request: Request, trigger_id: str) -> Response:
+    """Send the trigger's payload, made up and flagged as a test, to its target."""
+    await _form(request)
+    settings = _load(request)
+    _signed_in_or_403(request, settings)
+    trigger = next((t for t in settings.config.triggers if t.id == trigger_id), None)
+    if trigger is None:
+        raise HTTPException(404, "No such trigger.")
+    ui = _ui(request)
+    probe = ui.probes.start(trigger, settings, ui.history)
+    # Let the request go, so a receiver that answers at once is shown at once.
+    await asyncio.sleep(0)
+    return _page(request, "_probe.html", {"probe": probe})
+
+
+@router.get("/probes/{probe_id}", response_class=HTMLResponse)
+async def probe_state(request: Request, probe_id: str) -> Response:
+    """Where a test stands; the trigger page reloads it in place until it ends."""
+    settings = _load(request)
+    if not _signed_in(request, settings):
+        return Response(status_code=403)
+    probe = _ui(request).probes.get(probe_id)
+    if probe is None:
+        return _page(request, "_probe.html", {"probe": None})
+    return _page(request, "_probe.html", {"probe": probe})
+
+
+# Delivery history
+
+
+@router.get("/history", response_class=HTMLResponse)
+async def history_page(request: Request) -> Response:
+    """Show the newest deliveries and tests, and how each went."""
+    settings = _load(request)
+    if (gate := _gate(request, settings)) is not None:
+        return gate
+    names = {t.id: t.name for t in settings.config.targets}
+    return _page(
+        request,
+        "history.html",
+        {"nav": "history", "entries": _ui(request).history.entries, "targets": names},
+    )

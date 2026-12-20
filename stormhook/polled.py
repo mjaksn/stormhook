@@ -159,6 +159,7 @@ class PolledSource(ABC):
             clock=self.trusted_now,
             sleep=sleep,
             callbacks=self.callbacks,
+            history=service.history,
         )
         self.items: dict[str, Any] = {}
         # Items that have ended, by id, and until when they are not started again.

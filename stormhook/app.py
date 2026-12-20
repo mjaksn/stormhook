@@ -1,4 +1,4 @@
-"""The HTTP application: a health check, the callback endpoint, and the polling service.
+"""The HTTP application: a health check, the callback endpoint, the settings UI, and polling.
 
 A callback's token is in its path and is the whole of its authentication. uvicorn's
 access log prints every request's path, so :func:`redact_access_log` rewrites a
@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from fastapi import FastAPI, Request, Response
@@ -19,6 +19,9 @@ from fastapi import FastAPI, Request, Response
 from stormhook import __version__
 from stormhook.callbacks import Said
 from stormhook.service import Service
+
+if TYPE_CHECKING:
+    from stormhook.ui import UiContext
 
 log = logging.getLogger("stormhook.nws_alerts")
 
@@ -108,6 +111,7 @@ def create_app(
     *,
     on_stop: Callable[[], None] | None = None,
     needs_polling: bool = False,
+    ui: UiContext | None = None,
 ) -> FastAPI:
     """Build the application, running ``service`` in the background while it serves.
 
@@ -116,7 +120,8 @@ def create_app(
     passes one that stops the server and exits with an error, which is what a
     container's restart policy acts on; a failing health check alone restarts
     nothing. ``needs_polling`` says an enabled trigger reads a source, so that running
-    without a service is reported rather than looking healthy.
+    without a service is reported rather than looking healthy. ``ui`` adds the settings
+    pages (:mod:`stormhook.ui`).
 
     The application can be started once: stopping it closes the service's clients.
     """
@@ -134,6 +139,17 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            async with _polling(app):
+                yield
+        finally:
+            if ui is not None:
+                await ui.probes.aclose()
+                if service is None:
+                    await ui.history.aclose()
+
+    @contextlib.asynccontextmanager
+    async def _polling(app: FastAPI) -> AsyncIterator[None]:
         nonlocal shutting_down, started
         if service is None:
             yield
@@ -157,8 +173,21 @@ def create_app(
             finally:
                 await service.aclose()
 
-    app = FastAPI(title="stormhook", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="stormhook",
+        version=__version__,
+        lifespan=lifespan,
+        # The settings UI is at /, and the API documentation pages would load their
+        # scripts from a CDN, which the UI never does.
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.polling = None
+    if ui is not None:
+        from stormhook.ui import mount
+
+        mount(app, ui)
 
     @app.get("/health", summary="Is the service up")
     async def health(response: Response) -> dict[str, str | int | list[str]]:
@@ -214,14 +243,21 @@ def create_app(
         and never into the log. 204 takes it, in time or late, and uses the token up.
         404 is a token that is unknown, used, or past its late window, whatever the
         body. 422 is a body that cannot be read; the token is not used up, so a
-        corrected call still counts.
+        corrected call still counts. A test from the settings UI waits at the same
+        address with a token of its own (:mod:`stormhook.ui.probes`).
         """
-        if service is None or not service.callbacks.known(token):
+        probes = ui.probes if ui is not None else None
+        testing = probes is not None and probes.takes(token)
+        if not testing and (service is None or not service.callbacks.known(token)):
             return Response(status_code=404)
         body = await _read(request)
         said = None if body is None else _said(body)
         if said is None:
             return Response(status_code=422)
+        if testing:
+            assert probes is not None
+            return Response(status_code=204 if probes.receive(token, *said) else 404)
+        assert service is not None
         if not await service.callbacks.receive(token, *said):
             return Response(status_code=404)
         return Response(status_code=204)

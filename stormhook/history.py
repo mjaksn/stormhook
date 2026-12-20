@@ -1,0 +1,143 @@
+"""The delivery history: what was sent where, and how it went, for the settings UI.
+
+Each delivery's outcome is kept, newest first, up to :data:`LIMIT` of them, in
+``history.json`` in the data directory, so a restart (which every save in the UI
+causes) does not empty it. The file is owner-only: an entry names the item, and an
+alert's names the counties around the location. It never holds a target URL, a
+callback token or a payload.
+
+A write that fails is logged and the history carries on in memory; it is a record for
+a person to read, and nothing stormhook decides depends on it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
+
+from stormhook.storage import write_atomic
+
+if TYPE_CHECKING:
+    from stormhook.delivery import Delivery
+
+FILE = "history.json"
+LIMIT = 200
+SAVE_DELAY_SECONDS = 1.0
+
+log = logging.getLogger("stormhook.history")
+
+
+Result = Literal["sent", "failed", "skipped"]
+
+
+class Entry(BaseModel):
+    """One delivery, or one test, and how it ended."""
+
+    at: AwareDatetime
+    trigger: str
+    trigger_name: str
+    target: str
+    transition: str
+    about: str
+    outcome: str
+    # Sent and answered; failed after its tries; or not sent, and rightly so, such as
+    # a start for weather that ended before it could go.
+    result: Result
+    test: bool = False
+
+
+_ENTRIES = TypeAdapter(list[Entry])
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class History:
+    """The newest :data:`LIMIT` outcomes, kept on disk and in memory."""
+
+    def __init__(self, data_dir: Path, *, clock: Callable[[], datetime] = _utcnow) -> None:
+        """Read what was kept before, if anything."""
+        self._path = data_dir / FILE
+        self._clock = clock
+        self._entries: deque[Entry] = deque(self._load(), maxlen=LIMIT)
+        self._saving: asyncio.Task[None] | None = None
+        self._dirty = False
+
+    @property
+    def entries(self) -> list[Entry]:
+        """Every entry kept, newest first."""
+        return list(self._entries)
+
+    def delivery(self, delivery: Delivery, outcome: str, result: Result) -> None:
+        """Record how ``delivery`` ended."""
+        self.add(
+            Entry(
+                at=self._clock(),
+                trigger=delivery.trigger,
+                trigger_name=delivery.trigger_name or delivery.trigger,
+                target=delivery.target,
+                transition=delivery.transition,
+                about=delivery.item.describe(),
+                outcome=outcome,
+                result=result,
+            )
+        )
+
+    def add(self, entry: Entry) -> None:
+        """Record ``entry`` as the newest, and save soon."""
+        self._entries.appendleft(entry)
+        self._dirty = True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._saving is None or self._saving.done():
+            self._saving = loop.create_task(self._save_later())
+
+    async def _save_later(self) -> None:
+        # Gathers the outcomes of an outage, when everything fails at once, into one write.
+        await asyncio.sleep(SAVE_DELAY_SECONDS)
+        await self.flush()
+
+    async def flush(self) -> None:
+        """Write what is not saved yet."""
+        if not self._dirty:
+            return
+        self._dirty = False
+        text = _ENTRIES.dump_json(list(self._entries), indent=1).decode("utf-8") + "\n"
+        try:
+            await asyncio.to_thread(write_atomic, self._path, text, private=True)
+        except OSError as e:
+            log.warning("Could not save %s (%s)", FILE, type(e).__name__)
+
+    async def aclose(self) -> None:
+        """Save what is left, before the process stops or starts again."""
+        task = self._saving
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await self.flush()
+
+    def _load(self) -> list[Entry]:
+        try:
+            data = self._path.read_bytes()
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            log.warning("Could not read %s (%s); starting it again", FILE, type(e).__name__)
+            return []
+        try:
+            return _ENTRIES.validate_json(data)[:LIMIT]
+        except ValidationError:
+            log.warning("%s is not readable; starting it again", FILE)
+            return []

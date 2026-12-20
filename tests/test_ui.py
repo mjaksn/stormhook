@@ -1,0 +1,961 @@
+"""The settings UI: the login, the forms, the test button and the delivery history."""
+
+import asyncio
+import json
+import os
+import re
+import stat
+import sys
+import tomllib
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+
+from stormhook import config
+from stormhook.app import create_app
+from stormhook.delivery import _matches
+from stormhook.history import FILE as HISTORY_FILE
+from stormhook.history import LIMIT, Entry, History
+from stormhook.samples import item_for, sample_payload
+from stormhook.ui import SetupState, UiContext, auth, forms
+from stormhook.ui.probes import Probes
+
+CODE = "12345-67890"
+PASSWORD = "a long enough password"
+# Invented: a documentation address and a made-up webhook id.
+TARGET_URL = "http://192.0.2.20:8123/api/webhook/made-up-webhook-id-wxyz"
+BASE_URL = "http://192.0.2.10:5002"
+NOW = datetime(2026, 5, 6, 18, 0, tzinfo=UTC)
+
+CONFIG = f"""
+[callbacks]
+base_url = "{BASE_URL}"
+timeout_seconds = 30
+
+[[targets]]
+id = "ha"
+name = "Home Assistant"
+
+[[triggers]]
+id = "tornado"
+name = "Tornado warning"
+target = "ha"
+expect_callback = true
+report = ["started", "ended"]
+source = "nws.alerts"
+events = ["Tornado Warning"]
+
+[[triggers]]
+id = "enhanced"
+name = "Enhanced tomorrow"
+target = "ha"
+report = ["started"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"
+at_least = "ENH"
+"""
+SECRETS = f"""
+[targets.ha]
+url = "{TARGET_URL}"
+"""
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path) -> Path:
+    (tmp_path / config.CONFIG_FILE).write_text(CONFIG, encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS, encoding="utf-8")
+    return tmp_path
+
+
+class Receiver:
+    """A target that records each payload and answers with ``status``."""
+
+    def __init__(self, status: int = 200) -> None:
+        """Answer every request with ``status``."""
+        self.status = status
+        self.payloads: list[dict[str, Any]] = []
+        self.then: Callable[[dict[str, Any]], None] | None = None
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        payload = json.loads(request.content)
+        self.payloads.append(payload)
+        if self.then is not None:
+            self.then(payload)
+        return httpx2.Response(self.status)
+
+
+def ui_for(data_dir: Path, receiver: Receiver | None = None, **kwargs: Any) -> UiContext:
+    restarts: list[int] = []
+    probes = Probes(
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(receiver or Receiver()))
+    )
+    ui = UiContext(
+        data_dir=data_dir,
+        key=auth.session_key(b"k" * 32),
+        restart=lambda: restarts.append(1),
+        setup=SetupState(CODE),
+        boot="first",
+        probes=probes,
+        **kwargs,
+    )
+    ui.restarts = restarts  # type: ignore[attr-defined]
+    return ui
+
+
+def client_for(ui: UiContext) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=create_app(None, ui=ui)),
+        base_url="http://stormhook.test",
+        follow_redirects=False,
+    )
+
+
+def csrf_of(response: httpx2.Response) -> str:
+    found = re.search(r'name="csrf" value="([^"]+)"', response.text)
+    assert found, response.text
+    return found.group(1)
+
+
+async def signed_in(ui: UiContext) -> AsyncIterator[tuple[httpx2.AsyncClient, str]]:
+    async with client_for(ui) as client:
+        token = csrf_of(await client.get("/setup"))
+        response = await client.post(
+            "/setup", data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD}
+        )
+        assert response.status_code == 303
+        yield client, token
+
+
+@pytest.fixture
+async def session(data_dir: Path) -> AsyncIterator[tuple[httpx2.AsyncClient, str, UiContext]]:
+    ui = ui_for(data_dir)
+    async for client, token in signed_in(ui):
+        yield client, token, ui
+
+
+def saved(data_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    return (
+        tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8")),
+        tomllib.loads((data_dir / config.SECRETS_FILE).read_text(encoding="utf-8")),
+    )
+
+
+def problems_in(response: httpx2.Response) -> list[str]:
+    block = re.search(r'<div class="problems".*?</div>', response.text, re.S)
+    return re.findall(r"<li>([^<]+)</li>", block.group(0)) if block else []
+
+
+# The password, the session and the setup code
+
+
+def test_a_password_checks_against_its_hash_and_nothing_else() -> None:
+    stored = auth.hash_password(PASSWORD)
+    assert stored.startswith("scrypt$16384$8$1$")
+    assert auth.check_password(PASSWORD, stored)
+    assert not auth.check_password(PASSWORD + "x", stored)
+    assert stored != auth.hash_password(PASSWORD)  # salted
+
+
+def test_a_hash_asking_for_too_much_work_is_refused_without_trying() -> None:
+    stored = auth.hash_password(PASSWORD).replace("$16384$", "$1048576$", 1)
+    assert not auth.check_password(PASSWORD, stored)
+    assert not auth.check_password(PASSWORD, "not a hash")
+
+
+def test_a_session_is_signed_expires_and_ends_with_a_new_password() -> None:
+    key = auth.session_key(b"k" * 32)
+    first = auth.hash_password(PASSWORD)
+    value = auth.make_session(key, first, now=1000)
+    assert auth.check_session(key, first, value, now=1001)
+    assert not auth.check_session(key, first, value, now=1000 + auth.SESSION_SECONDS)
+    assert not auth.check_session(key, auth.hash_password(PASSWORD), value, now=1001)
+    assert not auth.check_session(auth.session_key(b"j" * 32), first, value, now=1001)
+    payload, signature = value.split(".")
+    assert not auth.check_session(key, first, f"{payload}x.{signature}", now=1001)
+    assert not auth.check_session(key, first, "rubbish", now=1001)
+
+
+def test_the_setup_code_ignores_spaces_and_hyphens() -> None:
+    code = auth.new_setup_code()
+    assert re.fullmatch(r"\d{5}-\d{5}", code)
+    assert auth.setup_code_matches(code, code.replace("-", " "))
+    assert not auth.setup_code_matches(code, "00000-00000" if code != "00000-00000" else "1")
+
+
+def test_guessing_is_slowed_after_five_failures_and_cleared_by_a_success() -> None:
+    now = [0.0]
+    throttle = auth.Throttle(clock=lambda: now[0])
+    for _ in range(auth.FREE_TRIES - 1):
+        throttle.failed("a")
+    assert throttle.wait("a") == 0
+    throttle.failed("a")
+    assert throttle.wait("a") == 2
+    throttle.failed("a")
+    assert throttle.wait("a") == 4
+    assert throttle.wait("b") == 0
+    now[0] = 10.0
+    assert throttle.wait("a") == 0
+    throttle.succeeded("a")
+    throttle.failed("a")
+    assert throttle.wait("a") == 0
+
+
+# Getting in
+
+
+@pytest.mark.anyio
+async def test_every_page_sends_to_setup_until_a_password_is_set(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        for path in ("/", "/settings", "/targets", "/triggers", "/history", "/account", "/login"):
+            response = await client.get(path)
+            assert (response.status_code, response.headers["location"]) == (303, "/setup")
+
+
+@pytest.mark.anyio
+async def test_a_wrong_setup_code_sets_nothing(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        token = csrf_of(await client.get("/setup"))
+        response = await client.post(
+            "/setup",
+            data={"csrf": token, "code": "11111-11111", "password": PASSWORD, "again": PASSWORD},
+        )
+        assert response.status_code == 400
+        assert "not the setup code" in response.text
+    assert "ui" not in saved(data_dir)[1]
+
+
+@pytest.mark.anyio
+async def test_setup_saves_a_hash_signs_in_and_uses_the_code_up(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    async for client, _ in signed_in(ui):
+        assert (await client.get("/")).status_code == 200
+    stored = saved(data_dir)[1]["ui"]["password_hash"]
+    assert auth.check_password(PASSWORD, stored)
+    assert PASSWORD not in (data_dir / config.SECRETS_FILE).read_text(encoding="utf-8")
+    assert ui.setup.code is None
+    assert ui.restarts == []  # type: ignore[attr-defined]
+    async with client_for(ui) as other:
+        assert (await other.get("/setup")).headers["location"] == "/login"
+        assert (await other.get("/")).headers["location"] == "/login"
+
+
+@pytest.mark.anyio
+async def test_setup_refuses_a_short_or_mistyped_password(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        token = csrf_of(await client.get("/setup"))
+        for password, again in (("short", "short"), (PASSWORD, PASSWORD + "!")):
+            response = await client.post(
+                "/setup", data={"csrf": token, "code": CODE, "password": password, "again": again}
+            )
+            assert response.status_code == 400
+    assert "ui" not in saved(data_dir)[1]
+
+
+@pytest.mark.anyio
+async def test_logging_in_and_out(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    async for client, token in signed_in(ui):
+        await client.post("/logout", data={"csrf": token})
+        assert (await client.get("/")).headers["location"] == "/login"
+        token = csrf_of(await client.get("/login"))
+        wrong = await client.post("/login", data={"csrf": token, "password": "nope"})
+        assert wrong.status_code == 400
+        right = await client.post("/login", data={"csrf": token, "password": PASSWORD})
+        assert right.status_code == 303
+        assert (await client.get("/")).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_too_many_wrong_passwords_must_wait(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    async for client, token in signed_in(ui):
+        await client.post("/logout", data={"csrf": token})
+        for _ in range(auth.FREE_TRIES):
+            await client.post("/login", data={"csrf": token, "password": "nope"})
+        response = await client.post("/login", data={"csrf": token, "password": PASSWORD})
+        assert response.status_code == 429
+        assert "Wait" in response.text
+
+
+@pytest.mark.anyio
+async def test_a_new_password_signs_other_browsers_out(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    async for client, token in signed_in(ui):
+        async with client_for(ui) as other:
+            other.cookies = client.cookies
+            assert (await other.get("/")).status_code == 200
+            new = PASSWORD + " but newer"
+            response = await client.post(
+                "/account",
+                data={"csrf": token, "current": PASSWORD, "password": new, "again": new},
+            )
+            assert response.status_code == 303
+            assert (await client.get("/")).status_code == 200
+            other.cookies.delete(auth.SESSION_COOKIE)
+            for name, value in [(n, v) for n, v in client.cookies.items() if n == auth.CSRF_COOKIE]:
+                other.cookies.set(name, value)
+            assert (await other.get("/")).headers["location"] == "/login"
+
+
+@pytest.mark.anyio
+async def test_the_wrong_current_password_changes_nothing(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)[1]["ui"]["password_hash"]
+    response = await client.post(
+        "/account",
+        data={"csrf": token, "current": "wrong", "password": "x" * 12, "again": "x" * 12},
+    )
+    assert response.status_code == 400
+    assert saved(data_dir)[1]["ui"]["password_hash"] == before
+
+
+@pytest.mark.anyio
+async def test_a_form_without_its_token_or_from_another_site_is_refused(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, ui = session
+    before = saved(data_dir)
+    data = {"latitude": "35", "longitude": "-97", "contact": "someone@example.com"}
+    assert (await client.post("/settings/location", data=data)).status_code == 403
+    bad = await client.post("/settings/location", data={**data, "csrf": "forged"})
+    assert bad.status_code == 403
+    cross = await client.post(
+        "/settings/location",
+        data={**data, "csrf": token},
+        headers={"origin": "http://evil.example"},
+    )
+    assert cross.status_code == 403
+    fetched = await client.post(
+        "/settings/location",
+        data={**data, "csrf": token},
+        headers={"sec-fetch-site": "cross-site"},
+    )
+    assert fetched.status_code == 403
+    assert saved(data_dir) == before
+    assert ui.restarts == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_pages_carry_security_headers_and_cookies_are_strict(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        response = await client.get("/setup")
+    assert "default-src 'self'" in response.headers["content-security-policy"]
+    assert response.headers["x-frame-options"] == "DENY"
+    cookie = response.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie
+
+
+@pytest.mark.anyio
+async def test_an_error_is_a_page_for_a_browser_and_json_for_anything_else(
+    data_dir: Path,
+) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        page = await client.get("/no-such-page", headers={"accept": "text/html"})
+        assert page.status_code == 404 and "There is no such page." in page.text
+        assert (await client.get("/no-such-page")).json() == {"detail": "Not Found"}
+
+
+@pytest.mark.anyio
+async def test_the_api_documentation_pages_are_gone(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert (await client.get(path)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_health_and_static_files_need_no_login(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        assert (await client.get("/health")).status_code == 200
+        script = await client.get("/static/htmx.min.js")
+        assert script.status_code == 200 and len(script.content) == 52_182
+
+
+# Settings
+
+
+@pytest.mark.anyio
+async def test_the_location_and_contact_are_saved_to_secrets_and_restart(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, ui = session
+    response = await client.post(
+        "/settings/location",
+        data={"csrf": token, "latitude": "35.25", "longitude": "-97.5", "contact": "a@example.com"},
+    )
+    assert response.status_code == 200
+    assert 'data-boot="first"' in response.text
+    # Back to the page the form was on, not to the address it posted to.
+    assert 'data-next="/settings"' in response.text
+    cfg, secrets = saved(data_dir)
+    assert secrets["location"] == {"latitude": 35.25, "longitude": -97.5}
+    assert secrets["contact"] == {"email": "a@example.com"}
+    assert secrets["targets"]["ha"]["url"] == TARGET_URL
+    assert "location" not in cfg
+    assert ui.restarts == [1]  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_a_value_the_loader_would_refuse_is_not_saved(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, ui = session
+    before = saved(data_dir)
+    response = await client.post(
+        "/settings/location",
+        data={"csrf": token, "latitude": "135", "longitude": "-97", "contact": "nope"},
+    )
+    assert response.status_code == 400
+    found = problems_in(response)
+    assert any(p.startswith("location.latitude:") for p in found)
+    assert any(p.startswith("contact.email:") for p in found)
+    assert saved(data_dir) == before
+    assert ui.restarts == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_the_smtp_password_is_never_shown_and_a_blank_one_keeps_it(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {
+        "csrf": token,
+        "smtp_host": "smtp.example.com",
+        "smtp_port": "587",
+        "security": "starttls",
+        "to": "to@example.com",
+        "from": "from@example.com",
+        "username": "user@example.com",
+        "password": "smtp-secret-value",
+    }
+    assert (await client.post("/settings/email", data=form)).status_code == 200
+    assert (await client.post("/settings/email", data={**form, "password": ""})).status_code == 200
+    cfg, secrets = saved(data_dir)
+    assert cfg["email"]["smtp_host"] == "smtp.example.com"
+    assert secrets["email"]["password"] == "smtp-secret-value"
+    page = (await client.get("/settings")).text
+    assert "smtp-secret-value" not in page
+    assert "Saved; leave blank to keep it" in page
+    off = await client.post("/settings/email", data={"csrf": token, "off": "1"})
+    assert off.status_code == 200
+    cfg, secrets = saved(data_dir)
+    assert "email" not in cfg and "email" not in secrets
+
+
+@pytest.mark.anyio
+async def test_callbacks_units_and_staleness_are_saved(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    response = await client.post(
+        "/settings/general",
+        data={
+            "csrf": token,
+            "base_url": BASE_URL,
+            "timeout_seconds": "120",
+            "temperature": "C",
+            "speed": "kt",
+            "length": "mm",
+            "nws_alerts_minutes": "5",
+            "nws_forecast_minutes": "200",
+            "spc_outlook_minutes": "100",
+            "spc_md_minutes": "40",
+        },
+    )
+    assert response.status_code == 200
+    cfg = saved(data_dir)[0]
+    assert cfg["callbacks"] == {"base_url": BASE_URL, "timeout_seconds": 120}
+    assert cfg["units"] == {"temperature": "C", "speed": "kt", "length": "mm"}
+    assert cfg["staleness"]["nws_alerts_minutes"] == 5
+
+
+@pytest.mark.anyio
+async def test_clearing_the_callback_address_is_refused_while_a_trigger_needs_it(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    response = await client.post(
+        "/settings/general",
+        data={"csrf": token, "base_url": "", "temperature": "F", "speed": "mph", "length": "in"},
+    )
+    assert response.status_code == 400
+    assert any("base_url is required" in p for p in problems_in(response))
+
+
+# Targets
+
+
+@pytest.mark.anyio
+async def test_a_target_url_is_masked_on_every_page(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    for path in ("/", "/settings", "/targets", "/triggers", "/triggers/tornado", "/history"):
+        page = (await client.get(path)).text
+        assert "made-up-webhook-id" not in page, path
+    assert "http://192.0.2.20:8123/…wxyz" in (await client.get("/targets")).text
+
+
+def test_masking_keeps_only_the_scheme_host_port_and_last_four() -> None:
+    assert forms.mask_url(TARGET_URL) == "http://192.0.2.20:8123/…wxyz"
+    assert forms.mask_url("https://example.com") == "https://example.com"
+
+
+@pytest.mark.anyio
+async def test_adding_and_renaming_a_target(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    new = "http://192.0.2.20:8123/api/webhook/another-made-up-id"
+    await client.post("/targets", data={"csrf": token, "id": "ha-2", "name": "Two", "url": new})
+    await client.post(
+        "/targets", data={"csrf": token, "id": "ha", "name": "Renamed", "url": "", "existing": "1"}
+    )
+    cfg, secrets = saved(data_dir)
+    assert {t["id"]: t["name"] for t in cfg["targets"]} == {"ha": "Renamed", "ha-2": "Two"}
+    assert secrets["targets"] == {"ha": {"url": TARGET_URL}, "ha-2": {"url": new}}
+
+
+@pytest.mark.anyio
+async def test_a_new_target_needs_a_url_and_a_used_one_cannot_be_removed(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    missing = await client.post("/targets", data={"csrf": token, "id": "x", "name": "X", "url": ""})
+    assert missing.status_code == 400
+    used = await client.post("/targets/ha/delete", data={"csrf": token})
+    assert used.status_code == 400
+    assert any("Tornado warning" in p for p in problems_in(used))
+    assert saved(data_dir) == before
+
+
+# Triggers
+
+
+def trigger_form(token: str, kind: str, trigger_id: str, **fields: str) -> dict[str, str]:
+    return {
+        "csrf": token,
+        "kind": kind,
+        "id": trigger_id,
+        "name": f"Trigger {trigger_id}",
+        "enabled": "1",
+        "target": "ha",
+        "report_started": "1",
+        "report_ended": "1",
+        **fields,
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "fields", "expected"),
+    [
+        (
+            "nws.alerts",
+            {"events": "Flash Flood Warning\n\nFlood Warning\n"},
+            {
+                "source": "nws.alerts",
+                "events": ["Flash Flood Warning", "Flood Warning"],
+            },
+        ),
+        (
+            "nws.forecast",
+            {
+                "metric": "min_temperature",
+                "direction": "below",
+                "threshold": "32",
+                "unit": "F",
+                "within_hours": "24",
+            },
+            {"source": "nws.forecast", "below": 32.0, "unit": "F", "within_hours": 24},
+        ),
+        (
+            "spc.categorical",
+            {"day": "day_after_tomorrow", "at_least": "MDT"},
+            {
+                "product": "categorical",
+                "day": "day_after_tomorrow",
+                "at_least": "MDT",
+            },
+        ),
+        (
+            "spc.probability",
+            {
+                "product": "hail",
+                "day": "today",
+                "at_least_percent": "30",
+                "require_conditional_intensity": "1",
+            },
+            {"product": "hail", "at_least_percent": 30, "require_conditional_intensity": True},
+        ),
+        (
+            "spc.md",
+            {"min_watch_probability_percent": "40"},
+            {
+                "source": "spc.md",
+                "min_watch_probability_percent": 40,
+            },
+        ),
+        ("spc.md", {"min_watch_probability_percent": ""}, {"source": "spc.md"}),
+    ],
+)
+async def test_each_kind_of_trigger_is_saved_as_the_loader_reads_it(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+    data_dir: Path,
+    kind: str,
+    fields: dict[str, str],
+    expected: dict[str, Any],
+) -> None:
+    client, token, _ = session
+    response = await client.post("/triggers", data=trigger_form(token, kind, "new-one", **fields))
+    assert response.status_code == 200, problems_in(response)
+    saved_trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "new-one")
+    assert saved_trigger.items() >= expected.items()
+    assert saved_trigger["report"] == ["started", "ended"]
+    config.load(data_dir)
+    page = await client.get("/triggers/new-one")
+    assert page.status_code == 200
+    assert 'name="existing" value="1"' in page.text
+
+
+@pytest.mark.anyio
+async def test_a_trigger_the_loader_would_refuse_is_shown_again_with_why(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    response = await client.post(
+        "/triggers",
+        data=trigger_form(
+            token,
+            "spc.probability",
+            "p",
+            product="wind",
+            day="day_after_tomorrow",
+            at_least_percent="lots",
+        ),
+    )
+    assert response.status_code == 400
+    found = problems_in(response)
+    assert "day: SPC publishes no single-hazard probability for Day 3" in found
+    assert any(p.startswith("at_least_percent:") for p in found)
+    assert 'value="lots"' in response.text
+    assert saved(data_dir) == before
+
+
+@pytest.mark.anyio
+async def test_a_new_trigger_cannot_take_an_id_in_use(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    response = await client.post("/triggers", data=trigger_form(token, "spc.md", "tornado"))
+    assert response.status_code == 400
+    assert any("already used" in p for p in problems_in(response))
+
+
+@pytest.mark.anyio
+async def test_editing_turning_off_and_removing_a_trigger(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, ui = session
+    edit = trigger_form(token, "nws.alerts", "tornado", events="Tornado Warning", existing="1")
+    edit["name"] = "Tornado warning at home"
+    assert (await client.post("/triggers", data=edit)).status_code == 200
+    names = {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
+    assert names["tornado"] == "Tornado warning at home"
+    await client.post("/triggers/enhanced/enabled", data={"csrf": token, "enabled": "false"})
+    assert (
+        next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "enhanced")["enabled"] is False
+    )
+    await client.post("/triggers/enhanced/delete", data={"csrf": token})
+    assert [t["id"] for t in saved(data_dir)[0]["triggers"]] == ["tornado"]
+    assert len(ui.restarts) == 3  # type: ignore[attr-defined]
+
+
+# Testing a target
+
+
+def test_every_kind_of_trigger_gets_a_sample_it_matches(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    triggers = [
+        config.NwsForecastTrigger(
+            id="f",
+            name="F",
+            target="ha",
+            report=["started"],
+            source="nws.forecast",
+            metric="min_temperature",
+            below=32,
+            within_hours=6,
+        ),
+        config.NwsForecastTrigger(
+            id="h",
+            name="H",
+            target="ha",
+            report=["started"],
+            source="nws.forecast",
+            metric="max_temperature",
+            above=30,
+            unit="C",
+            within_hours=48,
+        ),
+        config.SpcProbabilityTrigger(
+            id="p",
+            name="P",
+            target="ha",
+            report=["started"],
+            source="spc.outlook",
+            product="tornado",
+            day="today",
+            at_least_percent=10,
+            require_conditional_intensity=True,
+        ),
+        config.SpcMdTrigger(
+            id="m",
+            name="M",
+            target="ha",
+            report=["started"],
+            source="spc.md",
+            min_watch_probability_percent=80,
+        ),
+        *settings.config.triggers,
+    ]
+    for trigger in triggers:
+        item = item_for(trigger, settings, NOW)
+        assert _matches(trigger, item, NOW, settings.config.units.temperature), trigger.id
+
+
+def test_a_test_payload_is_a_started_flagged_as_a_test(data_dir: Path) -> None:
+    settings = config.load(data_dir)
+    trigger = settings.config.triggers[0]
+    payload = sample_payload(trigger, settings, NOW)
+    assert payload["schema"] == "stormhook.delivery/1"
+    assert payload["transition"] == "started"
+    assert payload["delivery"]["test"] is True  # type: ignore[index]
+    assert payload["trigger"] == {"id": "tornado", "name": "Tornado warning"}
+    assert payload["item"]["event"] == "Tornado Warning"  # type: ignore[index]
+
+
+async def probe_result(client: httpx2.AsyncClient, response: httpx2.Response) -> str:
+    for _ in range(100):
+        found = re.search(r'hx-get="/probes/([^"]+)"', response.text)
+        if found is None:
+            return re.sub(r"<[^>]+>", "", response.text).strip()
+        await asyncio.sleep(0.02)
+        response = await client.get(f"/probes/{found.group(1)}")
+    raise AssertionError("the test never finished")
+
+
+@pytest.mark.anyio
+async def test_a_test_without_a_callback_says_only_that_the_receiver_answered(
+    data_dir: Path,
+) -> None:
+    receiver = Receiver()
+    ui = ui_for(data_dir, receiver)
+    async for client, token in signed_in(ui):
+        response = await client.post("/triggers/enhanced/test", data={"csrf": token})
+        result = await probe_result(client, response)
+        history = (await client.get("/history")).text
+    assert "answered HTTP 200" in result and "not that an automation ran" in result
+    assert receiver.payloads[0]["delivery"]["test"] is True
+    assert receiver.payloads[0]["delivery"]["callback"] is None
+    assert "(test)" in history
+
+
+@pytest.mark.anyio
+async def test_a_test_with_a_callback_waits_for_the_automation(data_dir: Path) -> None:
+    receiver = Receiver()
+    ui = ui_for(data_dir, receiver)
+    callback_paths: list[str] = []
+    async for client, token in signed_in(ui):
+        receiver.then = lambda p: callback_paths.append(
+            p["delivery"]["callback"]["url"].removeprefix(BASE_URL)
+        )
+        response = await client.post("/triggers/tornado/test", data={"csrf": token})
+        for _ in range(50):
+            if callback_paths:
+                break
+            await asyncio.sleep(0.01)
+        assert callback_paths[0].startswith("/callbacks/")
+        assert (await client.post(callback_paths[0])).status_code == 204
+        assert (await client.post(callback_paths[0])).status_code == 404
+        result = await probe_result(client, response)
+    assert result == "The automation ran and called back."
+
+
+@pytest.mark.anyio
+async def test_a_test_callback_can_report_a_failure(data_dir: Path) -> None:
+    receiver = Receiver()
+    ui = ui_for(data_dir, receiver)
+    paths: list[str] = []
+    async for client, token in signed_in(ui):
+        receiver.then = lambda p: paths.append(
+            p["delivery"]["callback"]["url"].removeprefix(BASE_URL)
+        )
+        response = await client.post("/triggers/tornado/test", data={"csrf": token})
+        for _ in range(50):
+            if paths:
+                break
+            await asyncio.sleep(0.01)
+        reply = await client.post(paths[0], json={"status": "failed", "reason": "Speaker offline"})
+        assert reply.status_code == 204
+        result = await probe_result(client, response)
+    assert result == "The automation called back to say it failed: Speaker offline"
+
+
+@pytest.mark.anyio
+async def test_an_error_status_is_reported_with_a_hint(data_dir: Path) -> None:
+    ui = ui_for(data_dir, Receiver(status=405))
+    async for client, token in signed_in(ui):
+        response = await client.post("/triggers/enhanced/test", data={"csrf": token})
+        result = await probe_result(client, response)
+    assert "HTTP 405" in result and "allowed methods" in result
+
+
+@pytest.mark.anyio
+async def test_a_test_needs_a_session_and_its_token(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    async with client_for(ui) as client:
+        token = csrf_of(await client.get("/setup"))
+        assert (
+            await client.post("/triggers/enhanced/test", data={"csrf": token})
+        ).status_code == 403
+
+
+# The delivery history
+
+
+def entry(n: int) -> Entry:
+    return Entry(
+        at=NOW + timedelta(seconds=n),
+        trigger="tornado",
+        trigger_name="Tornado warning",
+        target="ha",
+        transition="started",
+        about=f"Tornado Warning {n}",
+        outcome="Sent, and the receiver answered",
+        result="sent",
+    )
+
+
+@pytest.mark.anyio
+async def test_the_history_keeps_the_newest_on_disk(tmp_path: Path) -> None:
+    history = History(tmp_path)
+    for n in range(LIMIT + 5):
+        history.add(entry(n))
+    await history.aclose()
+    again = History(tmp_path)
+    assert len(again.entries) == LIMIT
+    assert again.entries[0].about == f"Tornado Warning {LIMIT + 4}"
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(tmp_path / HISTORY_FILE).st_mode) == 0o600
+
+
+def test_an_unreadable_history_starts_again(tmp_path: Path) -> None:
+    (tmp_path / HISTORY_FILE).write_text("not json", encoding="utf-8")
+    assert History(tmp_path).entries == []
+
+
+# Starting again after a save
+
+
+def test_a_save_starts_the_service_again_with_the_new_settings(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stormhook.__main__ as entry_point
+
+    seen: list[UiContext] = []
+
+    def capture(service: object = None, **kwargs: Any) -> object:
+        seen.append(kwargs["ui"])
+        return create_app(None)
+
+    class Server:
+        def __init__(self, server_config: object) -> None:
+            self.should_exit = False
+            self.started = True
+
+        def run(self) -> None:
+            if len(seen) == 1:
+                restart = seen[0].restart
+                assert restart is not None
+                restart()
+                assert self.should_exit
+
+    monkeypatch.setattr("stormhook.__main__.create_app", capture)
+    monkeypatch.setattr("uvicorn.Server", Server)
+    entry_point.main(["--data-dir", str(data_dir)])
+    assert len(seen) == 2
+    assert seen[0].boot != seen[1].boot
+    # The setup code lasts across the restart, so the one in the log still works.
+    assert seen[0].setup is seen[1].setup and seen[0].setup.code is not None
+    assert seen[0].throttle is seen[1].throttle
+
+
+def test_the_setup_code_is_logged_only_while_no_password_is_set(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import stormhook.__main__ as entry_point
+
+    class Server:
+        def __init__(self, server_config: object) -> None:
+            self.should_exit = False
+            self.started = True
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr("uvicorn.Server", Server)
+    entry_point.main(["--data-dir", str(data_dir)])
+    assert re.search(r"setup code \d{5}-\d{5}", caplog.text)
+    caplog.clear()
+    with (data_dir / config.SECRETS_FILE).open("a", encoding="utf-8") as f:
+        f.write(f'\n[ui]\npassword_hash = "{auth.hash_password(PASSWORD)}"\n')
+    entry_point.main(["--data-dir", str(data_dir)])
+    assert "setup code" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_sender_records_each_delivery_s_outcome(tmp_path: Path) -> None:
+    from test_delivery import (
+        SECRETS_TOML,
+        Sleeps,
+        Target,
+        client_for,
+        delivery,
+        drain,
+        nothing,
+        settings_with,
+    )
+
+    from stormhook.delivery import Sender
+
+    (tmp_path / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    settings = settings_with(tmp_path)
+    history = History(tmp_path)
+    target = Target()
+    target.answer(404)
+    sender = Sender(
+        settings, save=nothing, client=client_for(target), sleep=Sleeps(), history=history
+    )
+    sender.add(
+        [delivery(id="dlv_first"), delivery(id="dlv_second", trigger="gone", transition="ended")]
+    )
+    await drain(sender)
+    failed, sent = history.entries[1], history.entries[0]
+    assert (failed.transition, failed.result) == ("started", "failed")
+    assert failed.outcome == "Failed: HTTP 404; not retried"
+    assert (sent.transition, sent.result) == ("ended", "sent")
+    assert "made-up" not in history.entries[0].model_dump_json()

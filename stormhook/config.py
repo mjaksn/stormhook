@@ -338,6 +338,12 @@ class TargetSecret(_Model):
         return value
 
 
+class UiLogin(_Model):
+    """The UI's one login: its password's scrypt hash, as :mod:`stormhook.ui.auth` writes it."""
+
+    password_hash: SecretStr
+
+
 class Secrets(_Model):
     """Everything in ``secrets.toml``."""
 
@@ -345,6 +351,7 @@ class Secrets(_Model):
     contact: Contact | None = None
     email: EmailAccount | None = None
     targets: dict[Id, TargetSecret] = Field(default_factory=dict)
+    ui: UiLogin | None = None
 
 
 # Both files together
@@ -445,6 +452,16 @@ def _read(path: Path) -> dict[str, Any]:
         raise ConfigError(path.name, [f"is not valid TOML: {e}"]) from None
 
 
+def parse_config(data: Mapping[str, Any]) -> Config:
+    """Validate ``config.toml``'s content, as :func:`load` does, raising :class:`ConfigError`."""
+    return _validate(Config, CONFIG_FILE, data)
+
+
+def parse_secrets(data: Mapping[str, Any]) -> Secrets:
+    """Validate ``secrets.toml``'s content, as :func:`load` does, raising :class:`ConfigError`."""
+    return _validate(Secrets, SECRETS_FILE, data)
+
+
 def _validate[M: BaseModel](model: type[M], file: str, data: Mapping[str, Any]) -> M:
     try:
         return model.model_validate(data)
@@ -464,14 +481,15 @@ def _validate[M: BaseModel](model: type[M], file: str, data: Mapping[str, Any]) 
 def _dump(model: BaseModel) -> str:
     # Python mode, not JSON mode: JSON mode replaces every SecretStr with asterisks,
     # and saving that would overwrite the real secret.
-    return tomli_w.dumps(_plain(model.model_dump(by_alias=True, exclude_none=True)))
+    return tomli_w.dumps(plain(model.model_dump(by_alias=True, exclude_none=True)))
 
 
-def _plain(value: Any) -> Any:
+def plain(value: Any) -> Any:
+    """Return dumped configuration with every secret in the clear, to write or change."""
     if isinstance(value, SecretStr):
         return value.get_secret_value()
     if isinstance(value, dict):
-        return {k: _plain(v) for k, v in value.items()}
+        return {k: plain(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_plain(v) for v in value]
+        return [plain(v) for v in value]
     return value

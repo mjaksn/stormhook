@@ -49,6 +49,7 @@ from stormhook.tracking import Change, EndReason
 
 if TYPE_CHECKING:
     from stormhook.callbacks import Callbacks
+    from stormhook.history import History, Result
 
 SCHEMA = "stormhook.delivery/1"
 # Three attempts over about two minutes: at once, then after each of these waits.
@@ -544,15 +545,18 @@ class Sender:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         deadline: float = DEADLINE_SECONDS,
         callbacks: Callbacks | None = None,
+        history: History | None = None,
     ) -> None:
         """Set up with nothing pending. ``save`` writes the pending list to disk.
 
         ``clock`` stamps each try's ``sent_at``, and with it a callback's deadline; the
         poller gives the service's, the time it trusts. ``callbacks`` hands out callback
         URLs and is told how each try went, for the triggers that expect a callback.
+        ``history`` is told how each delivery ended, for the settings UI.
         """
         self._settings = settings
         self._callbacks = callbacks
+        self._history = history
         self._save = save
         # Its own client, never the one that carries the contact address to the NWS.
         self._client = client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
@@ -632,6 +636,8 @@ class Sender:
         dropped = [d for d in self._staged if d.id in drop]
         self._staged = [d for d in self._staged if d.id not in drop]
         self._forget(d.id for d in dropped)
+        for d in dropped:
+            self._record(d, "Not sent: it ended before its start could be sent", "skipped")
         return dropped
 
     def wake(self) -> None:
@@ -677,6 +683,9 @@ class Sender:
                     # type only: the text could quote the URL.
                     log.error("Delivery %s failed (%s); not retried", head.id, type(e).__name__)
                     self.failed += 1
+                    self._record(
+                        head, f"Failed: an error in stormhook ({type(e).__name__})", "failed"
+                    )
                     trigger = self._trigger(head)
                     if self._expects(trigger, head):
                         await self._gave_up(
@@ -719,6 +728,10 @@ class Sender:
         if self._callbacks is not None:
             await self._callbacks.gave_up(delivery.id, self._about(delivery, trigger), outcome)
 
+    def _record(self, delivery: Delivery, outcome: str, result: Result) -> None:
+        if self._history is not None:
+            self._history.delivery(delivery, outcome, result)
+
     def _forget(self, ids: Iterable[str]) -> None:
         if self._callbacks is not None:
             self._callbacks.dropped(ids)
@@ -732,6 +745,7 @@ class Sender:
             delivery.id,
             delivery.trigger,
         )
+        self._record(delivery, "Not sent again: its automation had called back", "skipped")
         # The confirmation stays until the outbox is saved without the delivery.
         await self._done(delivery)
         return True
@@ -762,6 +776,7 @@ class Sender:
                 delivery.item.id,
             )
             self._forget([delivery.id])
+            self._record(delivery, "Not sent: its target has been removed", "skipped")
             await self._done(delivery)
             return
         if url is None:
@@ -772,6 +787,7 @@ class Sender:
                 delivery.target,
             )
             self.failed += 1
+            self._record(delivery, "Failed: the target has no URL", "failed")
             if expects:
                 await self._gave_up(delivery, trigger, "the target has no URL")
             await self._done(delivery)
@@ -816,6 +832,13 @@ class Sender:
                     delivery.target,
                     delivery.item.id,
                 )
+                self._record(
+                    delivery,
+                    "Sent; waiting for the automation to call back"
+                    if expects
+                    else "Sent, and the receiver answered",
+                    "sent",
+                )
                 await self._done(delivery)
                 return
             if not retry or delivery.attempts >= ATTEMPTS:
@@ -828,6 +851,12 @@ class Sender:
                     f" after {delivery.attempts} attempts" if retry else "; not retried",
                 )
                 self.failed += 1
+                self._record(
+                    delivery,
+                    f"Failed: {outcome}"
+                    + (f" after {delivery.attempts} attempts" if retry else "; not retried"),
+                    "failed",
+                )
                 if expects:
                     await self._gave_up(delivery, trigger, outcome)
                 await self._done(delivery)
@@ -889,6 +918,7 @@ class Sender:
         if why is None:
             return False
         log.warning("Dropped delivery %s: trigger %s %s", delivery.id, delivery.trigger, why)
+        self._record(delivery, f"Not sent: the trigger {why}", "skipped")
         self._forget([delivery.id])
         await self._done(delivery)
         return True
@@ -947,6 +977,8 @@ class Sender:
                 return False
             end = len(lane) - 1
         dropped = {d.id for d in lane[: end + 1]}
+        for d in lane[: end + 1]:
+            self._record(d, "Not sent: it ended before its start could be sent", "skipped")
         self._pending = [d for d in self._pending if d.id not in dropped]
         self._staged = [d for d in self._staged if d.id not in dropped]
         self._forget(dropped)

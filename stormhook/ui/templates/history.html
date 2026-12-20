@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block main %}
+<h1>Delivery history</h1>
+<p class="hint">The newest {{ entries | length }} deliveries and tests. "Sent" means the receiver answered; only a callback shows that an automation ran.</p>
+<table>
+  <thead><tr><th>When (UTC)</th><th>Trigger</th><th>What</th><th>Outcome</th></tr></thead>
+  <tbody>
+  {% for e in entries %}
+    <tr>
+      <td><time datetime="{{ e.at.isoformat() }}">{{ e.at.strftime("%Y-%m-%d %H:%M:%S") }}</time></td>
+      <td>{{ e.trigger_name }}{% if e.test %} <span class="muted">(test)</span>{% endif %}<br><span class="muted">to {{ targets.get(e.target, e.target) }}</span></td>
+      <td>{{ e.transition }}: {{ e.about }}</td>
+      <td class="{{ 'good' if e.result == 'sent' else 'bad' if e.result == 'failed' else 'muted' }}">{{ e.outcome }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4">Nothing has been sent yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

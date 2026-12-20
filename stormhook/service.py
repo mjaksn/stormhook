@@ -23,6 +23,7 @@ from stormhook.callbacks import Callbacks, load_key
 from stormhook.clock import TrustedClock
 from stormhook.config import Settings
 from stormhook.delivery import Sender
+from stormhook.history import History
 
 log = logging.getLogger("stormhook.callbacks")
 
@@ -116,6 +117,8 @@ class Service:
             monotonic=monotonic,
         )
         self.callbacks.event_clock = self.clock.now
+        # Every source's outcomes, newest first, for the settings UI.
+        self.history = History(data_dir)
         self.sources: list[Source] = []
         self._unpolled_started = False
 
@@ -190,6 +193,9 @@ class Service:
                 except Exception as e:
                     errors.append(e)
         finally:
-            await self.callbacks.aclose()
+            try:
+                await self.callbacks.aclose()
+            finally:
+                await self.history.aclose()
         if errors:
             raise errors[0]

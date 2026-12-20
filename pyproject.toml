@@ -26,7 +26,11 @@ classifiers = [
 dependencies = [
     "fastapi>=0.165.0,<0.168",
     "httpx2>=2.16.2,<3",
+    # The settings UI's pages.
+    "jinja2>=3.1.6,<4",
     "pydantic>=2.14.4,<3",
+    # Reads the settings UI's form posts.
+    "python-multipart>=0.0.34,<0.1",
     "tomli-w>=1.2.0,<2",
     # Time zone data for zoneinfo where the host has none, as on Windows; the
     # forecast's local dates need it.
@@ -43,10 +47,11 @@ stormhook = "stormhook.__main__:main"
 Source = "https://github.com/mjaksn/stormhook"
 
 [tool.setuptools]
-packages = ["stormhook", "stormhook.sources"]
+packages = ["stormhook", "stormhook.sources", "stormhook.ui"]
 
 [tool.setuptools.package-data]
 stormhook = ["py.typed"]
+"stormhook.ui" = ["templates/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
