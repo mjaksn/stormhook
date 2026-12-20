@@ -35,13 +35,15 @@ from stormhook.config import (
     NwsForecastTrigger,
     Settings,
     SpcCategoricalTrigger,
+    SpcMdTrigger,
     SpcProbabilityTrigger,
     Transition,
     Trigger,
 )
-from stormhook.sources import nws_alerts, nws_forecast, spc_outlook
+from stormhook.sources import nws_alerts, nws_forecast, spc_md, spc_outlook
 from stormhook.sources.nws_alerts import AlertItem
 from stormhook.sources.nws_forecast import ForecastItem, Unit
+from stormhook.sources.spc_md import DiscussionItem
 from stormhook.sources.spc_outlook import LEVELS, OutlookItem
 from stormhook.tracking import Change, EndReason
 
@@ -67,9 +69,11 @@ for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 # What a delivery is about: an item from one source, which its ``source`` names.
-Item = Annotated[AlertItem | ForecastItem | OutlookItem, Field(discriminator="source")]
+Item = Annotated[
+    AlertItem | ForecastItem | OutlookItem | DiscussionItem, Field(discriminator="source")
+]
 # One poll's change, from whichever source.
-AnyChange = Change | nws_forecast.Change | spc_outlook.Change
+AnyChange = Change | nws_forecast.Change | spc_outlook.Change | spc_md.Change
 # Why an item ended for a trigger: the item's own end; a change to the trigger
 # (pointed elsewhere, disabled, removed or no longer watching the event); or, for a
 # forecast or an outlook, a later issue no longer past the trigger's threshold.
@@ -220,7 +224,15 @@ def _matches(
     not checked. A probability trigger is the same, for the hazard's percent at the
     point reaching ``at_least_percent`` and, with ``require_conditional_intensity``, the
     point lying in a conditional intensity group.
+
+    A discussion trigger watches a discussion covering the point, stating a watch
+    probability of at least ``min_watch_probability_percent`` if that is set.
     """
+    if isinstance(trigger, SpcMdTrigger) and isinstance(item, DiscussionItem):
+        least = trigger.min_watch_probability_percent
+        return least is None or (
+            item.watch_probability_percent is not None and item.watch_probability_percent >= least
+        )
     if isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger) and isinstance(
         item, OutlookItem
     ):

@@ -35,7 +35,11 @@ reads the SPC outlook, it polls the Day 1 to 3 categorical files every 5 minutes
 conditional requests, and the Day 1 and 2 probability and intensity files of each hazard
 (tornado, wind, hail) a trigger reads (`stormhook/spc_poller.py`), finds the category or
 percent at the point with a small even-odd test (`stormhook/geometry.py`), and tracks
-each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). Pollers besides the alerts share
+each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). While an
+enabled trigger reads SPC mesoscale discussions, it polls the NWS API's list of them
+every 2 minutes, reads each recent one's text once, and tracks those whose area holds
+the point until their window closes (`stormhook/md_poller.py`,
+`stormhook/sources/spc_md.py`). Pollers besides the alerts share
 `stormhook/polled.py`. No other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.

@@ -11,8 +11,9 @@ rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and th
 failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
 gridpoint reader and state file (`stormhook/sources/nws_forecast.py`,
 `stormhook/forecast_poller.py`); and the `item` for `spc.outlook`, categorical and
-probabilistic (`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`). Not
-built: the item for `spc.md`.
+probabilistic (`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`); and the
+`item` for `spc.md` (`stormhook/sources/spc_md.py`, `stormhook/md_poller.py`). Every
+source is built.
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
 listed at the end. Field names and examples are still open to change until the code that
@@ -291,6 +292,17 @@ nothing; a failed daily time zone lookup keeps the zone already known. The state
 
 `watch_probability_percent` is `null` when the discussion gives none, which includes
 one about an existing watch.
+
+The SPC publishes no GeoJSON for discussions, so they are read from their product text,
+`SWOMCD`, which the NWS API lists at `/products/types/SWOMCD` and serves at
+`/products/{id}`: the list every 2 minutes, and each recent discussion's text once. The
+area is the text's `LAT...LON` block (`LLLLOOOO`, with the leading 1 of a longitude of
+100 W or more left off), the window its `Valid DDHHMMZ - DDHHMMZ` line, and the watch
+probability its `Probability of Watch Issuance...NN percent` line. The research round
+did not confirm that line's exact wording or a longitude west of 100 W live, so both
+want checking against a live discussion before this is relied on. A discussion whose
+text cannot be read is logged once; one whose area holds the point starts, and ends as
+`expired` when its window closes. The state file is `spc-md.json`.
 
 ### `item` for `nws.forecast`
 
