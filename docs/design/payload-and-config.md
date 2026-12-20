@@ -318,8 +318,9 @@ file, `nws-forecast.json`, holds the items, those recently ended, the deliveries
 yet made and what each trigger has started, and `nws-forecast.point` the point it was
 kept for, both owner-only. The forecast is polled only while an enabled trigger reads
 it, or until it has finished what the state file holds for a trigger disabled or
-removed while stormhook was stopped, so that trigger still ends what it started. Then it
-stops fetching, and no longer counts towards `/health` or the staleness email.
+removed while stormhook was stopped, so that trigger still ends what it started, and
+has saved that it did. Then it stops fetching, and no longer counts towards `/health`
+or the staleness email.
 
 ## The callback
 

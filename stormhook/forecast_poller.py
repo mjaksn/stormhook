@@ -326,10 +326,12 @@ class ForecastPoller:
             else:
                 self._succeeded()
             self._check_staleness()
-            if not self.needed and self.sender.idle:
+            if not self.needed and self.sender.idle and not self._unsaved:
                 # Polled only to finish what a trigger since disabled or removed had
-                # started, and that is done. Not returning, which would stop the
-                # service: waiting, with the sender still running.
+                # started, and that is done and saved: until it is saved, each poll
+                # tries again, or the next start would send it all again. Not
+                # returning, which would stop the service: waiting, with the sender
+                # still running.
                 log.info("No trigger reads the NWS forecast any more; it is no longer polled")
                 self.retired = True
                 self._check_staleness()

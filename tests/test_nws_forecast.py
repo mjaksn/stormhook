@@ -5,6 +5,7 @@ Every response is built here from invented values in the shape of a live one (se
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -977,3 +978,49 @@ def test_an_unreadable_point_still_finishes_saved_work(data_dir: Path, unreadabl
 def test_no_recorded_point_is_nothing_to_finish(data_dir: Path) -> None:
     (data_dir / STATE_FILE).write_text('{"version": 1, "items": {}, "sent": {"x": {}}}', "utf-8")
     assert not has_unfinished(data_dir, config.load(data_dir))
+
+
+@pytest.mark.anyio
+async def test_a_poller_retires_only_once_its_state_is_saved(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, "within_hours = 24", "within_hours = 24\nenabled = false")
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+        interval=0.01,
+    )
+    write = poller._write
+    disk = {"broken": True}
+
+    def flaky(text: str) -> None:
+        if disk["broken"]:
+            raise OSError("disk full")
+        write(text)
+
+    monkeypatch.setattr(poller, "_write", flaky)
+    running = asyncio.create_task(poller.run())
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+    # Its ends are sent, but the file still holds them: it keeps trying to save.
+    assert [b["transition"] for b in target.bodies] == ["started", "ended"]
+    assert not poller.retired
+    disk["broken"] = False
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if poller.retired:
+            break
+    assert poller.retired
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    await poller.aclose()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert state["outbox"] == [] and state["sent"] == {}
