@@ -36,7 +36,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 from stormhook import __version__
 from stormhook.clock import stamp
 from stormhook.geometry import contains
-from stormhook.sources.nws_alerts import FetchError, _http_date
+from stormhook.sources.nws_alerts import FetchError, served_time
 
 __all__ = [
     "SOURCE",
@@ -120,7 +120,7 @@ async def _get(
     if response.status_code != 200:
         raise FetchError(f"HTTP {response.status_code}")
     try:
-        return response.json(), _http_date(response.headers.get("Date"))
+        return response.json(), served_time(response.headers)
     except ValueError, RecursionError:
         raise FetchError("the response was not JSON") from None
 
