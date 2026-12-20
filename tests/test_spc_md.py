@@ -199,6 +199,8 @@ def test_a_correction_that_closes_the_window_ends_it_as_expired() -> None:
     second = diff(first.tracked, {closed.id: closed}, now=NOW, ended=first.ended)
     assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "expired")]
     assert second.tracked == {}
+    # The end carries the window as corrected, not one still open.
+    assert second.changes[0].item.valid_to == datetime(2026, 12, 4, 0, 25, tzinfo=UTC)
 
 
 def test_a_correction_that_extends_the_window_keeps_it_going_past_the_old_end() -> None:
@@ -418,8 +420,11 @@ async def test_a_text_that_cannot_be_read_is_logged_once_and_not_fetched_again(
 
 
 @pytest.mark.anyio
-async def test_an_id_that_cannot_go_in_a_url_is_left_out(data_dir: Path, target: Target) -> None:
-    api = Api({"../alerts?x=1": (ISSUED, text())})
+@pytest.mark.parametrize("product", ["../alerts?x=1", "aaaa-0001\n", ""])
+async def test_an_id_that_cannot_go_in_a_url_is_left_out(
+    data_dir: Path, target: Target, product: str
+) -> None:
+    api = Api({product: (ISSUED, text())})
     poller = poller_for(data_dir, api, target)
     await poller.poll_once()
     await poller.aclose()
@@ -675,6 +680,76 @@ async def test_a_failing_text_too_old_to_fetch_no_longer_counts(
     await poller.poll_once()
     await poller.aclose()
     assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_a_failing_text_stops_counting_once_it_is_too_old_with_nothing_newer(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    api = Api({"aaaa-0040": (ISSUED, text())})
+    api.failing.add("aaaa-0040")
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    assert poller.stale
+    # A quiet spell: nothing newer is issued, and the product stays in the list. Once
+    # it is older than the look-back it is neither fetched nor counted any more.
+    ticks[0] = 13 * 60 * 60.0
+    await poller.poll_once()
+    fetched = len(api.texts)
+    assert not poller.stale
+    ticks[0] += 120.0
+    await poller.poll_once()
+    await poller.aclose()
+    assert len(api.texts) == fetched
+    assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_an_old_product_still_listed_is_not_saved_again_at_every_poll(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = [NOW]
+    api = Api({"aaaa-0050": (ISSUED, text())})
+    poller = clocked_poller(data_dir, api, target, at)
+    await poller.poll_once()
+    await drain(poller.sender)
+    # Thirteen hours on, a discussion elsewhere is listed above the old one.
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    later = ISSUED + timedelta(hours=13)
+    api.products = {"aaaa-0051": (later, text(2490, area=elsewhere)), **api.products}
+    at[0] = later + timedelta(minutes=9)
+    await poller.poll_once()
+    await drain(poller.sender)
+    write = poller._write
+    writes: list[str] = []
+
+    def counted(state: str) -> None:
+        writes.append(state)
+        write(state)
+
+    monkeypatch.setattr(poller, "_write", counted)
+    for _ in range(3):
+        await poller.poll_once()
+    await poller.aclose()
+    # Nothing changed, so nothing is written.
+    assert writes == []
 
 
 def test_a_newer_correction_still_open_starts_again_after_an_early_end() -> None:
