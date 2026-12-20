@@ -1,6 +1,6 @@
 # A starting config.toml for stormhook. Nothing here is secret: the location, the
-# webhook URLs and the email login go in secrets.toml. Copy both files into the data
-# directory and edit them; stormhook reads them at start.
+# webhook URLs and the email login go in secrets.toml. Edit a copy, then put it in the
+# data directory as docs/setup.md step 3 shows; stormhook reads it at start.
 
 [callbacks]
 # How Home Assistant reaches stormhook to say an automation ran. Use the address of
@@ -48,7 +48,7 @@ name = "Home Assistant: freeze coming"
 
 [[triggers]]
 id = "tornado-warning"
-name = "Tornado warning at home"
+name = "Tornado or severe thunderstorm warning at home"
 target = "ha-warning"
 expect_callback = true
 report = ["started", "updated", "ended"]

@@ -30,7 +30,10 @@ docker buildx build --platform linux/arm/v7 --load -t stormhook .
 docker save stormhook | ssh pi.local docker load
 ```
 
-Use `linux/arm64` instead for a 64-bit Raspberry Pi OS.
+Use `linux/arm64` instead for a 64-bit Raspberry Pi OS. On a Linux machine that is not
+itself ARM, building for another platform needs QEMU emulation set up for Docker
+(Docker Desktop has it already). Boards that need arm/v6, such as the Pi Zero W and
+the Pi 1, are not supported.
 
 ## 2. Write the configuration
 
@@ -58,8 +61,9 @@ In `secrets.toml`, set:
 In `config.toml`, set:
 
 - `callbacks.base_url`: the address Home Assistant can reach stormhook at, such as
-  `http://192.168.1.50:5002`. It is needed only if a trigger has
-  `expect_callback = true`.
+  `http://192.0.2.10:5002`. Change it from the example's value: it is needed whenever
+  a trigger has `expect_callback = true`, as the example's `tornado-warning` does,
+  and stormhook cannot tell when it points at the wrong machine.
 - `[email]`: your SMTP server.
 - The targets and triggers you want. The example has one trigger of each kind; delete
   the ones you do not need. `docs/design/payload-and-config.md` describes every
@@ -68,14 +72,15 @@ In `config.toml`, set:
 ## 3. Put it in the data volume and start
 
 The container keeps its settings and state in `/data`, a volume owned by its own user
-(uid 10001). Copy the two files in through a throwaway container, so they land with
-that owner:
+(uid 10001). Feed each file to a throwaway container on its standard input, so your
+shell reads the file and the container writes it with that owner, readable by it alone:
 
 ```
 docker volume create stormhook-data
-docker run --rm --volume stormhook-data:/data \
-  --volume ~/stormhook-config:/src:ro --entrypoint sh stormhook \
-  -c 'umask 077 && cp /src/config.toml /src/secrets.toml /data/'
+for f in config.toml secrets.toml; do
+  docker run --rm -i --volume stormhook-data:/data --entrypoint sh stormhook \
+    -c "umask 077 && cat > /data/$f" < ~/stormhook-config/$f
+done
 ```
 
 Then start it:
@@ -85,8 +90,8 @@ docker run --detach --name stormhook --restart unless-stopped \
   --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
-stormhook reads its settings at start. After editing them, copy them in again the same
-way and run `docker restart stormhook`.
+stormhook reads its settings at start. After editing them, run the same loop again and
+then `docker restart stormhook`.
 
 ## 4. Check it is working
 
@@ -94,7 +99,9 @@ way and run `docker restart stormhook`.
 docker logs stormhook
 ```
 
-The first lines say which files were read, anything still missing (no location, a
+If the container keeps restarting, a setting is invalid: the last line names the file
+and the setting, as in `stormhook: config.toml: ...`, never its value. Otherwise the
+first lines say which files were read, anything still missing (no location, a
 target with no URL, email not set up), and which sources it polls, for example
 `Polling nws.alerts, nws.forecast, spc.outlook, spc.md`. A trigger whose source is not
 in that line is not being read.
@@ -133,12 +140,31 @@ JSON `POST`, so the automation finds it in `trigger.json`:
 - `trigger.json.delivery.id`: the same on every retry of one request, so an
   automation that must not run twice can remember it.
 
-The payload never carries your location.
+The payload never carries your coordinates.
+
+### Webhook ids and where the YAML goes
+
+The webhook id is the last part of the target's URL in `secrets.toml`. The examples
+below read it from Home Assistant's `secrets.yaml`, so for the example targets that
+file holds:
+
+```yaml
+stormhook_warning_webhook: replace-with-a-long-random-id-1   # [targets.ha-warning]
+stormhook_prep_webhook: replace-with-a-long-random-id-2      # [targets.ha-prep]
+```
+
+`!secret` works only in YAML files, not in the automation editor in the UI. A default
+`configuration.yaml` already has `automation: !include automations.yaml`, and may
+already have a `rest_command:` section, so do not paste a second top-level
+`automation:`. Put these automations under a labelled key such as
+`automation stormhook:`, or in a package, and add `stormhook_confirm` to any existing
+`rest_command:` section.
 
 ### An automation that confirms it ran
 
 A trigger with `expect_callback = true` waits for the automation to call back. If it
-does not within `callbacks.timeout_seconds`, stormhook emails you. Make the callback
+does not within `callbacks.timeout_seconds`, stormhook emails you if email is set
+up, and `/health` counts it in `missed_callbacks` either way. Make the callback
 the automation's last action, so an action that fails stops the automation before it
 and the missing callback reports the failure:
 
@@ -148,8 +174,11 @@ rest_command:
     url: "{{ url }}"
     method: post
 
-automation:
+automation stormhook:
   - alias: Warning at home from stormhook
+    # Two warnings can arrive together; the default mode would drop the second run,
+    # and its missing callback would be reported as a failure.
+    mode: queued
     triggers:
       - trigger: webhook
         webhook_id: !secret stormhook_warning_webhook
@@ -178,8 +207,9 @@ check it before calling back. stormhook can only take the callback at its word.
 The example's prep target hears three triggers. Branch on the trigger's id:
 
 ```yaml
-automation:
+automation stormhook prep:
   - alias: Severe weather prep from stormhook
+    mode: queued
     triggers:
       - trigger: webhook
         webhook_id: !secret stormhook_prep_webhook
@@ -220,5 +250,5 @@ replace `notify.notify` with your own notification action.
 With `[email]` set, stormhook emails only about itself: a source that has gone stale
 and when it is current again, and, for a trigger with `expect_callback = true`, a
 delivery that could not be made after its retries and an automation that did not call
-back in time, called back to say it failed, or called back late. Events within a
-minute of each other go in one email.
+back in time, called back to say it failed, or called back late. Everything that
+happens within a minute of the first event goes in one email.
