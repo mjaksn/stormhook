@@ -303,8 +303,9 @@ def diff(
             changes.append(Change("ended", held, "gone"))
         elif (latest := current.get(key, held)).is_over(now):
             # The newest version decides: a correction can close the window early, or
-            # keep it open past the end first given.
-            changes.append(Change("ended", held, "expired"))
+            # keep it open past the end first given. The end carries that version, so
+            # the window it reports is the one that closed.
+            changes.append(Change("ended", latest, "expired"))
             memory[key] = max(held.valid_to, latest.valid_to) + REMEMBER_ENDED
         else:
             tracked[key] = held

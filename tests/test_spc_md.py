@@ -199,6 +199,8 @@ def test_a_correction_that_closes_the_window_ends_it_as_expired() -> None:
     second = diff(first.tracked, {closed.id: closed}, now=NOW, ended=first.ended)
     assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "expired")]
     assert second.tracked == {}
+    # The end carries the window as corrected, not one still open.
+    assert second.changes[0].item.valid_to == datetime(2026, 12, 4, 0, 25, tzinfo=UTC)
 
 
 def test_a_correction_that_extends_the_window_keeps_it_going_past_the_old_end() -> None:
