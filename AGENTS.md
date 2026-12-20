@@ -200,8 +200,9 @@ Two collisions to keep straight:
 - **The failure email covers three things**: a callback that was missed or reported a
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
-  been fetched successfully for too long. Delivery failures on triggers that expect no
-  callback are not emailed; they show in the delivery history and the health check.
+  been fetched and read whole for too long, the email naming the part that went unread
+  where the rest was fetched. Delivery failures on triggers that expect no callback are
+  not emailed; they show in the delivery history and the health check.
 - **Emails are batched.** When Home Assistant or the network is down, every delivery
   fails at once; that is one email describing the outage, not one per delivery. An email
   goes a minute after the first event, carrying every event in that minute. A source

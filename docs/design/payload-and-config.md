@@ -471,8 +471,9 @@ delays or retries inside it.
 stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. It reports:
 
-- a source with no successful fetch for longer than its `[staleness]` limit, and an
-  all-clear once it is fetched again;
+- a source not fetched and read whole for longer than its `[staleness]` limit, naming
+  the part that went unread where the rest was fetched, and an all-clear once it is
+  current again;
 - a delivery to a callback-expecting trigger's target that could not be made after its
   retries, a callback that did not come in time or reported a failure, and a callback
   that came late.
@@ -596,7 +597,8 @@ speed = "mph"
 length = "in"
 
 [staleness]
-# How long a source may go without a successful fetch before the failure email.
+# How long a source may go without being fetched and read whole before the failure
+# email.
 # At least 3 for NWS alerts: two failed fetches in a row are not a stale source.
 # At most 10080 (a week) for any source.
 nws_alerts_minutes = 10
