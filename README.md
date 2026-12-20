@@ -24,6 +24,25 @@ stormhook can have bugs. Keep an official way to get warnings, such as NOAA Weat
 Radio or Wireless Emergency Alerts on a phone, and treat what stormhook sends as an
 extra.
 
+## How it works, in diagrams
+
+Three documents under `docs/` draw stormhook as Mermaid flow charts, which GitHub
+renders in place. They draw the complete, as-planned service, and each says which of
+its parts are not in `main` yet: the settings UI and the review fixes still in open
+pull requests, and the first release.
+
+- [How the service runs, from startup to shutdown](docs/program-flow.md): the process
+  starting, the service built for each serve, the loops that run while it serves, one
+  poll, the staleness check, the clock guard, `GET /health`, and the orderly stop,
+  which is also how a settings save starts everything again.
+- [How weather data becomes a trigger transition](docs/sources.md): NWS alerts, the
+  NWS forecast, the SPC categorical and probability outlooks and SPC mesoscale
+  discussions, from the fetch to the items each tracks, and how any trigger turns their
+  changes into `started`, `updated` and `ended`.
+- [How a transition reaches its receiver, and the settings UI](docs/deliveries.md):
+  the payload, retries and ordering, what a restart keeps, the callback, the failure
+  email, and the settings page: signing in, saving, and sending a test.
+
 ## Running it
 
 `docs/setup.md` walks through a Raspberry Pi install with Home Assistant, and
