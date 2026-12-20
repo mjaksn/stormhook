@@ -137,7 +137,7 @@ STALENESS_MINUTES_MAX = 7 * 24 * 60
 
 
 class Staleness(_Model):
-    """How long each source may go without a successful fetch before it is reported."""
+    """How long each source may go without being fetched and read whole before it is reported."""
 
     nws_alerts_minutes: int = Field(default=10, ge=NWS_ALERTS_MINUTES_MIN, le=STALENESS_MINUTES_MAX)
     nws_forecast_minutes: int = Field(default=180, ge=1, le=STALENESS_MINUTES_MAX)
