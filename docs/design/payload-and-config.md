@@ -634,7 +634,7 @@ username = "stormhook@example.com"
 password = "..."
 
 [targets.ha-tornado]
-url = "http://homeassistant.local:8123/api/webhook/..."
+url = "http://192.0.2.20:8123/api/webhook/..."
 ```
 
 ### Targets

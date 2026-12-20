@@ -56,7 +56,10 @@ In `secrets.toml`, set:
 - One `[targets.<id>]` URL for each target in `config.toml`. For Home Assistant that is
   `http://<home-assistant>:8123/api/webhook/<webhook id>`. The webhook id is the whole
   of its key, so make each one long and random, for example with
-  `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+  `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. Give Home
+  Assistant's address as the Pi reaches it, and change it from the example's value. An
+  IP address is safest: the container has no mDNS, so a name ending in `.local`
+  resolves there only if your network's DNS server answers for it.
 
 In `config.toml`, set:
 
@@ -197,6 +200,12 @@ automation stormhook:
             data:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
+
+`local_only: true` makes Home Assistant take the request only from an address on its
+own private network. If stormhook reaches Home Assistant any other way, such as over
+Tailscale, whose addresses Home Assistant does not count as local, set
+`local_only: false`. Otherwise Home Assistant answers 200 to every request and runs
+nothing, and only a trigger that expects a callback would report it.
 
 Avoid `continue_on_error: true` before the callback on anything that matters: it lets
 the automation reach the callback after a failure. Where an action returns a response,

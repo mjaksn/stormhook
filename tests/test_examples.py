@@ -13,7 +13,8 @@ def test_the_examples_load_and_need_nothing_more(tmp_path: Path) -> None:
     shutil.copy(EXAMPLES / "secrets.example.toml", tmp_path / config.SECRETS_FILE)
     settings = config.load(tmp_path)
     assert settings.problems() == []
-    # One trigger for each source and outlook product.
+    # One trigger for each source, and for the outlook one categorical and one of a
+    # hazard's probability.
     kinds = {(t.source, getattr(t, "product", None)) for t in settings.config.triggers}
     assert kinds == {
         ("nws.alerts", None),

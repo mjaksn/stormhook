@@ -60,9 +60,11 @@ reaches stormhook at; the automation posts to the callback URL each delivery car
 The token in it is made with `callback.key`, created at the first start, and what is
 awaited is kept in `callbacks.json`.
 
-`GET /health` answers `{"status": "ok", "version": "...", "stale_sources": []}`. While
-any source it polls has gone without a successful fetch for longer than its
-`[staleness]` limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
+`GET /health` answers `{"status": "ok", "version": "...", "stale_sources": []}` once
+sources are polled. Until a location and a contact address are set there is no
+`stale_sources` and none of the counts below, only `status` and `version`. While any
+source it polls has gone without a successful fetch for longer than its `[staleness]`
+limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
 `spc_outlook_minutes` and `spc_md_minutes`, 1 to 10080), it answers 503 with
 `"status": "stale"`, and `stale_sources` names them (`"nws.alerts"`, `"nws.forecast"`,
 `"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. If an enabled
@@ -76,11 +78,11 @@ the server never starts. The answer also counts `failed_deliveries`,
 status. At start, stormhook logs which sources it polls.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
-NTP first syncs, so once the system clock is more than five minutes from the time the
-NWS API gives, stormhook uses the API's time instead and logs a warning, and it trusts
-the system clock again only once the two agree within a minute. The time alerts are
-judged by never steps back by five minutes or less, so trading one clock for the other
-cannot put an alert that has just ended back in force; a larger step back, a clock put
-right, is followed. Each delivery's `sent_at`, and a callback's deadline, are stamped
-by the same time. Both hold while stormhook runs; a restart starts from the system
-clock again.
+NTP first syncs, so once the system clock is more than five minutes from the time a
+source's server gives with its answer, the NWS API's or the SPC's, stormhook uses the
+server's time instead and logs a warning, and it trusts the system clock again only
+once the two agree within a minute. The time alerts are judged by never steps back by
+five minutes or less, so trading one clock for the other cannot put an alert that has
+just ended back in force; a larger step back, a clock put right, is followed. Each
+delivery's `sent_at`, and a callback's deadline, are stamped by the same time. Both
+hold while stormhook runs; a restart starts from the system clock again.
