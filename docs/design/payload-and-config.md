@@ -255,11 +255,12 @@ also carries a `local_date` in the location's time zone.
   they agree on the issue time; until then that day keeps what it held. A hazard
   whose files fail or keep disagreeing holds up neither the categorical outlook nor the
   other hazards, and makes the source stale only once it has gone longer than
-  `spc_outlook_minutes` without a good read; the all-clear then says when its files
-  were last read, not when the last poll was. Until its files are read again, a start
-  for it saved before a restart is not sent; one already being tried again still
-  goes. Outside every area the percent is 0 and the group `null`. An update is a new
-  percent or group.
+  `spc_outlook_minutes` without a good read. The log and the email then name the
+  hazard's probabilities as what went unread, since the outlook itself was still
+  fetched, and the all-clear says when its files were last read, not when the last
+  poll was. Until its files are read again, a start for it saved before a restart is
+  not sent; one already being tried again still goes. Outside every area the percent
+  is 0 and the group `null`. An update is a new percent or group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general
@@ -277,9 +278,16 @@ today's, so a receiver's reminders run until the weather is over. The Day 1, 2 a
 files are polled every 5 minutes with `If-None-Match`; of two copies of one period, the
 later issue is the one taken, and an issue older than the one held, from a cache that
 is behind, is ignored. A file that cannot be fetched or read fails the poll and changes
-nothing, and so does a risk category whose area is missing, which would otherwise look
-like a downgrade; a failed daily time zone lookup keeps the zone already known. The
-state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
+nothing, and so does a risk category whose area is missing, or an area whose category
+cannot be read at all (no label and no number for it), either of which would otherwise
+look like a downgrade. A category that is read but not known, as one the SPC adds later
+would be, is left out. A failed daily time zone lookup keeps the zone already known.
+The state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
+
+A trigger pointed at another target while it follows a period ends it at the old target
+with `"trigger_changed"` and starts it at the new one, even after local midnight, when
+the period is no longer the one its `day` names: the trigger is still following it, so
+the new target hears of it. A trigger added or enabled then does not start that period.
 
 ### `item` for `spc.md`
 
@@ -304,27 +312,30 @@ AWIPS id `SWOMCD`, which the NWS API lists under product type `SWO` and location
 at `/products/types/SWO/locations/MCD`, and serves at `/products/{id}`: the list every 2
 minutes, and each recent discussion's text once. The area is the text's `LAT...LON`
 block (`LLLLOOOO`, with the leading 1 of a longitude of 100 W or more left off), the
-window its `Valid DDHHMMZ - DDHHMMZ` line, and the watch probability its `Probability of
-Watch Issuance...NN percent` line. The research round did not confirm that line's exact
-wording, a longitude west of 100 W or the list's address live, so all three want
-checking against the live API before this is relied on. Texts are fetched four at a
-time, so a slow one holds up only its own slot. A text that fails to fetch is logged
-once and tried again at the next poll, without holding up the rest; one that fails for
-longer than `spc_md_minutes` makes the source stale. One that cannot be read is logged
-once. A discussion whose area holds the point starts, and ends as `expired` when its
-window closes. A corrected discussion is a new product under the same number, and the
-newest one decides: a correction that changes the discussion is an `updated`, one that
-moves its area off the point ends it as `gone`, one that lowers its watch probability
-below a trigger's minimum ends it for that trigger with `forecast_changed`, and the
-window it gives is the one the discussion expires by, so a correction can keep it open
-past the end first given. A correction whose text could not be fetched until that end
-had passed comes after the discussion has ended as `expired`; if its window is still
-open, the discussion starts again for the rest of it. The newest one stays the one that
-decides across a restart, even before its text is fetched again: the state file,
-`spc-md.json`, keeps when the newest product read for each discussion was issued,
-whether it covers the point or not. A `started` saved before a restart and not yet sent
-waits until the discussion's newest text has been read again, since a correction may
-have moved it off the point meanwhile.
+window its `Valid DDHHMMZ - DDHHMMZ` line, and the watch probability its
+`Probability of Watch Issuance...NN percent` line. The research round did not confirm
+that line's exact wording, a longitude west of 100 W or the list's address live, so all
+three want checking against the live API before this is relied on. Texts are fetched
+four at a time, so a slow one holds up only its own slot. A text that fails to fetch is
+logged once and tried again at the next poll, without holding up the rest; one that
+fails for longer than `spc_md_minutes` makes the source stale. One that cannot be read
+is logged once and not fetched again, and it makes the source stale in the same way,
+since it may cover the point, until it is more than 12 hours old and would no longer be
+fetched. The log and the email then say that a discussion's text could not be fetched or
+read, since the list itself was still fetched. A discussion whose area holds the point
+starts, and ends as `expired` when its window closes. A corrected discussion is a new
+product under the same number, and the newest one decides: a correction that changes the
+discussion is an `updated`, one that moves its area off the point ends it as `gone`, one
+that lowers its watch probability below a trigger's minimum ends it for that trigger
+with `forecast_changed`, and the window it gives is the one the discussion expires by,
+so a correction can keep it open past the end first given. A correction whose text could
+not be fetched until that end had passed comes after the discussion has ended as
+`expired`; if its window is still open, the discussion starts again for the rest of it.
+The newest one stays the one that decides across a restart, even before its text is
+fetched again: the state file, `spc-md.json`, keeps when the newest product read for
+each discussion was issued, whether it covers the point or not. A `started` saved before
+a restart and not yet sent waits until the discussion's newest text has been read again,
+since a correction may have moved it off the point meanwhile.
 
 ### `item` for `nws.forecast`
 
@@ -366,24 +377,35 @@ value it reports changes, not on every refresh of the forecast; and ends with
 `"end_reason": "expired"` once the range has passed, with `"forecast_changed"` if a later
 forecast lifts the value back past the threshold or moves the range out of the window,
 even one that also extends a range the poll comes after, or with `"trigger_changed"` as
-for alerts, which includes a new threshold, metric, window or unit. A trigger given another unit ends what it started and starts it again
-in the new one. A value the forecast drops before its range ends is kept until then; a
-range the forecast moves later keeps the item going; and an item whose range has passed
-is not started again for a day after, so a night that is over never gives a second
-alarm. A forecast that crosses the threshold back and forth before the night does give
-a start each time it crosses back past it, with a `forecast_changed` end between. A
-copy of the gridpoint older than the forecast held, as a cache can serve, is ignored.
+for alerts, which includes a new threshold, metric, window or unit. A trigger given
+another unit ends what it started and starts it again in the new one. A value the
+forecast drops before its range ends is kept until then; a range the forecast moves
+later keeps the item going; and an item whose range has passed is not started again for
+a day after, so a night that is over never gives a second alarm. A forecast that
+crosses the threshold back and forth before the night does give a start each time it
+crosses back past it, with a `forecast_changed` end between. A copy of the gridpoint
+older than the forecast held, as a cache can serve, is ignored. A `started` still being
+tried again when its range ends is sent all the same, and its `ended` follows it.
+
+A forecast with no low that can be read, or no high, while an enabled trigger reads
+that one, fails the poll and changes nothing: the gridpoint always carries a week of
+each, and an empty one taken as a good fetch would look exactly like mild weather. It
+counts towards staleness like any other failed fetch.
 
 The point is looked up at the first poll, again daily, and again when the gridpoint
 answers 301 or 404; the gridpoint is fetched every 15 minutes with `If-Modified-Since`,
-and a 304 counts as a good fetch. Neither URL is logged or written to disk: the state
-file, `nws-forecast.json`, holds the items, those recently ended, the deliveries not
-yet made and what each trigger has started, and `nws-forecast.point` the point it was
-kept for, both owner-only. The forecast is polled only while an enabled trigger reads
-it, or until it has finished what the state file holds for a trigger disabled or
-removed while stormhook was stopped, so that trigger still ends what it started, and
-has saved that it did. Then it stops fetching, and no longer counts towards `/health`
-or the staleness email.
+and a 304 counts as a good fetch. Neither URL is logged. The state file,
+`nws-forecast.json`, holds the items, those recently ended, the deliveries not yet made
+and what each trigger has started. `nws-forecast.point` holds the point the state was
+kept for and, on a second line, the grid cell whose forecast it holds; both files are
+owner-only, and the cell is written nowhere else. With it, a forecast from another
+cell is read though it is the older of the two, whether the point moved cell while
+stormhook ran or while it was stopped; without it, the new cell's forecast would be
+taken for a stale copy until its office issued a newer one. The forecast is polled only
+while an enabled trigger reads it, or until it has finished what the state file holds
+for a trigger disabled or removed while stormhook was stopped, so that trigger still
+ends what it started, and has saved that it did. Then it stops fetching, and no longer
+counts towards `/health` or the staleness email.
 
 ## The callback
 

@@ -113,7 +113,10 @@ Two collisions to keep straight:
 - **An SPC "day" is the SPC's own period.** A trigger on the outlook for a date means the
   period starting 12Z that date (06:00 CST, 07:00 CDT) and ending 12Z the next, and the
   payload states the exact valid window. It is never approximated to a local calendar
-  day.
+  day. A trigger that has started a period follows it to its end, past the local
+  midnight at which it stops being the period its `day` names. Pointed at another
+  target meanwhile, it ends the period at the old target and starts it at the new one,
+  though a trigger added or enabled then would not start it.
 - **SPC probability triggers cover tornado, wind and hail** for today and tomorrow, at
   or above a chosen percent, optionally only inside a conditional intensity group
   (CIG1 or higher, the hatched areas on SPC's maps). That option stays a yes or no,
@@ -124,8 +127,11 @@ Two collisions to keep straight:
   in the Day 3 file, until the Day 2 outlook covers it, usually about an hour after
   local midnight.
 - **A mesoscale discussion trigger starts when a discussion covers the point and ends
-  when it expires** or a correction moves it off the point, optionally only when it states a watch probability at least as
-  high as the one set. A discussion that states none does not match that minimum.
+  when it expires** or a correction moves it off the point, optionally only when it
+  states a watch probability at least as high as the one set. A discussion that states
+  none does not match that minimum. A recent discussion whose text cannot be fetched or
+  cannot be read may cover the point, so either makes the source stale once it has
+  lasted longer than the limit.
 - **The configuration lives in a data directory**, `--data-dir`: `/data` in the image, a
   volume owned by the service user, and the current directory when run locally. A
   directory that does not exist, or a file that is invalid or unreadable, stops
@@ -262,6 +268,14 @@ Two collisions to keep straight:
   `updated` goes only where the trigger reports the alert, and that transition, now. It
   still sends `updated` and `ended` after a `started` that failed, since hearing about
   the alert matters more than the order.
+- **A forecast that cannot be read is a failed poll.** A gridpoint answer with no low,
+  or no high, while an enabled trigger reads that one, changes nothing and counts
+  towards staleness, since taken as a good fetch it would look like mild weather. The
+  grid cell whose forecast is held is recorded on the second line of
+  `nws-forecast.point`, owner-only beside the coordinates and written nowhere else, so
+  that a forecast from another cell is read though it is the older, even after a
+  restart. A forecast `started` still being tried again when its range ends is sent all
+  the same, with its `ended` after it.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.

@@ -15,6 +15,7 @@ from typing import Any
 import httpx2
 import pytest
 from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
+from test_mail import Recorder
 
 from stormhook import config
 from stormhook.__main__ import make_service
@@ -634,6 +635,97 @@ async def test_a_text_that_keeps_failing_makes_the_source_stale(
     await poller.poll_once()
     await poller.aclose()
     assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_a_text_that_cannot_be_read_makes_the_source_stale_until_it_is_too_old(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    api = Api({"aaaa-0050": (ISSUED, text())})
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    # A new discussion is listed whose text stormhook cannot read. It may cover home.
+    api.products["aaaa-0051"] = (ISSUED + timedelta(minutes=1), "nothing to read here")
+    ticks[0] = 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert not poller.stale
+    ticks[0] = 32 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.stale
+    assert poller.last_good() == NOW
+    # Once it is older than the look-back it no longer counts, though it was never read.
+    ticks[0] = 13 * 60 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    assert not poller.stale
+    assert api.texts.count("/products/aaaa-0051") == 1
+    stale, current = recorder.reported
+    assert stale.title == "SPC mesoscale discussions are stale"
+    assert stale.detail.startswith(
+        "The text of one or more discussions could not be read for over 30 minutes."
+    )
+    assert "could not be read for over 30 minutes" in caplog.text
+    assert current.detail.startswith(
+        "No recent discussion's text is overdue any more. Everything was last read at"
+    )
+    for said in (stale.detail, current.detail):
+        assert "successful fetch" not in said and "fetched successfully" not in said
+
+
+@pytest.mark.anyio
+async def test_a_text_that_keeps_failing_is_named_as_not_fetched(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    api = Api({"aaaa-0052": (ISSUED, text())})
+    api.failing.add("aaaa-0052")
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "The text of one or more discussions could not be fetched for over 30 minutes."
+    )
 
 
 @pytest.mark.anyio

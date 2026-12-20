@@ -4,6 +4,7 @@ Built from invented polygons in the shape of live files (seen on 2026-12-04 and
 2026-12-05); no test touches the network.
 """
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 import httpx2
 import pytest
 from test_delivery import TARGET_URL, Sleeps, Target, client_for, drain
+from test_mail import Recorder
 from test_spc_outlook import LATITUDE, LONGITUDE, NOW, cake, outlook, square
 
 from stormhook import config
@@ -20,6 +22,7 @@ from stormhook.delivery import plan
 from stormhook.service import Service
 from stormhook.sources import spc_outlook
 from stormhook.sources.spc_outlook import (
+    FetchError,
     NotTogether,
     OutlookItem,
     Probability,
@@ -556,6 +559,91 @@ async def test_a_stale_hazard_says_when_it_was_last_read(
     assert poller.last_good() == expected
     poller._check_staleness()
     assert poller._stale_after == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("read_first", [True, False])
+async def test_a_stale_hazard_is_named_in_the_log_and_the_emails(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, read_first: bool
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    spc = Failing(every_file(), set() if read_first else {"day2otlk_cigtorn"})
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    poller = SpcOutlookPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    spc.failing.add("day2otlk_cigtorn")
+    ticks[0] = 121 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    spc.failing.clear()
+    ticks[0] = 126 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    stale, current = recorder.reported
+    # Every poll was a good fetch: what went unread is the one hazard, and it is named.
+    assert stale.title == "SPC outlooks are stale"
+    assert stale.detail.startswith(
+        "The tornado probabilities have not been read for over 120 minutes."
+    )
+    assert "tornado probabilities have not been read for over 120 minutes" in caplog.text
+    assert current.title == "SPC outlooks are current again"
+    assert current.detail.startswith("The tornado probabilities were read again.")
+    if read_first:
+        assert "Everything was last read at 2026-12-05 23:00 UTC" in current.detail
+    else:
+        assert "Not everything had been read since stormhook started." in current.detail
+    for text in (stale.detail, current.detail, caplog.text):
+        assert "successful fetch" not in text and "No fetch had succeeded" not in text
+
+
+@pytest.mark.anyio
+async def test_an_outlook_not_fetched_at_all_names_no_hazard(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    spc = Failing(every_file(), {"day1otlk_cat"})
+    poller = SpcOutlookPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    ticks[0] = 121 * 60.0
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    # The hazard went unread too, but it is the whole source that was not fetched.
+    (stale,) = recorder.reported
+    assert stale.detail.startswith("No successful fetch of SPC outlooks for over 120 minutes.")
 
 
 @pytest.mark.anyio

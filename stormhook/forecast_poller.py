@@ -5,8 +5,10 @@ whenever its gridpoint answers that it has moved; the gridpoint forecast is then
 every 15 minutes, asking only for a version newer than the last one seen. The lows and
 highs in it are tracked as items (:mod:`stormhook.sources.nws_forecast`), and what the
 triggers report is delivered as :class:`stormhook.polled.PolledSource` does for every
-source besides the alerts. Neither the ``/points`` URL nor the gridpoint's is logged
-or written to disk: the one holds the coordinates, the other names the home's grid cell.
+source besides the alerts. Neither the ``/points`` URL nor the gridpoint's is ever
+logged: the one holds the coordinates, the other names the home's grid cell. The
+gridpoint's is written to one place, the point file, which is owner-only and already
+holds the coordinates, so that a restart can tell a forecast held for another cell.
 """
 
 from __future__ import annotations
@@ -66,9 +68,6 @@ class ForecastPoller(PolledSource):
     ) -> None:
         """Set up as :class:`stormhook.polled.PolledSource` does."""
         self._grid: Grid | None = None
-        # The cell last looked up, kept when a gridpoint that has moved clears _grid,
-        # to tell another cell from the same one. In memory only: it places the home.
-        self._cell: str | None = None
         self._lookup_warned = False
         self._looked_up = 0.0
         self._last_modified: str | None = None
@@ -129,21 +128,37 @@ class ForecastPoller(PolledSource):
         self._looked_up = self._monotonic()
         # A new cell's forecast is a new document.
         self._last_modified = None
-        if self._cell is not None and grid.url != self._cell:
+        # The cell whose forecast is held is the point file's second line, to tell
+        # another cell's forecast from an older copy of the same one's.
+        if self.point_note is not None and grid.url != self.point_note:
             # And it may be older than the one held, which is another office's: it is
-            # not a copy from a cache that is behind. The cell is never saved, so one
-            # that moved while stormhook was stopped is not seen here; its forecast is
-            # read once it is newer than the one held.
+            # not a copy from a cache that is behind. The cell held is the point
+            # file's, so this holds for one that moved while stormhook was stopped.
             self._newest = None
-        self._cell = grid.url
         self._grid = grid
         return grid
+
+    def _refuse_empty(self, current: Mapping[str, ForecastItem]) -> None:
+        """Raise for a forecast with no low or high that an enabled trigger reads.
+
+        The gridpoint always carries a week of each. One with none is damage, and
+        taken as a good fetch it would look exactly like mild weather.
+        """
+        read = {
+            t.metric
+            for t in self._settings.config.triggers
+            if isinstance(t, NwsForecastTrigger) and t.enabled
+        }
+        missing = sorted(read - {i.metric for i in current.values()})
+        if missing:
+            raise FetchError(f"no {' or '.join(missing)} could be read from the forecast")
 
     async def fetch(self) -> datetime | None:
         """Look the point up if due, then fetch the gridpoint if it has changed.
 
         A copy older than the forecast held, from a cache that is behind, is taken as
-        no news, so values do not flip back and then forward again.
+        no news, so values do not flip back and then forward again. A forecast with no
+        low or high that an enabled trigger reads raises :class:`FetchError`.
         """
         self._current = None
         grid = self._grid
@@ -165,6 +180,7 @@ class ForecastPoller(PolledSource):
             return fetched.served
         skipped: list[str] = []
         current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
+        self._refuse_empty(current)
         updated = max(
             (i.forecast_updated_at for i in current.values() if i.forecast_updated_at),
             default=None,
@@ -184,6 +200,8 @@ class ForecastPoller(PolledSource):
         self._skipped = skipped
         self._last_modified = fetched.last_modified
         self._current = current
+        # Recorded only now, with the state that holds its forecast.
+        self.keep_with_point(grid.url)
         return fetched.served
 
     def compare(self, now: datetime) -> Compared:
