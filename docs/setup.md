@@ -201,9 +201,9 @@ automation stormhook:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
-`local_only: true` makes Home Assistant take the request only from an address on its
-own private network. If stormhook reaches Home Assistant any other way, such as over
-Tailscale, whose addresses Home Assistant does not count as local, set
+`local_only: true` makes Home Assistant take the request only from an address it counts
+as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x) or a link-local
+one. If stormhook's requests come from any other address, such as a Tailscale one, set
 `local_only: false`. Otherwise Home Assistant answers 200 to every request and runs
 nothing, and only a trigger that expects a callback would report it.
 
