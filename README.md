@@ -67,15 +67,18 @@ source it polls has gone without a successful fetch for longer than its `[stalen
 limit (`nws_alerts_minutes`, 3 to 10080, and `nws_forecast_minutes`,
 `spc_outlook_minutes` and `spc_md_minutes`, 1 to 10080), it answers 503 with
 `"status": "stale"`, and `stale_sources` names them (`"nws.alerts"`, `"nws.forecast"`,
-`"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. If an enabled
+`"spc.outlook"`, `"spc.md"`), so Docker marks the container unhealthy. A forecast or an
+outlook that arrives but cannot be read is no successful fetch. A source is also stale
+when a part of it has gone unread that long though the rest was fetched: one hazard's
+SPC probability files, or the text of a recent mesoscale discussion. If an enabled
 trigger reads a source but none can be polled, because the location or the contact
 address is not set, it answers 503 with `"status": "not polling"`. If polling ever
 stops, it answers 503 with `"status": "polling stopped"` and stormhook exits with an
 error, which is what the restart policy above acts on; Docker does not restart a
-container for failing its health check alone. stormhook also exits with an error if
-the server never starts. The answer also counts `failed_deliveries`,
-`missed_callbacks` and, with email set up, `failed_emails`; none of them changes the
-status. At start, stormhook logs which sources it polls.
+container for failing its health check alone. stormhook also exits with an error if the
+server never starts. The answer also counts `failed_deliveries`, `missed_callbacks` and,
+with email set up, `failed_emails`; none of them changes the status. At start, stormhook
+logs which sources it polls.
 
 Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
 NTP first syncs, so once the system clock is more than five minutes from the time a

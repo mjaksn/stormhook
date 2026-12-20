@@ -23,7 +23,8 @@ speed = "mph"
 length = "in"
 
 [staleness]
-# How long each source may go without a successful fetch before the failure email.
+# How long each source may go without being fetched and read whole before it counts
+# as stale: /health then answers 503, and the failure email goes.
 nws_alerts_minutes = 10
 nws_forecast_minutes = 180
 spc_outlook_minutes = 120
