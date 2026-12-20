@@ -294,6 +294,6 @@ class SpcOutlookPoller(PolledSource):
         # is not held back (see Sender.settle). Except a hazard's whose files could
         # not be read: a start saved before a restart waits until they are, rather
         # than going out on figures that may be old. One already being tried again is
-        # not held, since its figures were read moments before.
+        # not held.
         listed = {k for k, v in result.tracked.items() if v.product not in self._unread}
         return Compared(result.changes, result.tracked, result.ended, listed)
