@@ -302,9 +302,8 @@ with other data, so treat all of it as sensitive.
 - Use invented locations in examples, tests and documentation, never a real home.
   Recorded source data used as a fixture must have its coordinates and place names
   replaced before it is committed.
-- The repository is private now and is planned to go public once a working release
-  exists. Making it public publishes the whole history, not only the tree as it stands
-  then, so write every commit as if it were already public.
+- The repository is public, history and all: every commit, branch, pull request,
+  review comment and CI log can be read by anyone. Write each one as published.
 - Real data is shared only after a case by case check of exactly what will be shared.
   Do not decide this alone: ask the author.
 - Before adding code, assets or data that somebody else wrote, check that its licence
