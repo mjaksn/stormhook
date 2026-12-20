@@ -85,6 +85,8 @@ class SpcOutlookPoller(PolledSource):
         # Per hazard: when it was last read whole (monotonic), and what went wrong since.
         self._hazard_fresh: dict[Hazard, float] = {}
         self._hazard_reason: dict[Hazard, str] = {}
+        # The hazards whose files could not be read whole at the last poll.
+        self._unread: set[str] = set()
         super().__init__(
             settings,
             data_dir,
@@ -190,6 +192,7 @@ class SpcOutlookPoller(PolledSource):
         bodies = {k: v for k, v in self._bodies.items() if k[1] in keep}
         latest = {k: v for k, v in self._latest.items() if k[1] in ("categorical", *hazards)}
         changed: set[tuple[OutlookDay, str]] = set()
+        unread: set[str] = set()
 
         async def get(day: OutlookDay, name: str) -> None:
             nonlocal served
@@ -245,14 +248,17 @@ class SpcOutlookPoller(PolledSource):
                     asked.pop((day, name), None)
                     asked.pop((day, f"cig{name}"), None)
                 self._hazard_failed(hazard, str(e))
+                unread.add(hazard)
             except (FetchError, ValueError, KeyError) as e:
                 for day in HAZARD_DAYS:
                     asked.pop((day, name), None)
                     asked.pop((day, f"cig{name}"), None)
                 self._hazard_failed(hazard, str(e) or type(e).__name__)
+                unread.add(hazard)
             else:
                 self._hazard_read(hazard)
         self._asked, self._bodies, self._latest = asked, bodies, latest
+        self._unread = unread
         return served
 
     def compare(self, now: datetime) -> Compared:
@@ -261,5 +267,8 @@ class SpcOutlookPoller(PolledSource):
         result = spc_outlook.diff(self.items, current, now=now, ended=self.ended)
         # Every period not over counts as listed: one leaves the files when a newer
         # day takes its place, not because it was withdrawn, so what is queued for it
-        # is not held back (see Sender.settle).
-        return Compared(result.changes, result.tracked, result.ended, set(result.tracked))
+        # is not held back (see Sender.settle). Except a hazard's whose files could
+        # not be read: a start saved before a restart, or waiting to be tried again,
+        # waits until they are, rather than going out on figures that may be old.
+        listed = {k for k, v in result.tracked.items() if v.product not in self._unread}
+        return Compared(result.changes, result.tracked, result.ended, listed)

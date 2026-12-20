@@ -408,6 +408,39 @@ async def test_a_hazard_caught_between_writes_keeps_what_it_had(
     assert poller.items["tornado/2026-12-06T12:00Z"].percent == 15
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(("percents", "sent"), [((2, 5, 10), ["started"]), ((2, 5), [])])
+async def test_a_saved_start_waits_for_its_hazard_to_be_read_again(
+    data_dir: Path, target: Target, percents: tuple[int, ...], sent: list[str]
+) -> None:
+    files = every_file()
+    first = poller_for(data_dir, Spc(files), target)
+    await first.poll_once()
+    # Saved, not yet sent, when stormhook stops.
+    assert [d.transition for d in first.sender.pending] == ["started"]
+    await first.aclose()
+    spc = Spc(files)
+    down = {"torn": True}
+
+    def tornado_down(request: httpx2.Request) -> httpx2.Response:
+        if down["torn"] and "torn" in request.url.path:
+            return httpx2.Response(503)
+        return spc(request)
+
+    again = poller_for(data_dir, tornado_down, target)
+    await again.poll_once()
+    await drain(again.sender)
+    # The tornado files could not be read: the saved figures are not news.
+    assert target.bodies == []
+    down["torn"] = False
+    files["day2otlk_torn"] = chances(*percents, issue="202612051930")
+    files["day2otlk_cigtorn"] = hatched(None, issue="202612051930")
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [b["transition"] for b in target.bodies] == sent
+
+
 # What review found
 
 
