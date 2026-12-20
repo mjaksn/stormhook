@@ -392,3 +392,97 @@ async def test_a_hazard_caught_between_writes_keeps_what_it_had(
     await poller.poll_once()
     await poller.aclose()
     assert poller.items["tornado/2026-12-06T12:00Z"].percent == 15
+
+
+# What review found
+
+
+def test_a_label_that_is_no_number_gives_no_percent() -> None:
+    body = chances(5)
+    body["features"].append(layer("SIGN", 0, 2.0))
+    body["features"].append(layer("nan", 0, 2.0))
+    assert read(body, hatched(None)).percent == 5
+
+
+def test_the_log_names_the_group_as_well_as_the_percent() -> None:
+    assert read(chances(10), hatched()).describe() == ("SPC tornado outlook 2026-12-06 (10%, CIG1)")
+
+
+class Failing(Spc):
+    """The stand-in, with some files answering 500."""
+
+    def __init__(self, files: dict[str, dict[str, Any]], failing: set[str]) -> None:
+        """Answer 500 for the files named in ``failing``."""
+        super().__init__(files)
+        self.failing = failing
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        name = request.url.path.rsplit("/", 1)[1].split(".")[0]
+        if name in self.failing:
+            self.requests.append(request)
+            return httpx2.Response(500)
+        return super().__call__(request)
+
+
+@pytest.mark.anyio
+async def test_a_hazard_that_fails_holds_up_nothing_else(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    files = every_file()
+    spc = Failing(files, {"day2otlk_cigtorn"})
+    poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    await poller.aclose()
+    # The categorical outlook is read; the tornado hazard is not, and it says so.
+    assert "categorical/2026-12-06T12:00Z" in poller.items
+    assert "tornado/2026-12-06T12:00Z" not in poller.items
+    assert "Could not read the SPC tornado outlook: HTTP 500" in caplog.text
+    assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_a_hazard_that_never_reads_whole_makes_the_source_stale(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    files = every_file(day2otlk_torn=chances(2, 5, 10, issue="202612051930"))
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = SpcOutlookPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(Spc(files))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    assert not poller.stale
+    ticks[0] = 121 * 60.0
+    await poller.poll_once()
+    # Every poll succeeds, but the tornado files never agree: that is stale.
+    assert poller.stale
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_hazard_no_trigger_reads_any_more_is_forgotten(
+    data_dir: Path, target: Target
+) -> None:
+    spc = Spc(every_file())
+    poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    assert "tornado/2026-12-06T12:00Z" in poller.items
+    # The trigger is turned off and its target told; then tornado is no longer fetched.
+    poller._settings = edited(data_dir, "require_conditional_intensity = false", "enabled = false")
+    poller.sender._settings = poller._settings
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.poll_once()
+    await poller.aclose()
+    assert all(product == "categorical" for _, product in poller._latest)

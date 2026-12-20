@@ -249,8 +249,11 @@ also carries a `local_date` in the location's time zone.
   its intensity file (`day{1,2}otlk_torn` and `day{1,2}otlk_cigtorn`, and likewise for
   wind and hail), fetched only for the hazards an enabled trigger reads or one has
   started. The two files are written separately, so they are read together only once
-  they agree on the issue time; until then the hazard keeps what it held. Outside every
-  area the percent is 0 and the group `null`. An update is a new percent or group.
+  they agree on the issue time; until then the hazard keeps what it held. A hazard
+  whose files fail or keep disagreeing holds up neither the categorical outlook nor the
+  other hazards, and makes the source stale only once it has gone longer than
+  `spc_outlook_minutes` without a good read. Outside every area the percent is 0 and
+  the group `null`. An update is a new percent or group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general

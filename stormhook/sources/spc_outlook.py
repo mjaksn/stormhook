@@ -20,6 +20,7 @@ holds what the files were seen to hold.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -173,7 +174,8 @@ class OutlookItem(BaseModel):
         if self.product == "categorical":
             reading = self.category.label if self.category else "no risk"
         else:
-            reading = f"{self.percent}%"
+            group = self.probability.conditional_intensity if self.probability else None
+            reading = f"{self.percent}%" + (f", {group}" if group else "")
         return f"SPC {self.product} outlook {self.local_date.isoformat()} ({reading})"
 
     def payload(self) -> dict[str, Any]:
@@ -331,10 +333,17 @@ def _percent(properties: Mapping[str, Any]) -> int | None:
     if isinstance(dn, int) and not isinstance(dn, bool) and dn > 0:
         return dn
     label = properties.get("LABEL")
-    if isinstance(label, str) and label:
-        value = round(float(label) * 100)
-        return value if value > 0 else None
-    return None
+    if not isinstance(label, str) or not label:
+        return None
+    try:
+        number = float(label)
+    except ValueError:
+        # Not a probability, such as an old "SIGN" hatching feature: no percent.
+        return None
+    if not math.isfinite(number):
+        return None
+    value = round(number * 100)
+    return value if value > 0 else None
 
 
 class NotTogether(ValueError):
