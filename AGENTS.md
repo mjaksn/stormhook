@@ -264,8 +264,9 @@ Two collisions to keep straight:
   grid cell whose forecast is held is recorded on the second line of
   `nws-forecast.point`, owner-only beside the coordinates and written nowhere else, so
   that a forecast from another cell is read though it is the older, even after a
-  restart. A forecast `started` still being tried again when its range ends is sent all
-  the same, with its `ended` after it.
+  restart. A forecast `started` refused until its range has ended is still sent on its
+  next try, with its `ended` after it, if that try comes before the next poll. Once a
+  poll has queued its `ended`, the two are dropped together, as for an alert.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.
