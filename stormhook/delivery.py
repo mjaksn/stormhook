@@ -22,7 +22,7 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import httpx2
@@ -30,10 +30,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from stormhook import mail
 from stormhook.clock import stamp
-from stormhook.config import NwsAlertsTrigger, NwsForecastTrigger, Settings, Transition, Trigger
-from stormhook.sources import nws_alerts, nws_forecast
+from stormhook.config import (
+    NwsAlertsTrigger,
+    NwsForecastTrigger,
+    Settings,
+    SpcCategoricalTrigger,
+    Transition,
+    Trigger,
+)
+from stormhook.sources import nws_alerts, nws_forecast, spc_outlook
 from stormhook.sources.nws_alerts import AlertItem
 from stormhook.sources.nws_forecast import ForecastItem, Unit
+from stormhook.sources.spc_outlook import LEVELS, OutlookItem
 from stormhook.tracking import Change, EndReason
 
 if TYPE_CHECKING:
@@ -58,12 +66,12 @@ for _name in ("httpx2", "httpcore2"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 # What a delivery is about: an item from one source, which its ``source`` names.
-Item = Annotated[AlertItem | ForecastItem, Field(discriminator="source")]
+Item = Annotated[AlertItem | ForecastItem | OutlookItem, Field(discriminator="source")]
 # One poll's change, from whichever source.
-AnyChange = Change | nws_forecast.Change
+AnyChange = Change | nws_forecast.Change | spc_outlook.Change
 # Why an item ended for a trigger: the item's own end; a change to the trigger
 # (pointed elsewhere, disabled, removed or no longer watching the event); or, for a
-# forecast, a later forecast no longer past the trigger's threshold.
+# forecast or an outlook, a later issue no longer past the trigger's threshold.
 DeliveryEndReason = EndReason | Literal["trigger_changed", "forecast_changed"]
 # Requests that failed before any of the request could reach the receiver. Any other
 # failure, a timeout after the request was written say, may hide one that arrived.
@@ -90,6 +98,9 @@ class Opened(BaseModel):
     # its end is in the same unit even if the trigger is removed. Left out of the
     # state file for an alert, whose memory is saved as it was before forecasts.
     unit: Unit | None = Field(default=None, exclude_if=lambda value: value is None)
+    # For an outlook, the day the trigger watched when it started the period, so a
+    # trigger moved to another day ends it. Left out for other sources, likewise.
+    day: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Started(BaseModel):
@@ -132,6 +143,10 @@ class Delivery(BaseModel):
     end_reason: DeliveryEndReason | None = None
     # As it was when planned, for a trigger removed before the delivery is made.
     trigger_name: str = ""
+    # For an outlook, the day the trigger watched when this was planned, so a start
+    # saved before the trigger moved to another day is not sent. Left out for other
+    # sources, and absent from deliveries saved before it was kept.
+    day: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
     in_flight: bool = False
 
@@ -181,13 +196,38 @@ def _unit(trigger: Trigger, default: Unit) -> Unit:
     return getattr(trigger, "unit", None) or default
 
 
-def _matches(trigger: Trigger, item: Item, now: datetime | None, default_unit: Unit) -> bool:
+# How many local days ahead each outlook trigger's ``day`` looks.
+_DAYS_AHEAD = {"today": 0, "tomorrow": 1, "day_after_tomorrow": 2}
+
+
+def _matches(
+    trigger: Trigger,
+    item: Item,
+    now: datetime | None,
+    default_unit: Unit,
+    today: date | None = None,
+    *,
+    opened: bool = False,
+) -> bool:
     """Whether ``trigger`` watches ``item`` now. A trigger on another source never does.
 
     A forecast trigger watches a low or high of its metric whose value, in its unit and
     as a whole degree, is past its threshold (strictly: ``below = 32`` is 31 or lower),
     and whose range overlaps the next ``within_hours`` from ``now``.
+
+    An outlook trigger watches the period of its ``day``, counted from ``today``, the
+    local date at the point, while the category at the point is at least
+    ``at_least``. The day is checked only to start: for an item the trigger has
+    already started (``opened``) the category alone decides, so tomorrow's Enhanced
+    risk does not end at midnight when it becomes today's. With no ``today`` the day is
+    not checked.
     """
+    if isinstance(trigger, SpcCategoricalTrigger) and isinstance(item, OutlookItem):
+        if item.product != trigger.product or item.level < LEVELS[trigger.at_least][0]:
+            return False
+        if opened or today is None:
+            return True
+        return item.local_date == today + timedelta(days=_DAYS_AHEAD[trigger.day])
     if isinstance(trigger, NwsAlertsTrigger) and isinstance(item, AlertItem):
         return item.event.casefold() in {e.casefold() for e in trigger.events}
     if isinstance(trigger, NwsForecastTrigger) and isinstance(item, ForecastItem):
@@ -224,6 +264,7 @@ def plan(
     source: str = nws_alerts.SOURCE,
     now: datetime | None = None,
     temperature_unit: Unit = "F",
+    today: date | None = None,
 ) -> tuple[list[Delivery], Sent]:
     """Turn one poll's changes into deliveries, and update each trigger's memory.
 
@@ -249,6 +290,9 @@ def plan(
     for a trigger that names none. Its ``updated`` goes only when the whole-degree value
     in its unit has changed, and a later forecast that takes an item it started back
     past its threshold ends it with ``forecast_changed``, as an item's own end does.
+    An outlook trigger depends on ``today``, the local date at the point, and ends
+    with ``forecast_changed`` too when a later issue lowers the category below its
+    threshold.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -266,6 +310,7 @@ def plan(
         item: Item,
         reason: DeliveryEndReason | None = None,
         unit: Unit | None = None,
+        day: str | None = None,
     ) -> None:
         if reports:
             out.append(
@@ -277,21 +322,22 @@ def plan(
                     item=_in_unit(item, unit),
                     end_reason=reason,
                     trigger_name=name,
+                    day=day,
                 )
             )
 
-    def matches(trigger: Trigger, item: Item) -> bool:
-        return _matches(trigger, item, now, temperature_unit)
+    def matches(trigger: Trigger, item: Item, *, opened: bool = False) -> bool:
+        return _matches(trigger, item, now, temperature_unit, today, opened=opened)
 
-    def matched(trigger: Trigger, prior: ForecastItem) -> bool:
+    def matched(trigger: Trigger, prior: ForecastItem | OutlookItem) -> bool:
         # Whether the trigger as it is now watched the version a newer forecast
-        # replaced. One whose range has passed is judged at its last moment, as a later
-        # forecast can extend a range that the poll comes after: it still tells a
-        # changed forecast from an edited trigger.
+        # replaced, which it had started. One whose range has passed is judged at its
+        # last moment, as a later forecast can extend a range that the poll comes
+        # after: it still tells a changed forecast from an edited trigger.
         at = now
         if at is not None and prior.valid_to <= at:
             at = prior.valid_to - _INSTANT
-        return _matches(trigger, prior, at, temperature_unit)
+        return _matches(trigger, prior, at, temperature_unit, today, opened=True)
 
     # A trigger that no longer delivers ends what it started, so its targets can
     # stand down. What it reports is as configured, or as remembered if it is gone.
@@ -343,14 +389,17 @@ def plan(
             item,
             reason,
             unit,
+            getattr(trigger, "day", None) if isinstance(item, OutlookItem) else None,
         )
 
     def start(trigger: Trigger, item: Item, mine: dict[str, Opened]) -> None:
         unit = _unit(trigger, temperature_unit) if isinstance(item, ForecastItem) else None
+        day = getattr(trigger, "day", None) if isinstance(item, OutlookItem) else None
         mine[item.id] = Opened(
             target=trigger.target,
             expects_end={"started", "ended"} <= set(trigger.report),
             unit=unit,
+            day=day,
         )
         say(trigger, "started", item, trigger.target, unit=unit)
 
@@ -367,12 +416,23 @@ def plan(
             opened.unit,
         )
 
+    def new_day(trigger: Trigger, item: Item, opened: Opened) -> bool:
+        return isinstance(item, OutlookItem) and opened.day != getattr(trigger, "day", None)
+
     def moved(trigger: Trigger, item: Item, opened: Opened) -> bool:
-        # Pointed at another target, or for a forecast now reporting in another unit:
-        # either way the trigger stops where it was and starts afresh.
-        if opened.target != trigger.target:
+        # Pointed at another target, for a forecast now reporting in another unit, or
+        # for an outlook now watching another day: the trigger stops where it was.
+        if opened.target != trigger.target or new_day(trigger, item, opened):
             return True
         return isinstance(item, ForecastItem) and opened.unit != _unit(trigger, temperature_unit)
+
+    def restart(trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened]) -> None:
+        # It starts again where it is pointed now, if it still watches the item there:
+        # a period of the day an outlook trigger has left must meet its new day.
+        stop(trigger, item, opened)
+        del mine[item.id]
+        if matches(trigger, item, opened=not new_day(trigger, item, opened)):
+            start(trigger, item, mine)
 
     touched = {c.item.id for c in changes}
     for trigger in active:
@@ -388,12 +448,12 @@ def plan(
             elif opened is None:
                 if matches(trigger, item):
                     start(trigger, item, mine)
-            elif not matches(trigger, item):
+            elif not matches(trigger, item, opened=True):
                 del mine[item.id]
                 prior = getattr(change, "before", None)
                 if (
-                    isinstance(item, ForecastItem)
-                    and isinstance(prior, ForecastItem)
+                    isinstance(item, ForecastItem | OutlookItem)
+                    and isinstance(prior, ForecastItem | OutlookItem)
                     and not moved(trigger, item, opened)
                     and matched(trigger, prior)
                 ):
@@ -410,8 +470,7 @@ def plan(
                 if not _same_value(change, opened.unit):
                     say(trigger, "updated", item, opened.target, unit=opened.unit)
             else:
-                stop(trigger, item, opened)
-                start(trigger, item, mine)
+                restart(trigger, item, opened, mine)
         # Items in force with no change this poll: one this trigger has not started
         # (a new, re-enabled or retargeted trigger, or one whose events now include
         # it), or one it started that it no longer watches or sends elsewhere.
@@ -422,12 +481,11 @@ def plan(
             if opened is None:
                 if matches(trigger, item):
                     start(trigger, item, mine)
-            elif not matches(trigger, item):
+            elif not matches(trigger, item, opened=True):
                 del mine[item.id]
                 stop(trigger, item, opened)
             elif moved(trigger, item, opened):
-                stop(trigger, item, opened)
-                start(trigger, item, mine)
+                restart(trigger, item, opened, mine)
         # Anything it remembers that is no longer tracked has ended without an
         # ``ended`` it could send, as when the state was emptied.
         for key in [k for k in mine if k not in tracked]:
@@ -770,9 +828,9 @@ class Sender:
         Saved before a restart, perhaps under another configuration, or waiting to be
         tried again while the alert changed: what the trigger and the alert are now
         decides. So a trigger disabled, removed, no longer reporting the transition,
-        pointed elsewhere or not watching the alert's event now starts and updates
-        nothing; the payload is still the one planned. An ``ended`` always goes, so the
-        target it started at can stand down.
+        pointed elsewhere, moved to another day or not watching the alert's event now
+        starts and updates nothing; the payload is still the one planned. An
+        ``ended`` always goes, so the target it started at can stand down.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
@@ -789,8 +847,16 @@ class Sender:
             if delivery.transition not in trigger.report
             else f"now sends to target {trigger.target}"
             if trigger.target != delivery.target
+            else f"now watches {getattr(trigger, 'day', None)}"
+            if delivery.day is not None and getattr(trigger, "day", None) != delivery.day
             else f"does not watch {getattr(item, 'event', None) or item.describe()}"
-            if not _matches(trigger, item, self._clock(), self._settings.config.units.temperature)
+            if not _matches(
+                trigger,
+                item,
+                self._clock(),
+                self._settings.config.units.temperature,
+                opened=True,
+            )
             else None
         )
         if why is None:

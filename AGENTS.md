@@ -30,7 +30,12 @@ failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
 forecast, it also looks the point up in `/points` and polls its gridpoint forecast every
 15 minutes with `If-Modified-Since` (`stormhook/forecast_poller.py`), tracks each daily
 low and high (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast`
-triggers report the same way, with its own staleness email. No other source is read.
+triggers report the same way, with its own staleness email. While an enabled trigger
+reads the SPC categorical outlook, it polls the Day 1 to 3 files every 5 minutes with
+conditional requests (`stormhook/spc_poller.py`), finds the category at the point with
+a small even-odd test (`stormhook/geometry.py`), and tracks each SPC day as an item
+(`stormhook/sources/spc_outlook.py`). Pollers besides the alerts share
+`stormhook/polled.py`. No other source is read.
 The research round is recorded in `docs/research/`. The decisions below describe what is
 to be built, not behaviour that exists; the Commands section covers what does.
 
@@ -383,7 +388,7 @@ only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 561 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
+| Test | `pytest` | 594 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux (3.15), see the branch's pull request |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

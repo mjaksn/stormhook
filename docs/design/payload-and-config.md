@@ -3,14 +3,16 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts` and `nws.forecast` triggers, `[units]` for temperature, the staleness limits
-for NWS alerts and forecasts, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
+`nws.alerts`, `nws.forecast` and categorical `spc.outlook` triggers, `[units]` for
+temperature, the staleness limits for NWS alerts and forecasts and SPC outlooks, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
 ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
 `stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
 rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
 failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
 gridpoint reader and state file (`stormhook/sources/nws_forecast.py`,
-`stormhook/forecast_poller.py`). Not built: the items for the two SPC sources.
+`stormhook/forecast_poller.py`); and the categorical `item` for `spc.outlook`
+(`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`). Not built: the
+probabilistic outlook items and `spc.md`.
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
 listed at the end. Field names and examples are still open to change until the code that
@@ -243,7 +245,26 @@ also carries a `local_date` in the location's time zone.
   after local midnight, until the Day 2 outlook is issued, so for that hour a
   probability trigger on tomorrow has nothing to read. Its state holds: nothing starts
   or ends until the Day 2 outlook arrives.
-- `previous_category` is `null` the first time the period is seen.
+- `previous_category` is `null` the first time the period is seen, and the category
+  before the last change after that; a newer issue with the same category keeps it.
+- `category` is `null` where the point is in no risk area, not even general
+  thunderstorms.
+
+A categorical trigger starts for the period of its `day`, counted from the local date at
+the point (its time zone from the NWS API's `/points`, looked up daily), once the
+category there is at least `at_least`. It updates when a later issue changes the
+category and it is still at least that, and ends with `"end_reason":
+"forecast_changed"` when a later issue lowers it below, with `"expired"` at 12Z when the
+period is over, or with `"trigger_changed"`, which includes a trigger moved to another
+day: that ends the old day's period and starts the new day's. The day is checked only
+to start: once started, tomorrow's risk is not ended at local midnight when it becomes
+today's, so a receiver's reminders run until the weather is over. The Day 1, 2 and 3
+files are polled every 5 minutes with `If-None-Match`; of two copies of one period, the
+later issue is the one taken, and an issue older than the one held, from a cache that
+is behind, is ignored. A file that cannot be fetched or read fails the poll and changes
+nothing, and so does a risk category whose area is missing, which would otherwise look
+like a downgrade; a failed daily time zone lookup keeps the zone already known. The
+state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
 
 ### `item` for `spc.md`
 
@@ -737,3 +758,7 @@ Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18 and 2026-12-19, and 
     forecast back past the threshold ends it with `forecast_changed`.
 24. **The local date needs the `tzdata` package** where the host has no time zone
     database, as on Windows.
+25. **An outlook trigger's day is checked only to start it**: what it started lasts
+    until the period is over or a later issue lowers the category below its level, so
+    tomorrow's risk is not ended at midnight when it becomes today's. A lowered
+    category ends it with `forecast_changed`, as for forecasts.

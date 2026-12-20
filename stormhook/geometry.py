@@ -1,0 +1,65 @@
+"""Whether a point lies inside a GeoJSON area, by a small even-odd test.
+
+No geometry library: shapely publishes no 32-bit arm wheel, and the SPC's polygons are
+small (the most seen was 167 vertices). The research round ran this test against live
+outlooks and found it enough: their outer rings run clockwise, the reverse of RFC 7946,
+and their rings never cross the antimeridian, neither of which the even-odd rule minds.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+
+def _ring(longitude: float, latitude: float, ring: Sequence[Any]) -> bool:
+    """Whether a ray from the point eastward crosses ``ring`` an odd number of times."""
+    inside = False
+    points = [(float(p[0]), float(p[1])) for p in ring]
+    for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1], strict=True):
+        if (y1 > latitude) != (y2 > latitude):
+            crossing = x1 + (latitude - y1) * (x2 - x1) / (y2 - y1)
+            if longitude < crossing:
+                inside = not inside
+    return inside
+
+
+def _polygon(longitude: float, latitude: float, rings: Sequence[Any]) -> bool:
+    # Every ring counts the same way, so a hole (an inner ring) takes the point out
+    # again, whichever way the rings are wound.
+    inside = False
+    for ring in rings:
+        if _ring(longitude, latitude, ring):
+            inside = not inside
+    return inside
+
+
+# The geometry types that can hold a point.
+AREAS = frozenset({"Polygon", "MultiPolygon", "GeometryCollection"})
+
+
+def is_area(geometry: Any) -> bool:
+    """Whether ``geometry`` is a GeoJSON geometry of a kind that can hold a point."""
+    return isinstance(geometry, dict) and geometry.get("type") in AREAS
+
+
+def contains(geometry: Any, longitude: float, latitude: float) -> bool:
+    """Whether the point lies inside ``geometry``, a GeoJSON geometry object.
+
+    Polygons, multipolygons and collections of them; any other geometry, or none,
+    holds no point. A point exactly on an edge may count either way. Raises
+    :class:`ValueError` for coordinates that are not pairs of numbers.
+    """
+    if not isinstance(geometry, dict):
+        return False
+    kind = geometry.get("type")
+    try:
+        if kind == "Polygon":
+            return _polygon(longitude, latitude, geometry["coordinates"])
+        if kind == "MultiPolygon":
+            return any(_polygon(longitude, latitude, p) for p in geometry["coordinates"])
+        if kind == "GeometryCollection":
+            return any(contains(g, longitude, latitude) for g in geometry.get("geometries", []))
+    except (KeyError, TypeError, IndexError, ValueError) as e:
+        raise ValueError(f"a geometry stormhook cannot read ({type(e).__name__})") from None
+    return False
