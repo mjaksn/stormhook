@@ -5,6 +5,7 @@ invented places; no test touches the network.
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
@@ -435,6 +436,11 @@ def test_the_service_reads_discussions_only_while_a_trigger_does(data_dir: Path)
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert sorted(s.source for s in service.sources) == ["nws.alerts", "spc.md"]
+    disabled = CONFIG_TOML.replace('source = "spc.md"', 'source = "spc.md"\nenabled = false')
+    (data_dir / config.CONFIG_FILE).write_text(disabled, encoding="utf-8")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert [s.source for s in service.sources] == ["nws.alerts"]
 
 
 @pytest.mark.anyio
@@ -750,6 +756,100 @@ async def test_an_old_product_still_listed_is_not_saved_again_at_every_poll(
     await poller.aclose()
     # Nothing changed, so nothing is written.
     assert writes == []
+
+
+@pytest.mark.anyio
+async def test_the_list_gives_the_servers_time_with_a_cached_copys_age() -> None:
+    api = Api(products())
+
+    def cached(request: httpx2.Request) -> httpx2.Response:
+        response = api(request)
+        response.headers["Date"] = "Fri, 04 Dec 2026 00:20:00 GMT"
+        response.headers["Age"] = "600"
+        return response
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(cached)) as client:
+        listed, served = await spc_md.fetch_list(client, contact=CONTACT)
+    assert len(listed) == len(api.products)
+    assert served == datetime(2026, 12, 4, 0, 30, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+async def test_recent_is_counted_by_the_servers_time_when_the_clock_is_wrong(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api({"aaaa-0060": (ISSUED, text())})
+
+    def dated(request: httpx2.Request) -> httpx2.Response:
+        response = api(request)
+        response.headers["Date"] = "Fri, 04 Dec 2026 00:30:00 GMT"
+        return response
+
+    # A clock two days fast, as before NTP has set it, would call every product old.
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(days=2),
+        callback_key=b"k" * 32,
+    )
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(dated)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert api.texts == ["/products/aaaa-0060"]
+    assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_an_end_delivers_the_window_a_correction_closed(
+    data_dir: Path, target: Target
+) -> None:
+    at = [NOW]
+    api = Api({"aaaa-0070": (ISSUED, text())})
+    poller = clocked_poller(data_dir, api, target, at)
+    await poller.poll_once()
+    await drain(poller.sender)
+    # A correction closes the window at 00:40Z, and the next poll comes after that.
+    corrected = text(valid="Valid 040021Z - 040040Z")
+    api.products = {"aaaa-0071": (ISSUED + timedelta(minutes=10), corrected), **api.products}
+    at[0] = datetime(2026, 12, 4, 0, 45, tzinfo=UTC)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [(b["transition"], b["item"]["valid_to"]) for b in target.bodies] == [
+        ("started", "2026-12-04T01:45:00Z"),
+        ("ended", "2026-12-04T00:40:00Z"),
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("winners", [{"2026-2484": "no time"}, [], "none"])
+async def test_a_state_file_with_winners_that_cannot_be_read_starts_from_nothing(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, winners: Any
+) -> None:
+    first = poller_for(data_dir, Api({"aaaa-0080": (ISSUED, text())}), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert state["items"] and "winners" in state
+    state["winners"] = winners
+    (data_dir / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    again = poller_for(data_dir, Api({"aaaa-0080": (ISSUED, text())}), target)
+    assert again.items == {} and again.sent == {}
+    assert "Could not read spc-md.json" in caplog.text
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    # Reported again, which is better than not at all.
+    assert [b["transition"] for b in target.bodies] == ["started", "started"]
 
 
 def test_a_newer_correction_still_open_starts_again_after_an_early_end() -> None:

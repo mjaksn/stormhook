@@ -3,9 +3,11 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts`, `nws.forecast` and `spc.outlook` triggers, `[units]` for
-temperature, the staleness limits for NWS alerts and forecasts, SPC outlooks and SPC mesoscale discussions, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
-ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
+`nws.alerts`, `nws.forecast`, `spc.outlook` and `spc.md` triggers, `[units]` for
+temperature, the staleness limits for NWS alerts and forecasts, SPC outlooks and SPC
+mesoscale discussions, the email settings and `[callbacks]` are acted on yet; the `item`
+for `nws.alerts`, with its identity and ending rules and the alert state files
+(`stormhook/sources/nws_alerts.py`,
 `stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
 rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
 failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
@@ -250,14 +252,14 @@ also carries a `local_date` in the location's time zone.
   its intensity file (`day{1,2}otlk_torn` and `day{1,2}otlk_cigtorn`, and likewise for
   wind and hail), fetched only for the hazards an enabled trigger reads or one has
   started. The two files are written separately, so they are read together only once
-  they agree on the issue time; until then the hazard keeps what it held. A hazard
+  they agree on the issue time; until then that day keeps what it held. A hazard
   whose files fail or keep disagreeing holds up neither the categorical outlook nor the
   other hazards, and makes the source stale only once it has gone longer than
   `spc_outlook_minutes` without a good read; the all-clear then says when its files
   were last read, not when the last poll was. Until its files are read again, a start
-  for it saved before a restart, or waiting to be tried again, is not sent. Outside
-  every area the percent is 0 and the group `null`. An update is a new percent or
-  group.
+  for it saved before a restart is not sent; one already being tried again still goes,
+  on the figures read moments before. Outside every area the percent is 0 and the group
+  `null`. An update is a new percent or group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general
