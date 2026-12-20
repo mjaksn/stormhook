@@ -307,17 +307,17 @@ Watch Issuance...NN percent` line. The research round did not confirm that line'
 wording, a longitude west of 100 W or the list's address live, so all three want
 checking against the live API before this is relied on. Texts are fetched four at a
 time, so a slow one holds up only its own slot. A text that fails to fetch is logged
-once and tried again at the next poll. Until it is read it may be a correction of any
-discussion issued before it, so those are left as they are, still ending when their
-windows close; the rest go on. One that fails for longer than `spc_md_minutes` makes the
-source stale. One that cannot be read is logged once. A discussion whose area holds the
-point starts, and ends as `expired` when its window closes. A corrected discussion is a
-new product under the same number, and the newest one decides: a correction that changes
-the discussion is an `updated`, one that moves its area off the point ends it as `gone`,
-one that lowers its watch probability below a trigger's minimum ends it for that trigger
-with `forecast_changed`, and the window it gives is the one the discussion expires by,
-so a correction can keep it open past the end first given. The state file is
-`spc-md.json`.
+once and tried again at the next poll, without holding up the rest; one that fails for
+longer than `spc_md_minutes` makes the source stale. One that cannot be read is logged
+once. A discussion whose area holds the point starts, and ends as `expired` when its
+window closes. A corrected discussion is a new product under the same number, and the
+newest one decides: a correction that changes the discussion is an `updated`, one that
+moves its area off the point ends it as `gone`, one that lowers its watch probability
+below a trigger's minimum ends it for that trigger with `forecast_changed`, and the
+window it gives is the one the discussion expires by, so a correction can keep it open
+past the end first given. The newest one stays the one that decides across a restart,
+even before its text is fetched again: the state file, `spc-md.json`, keeps when the
+newest product read for each discussion was issued, whether it covers the point or not.
 
 ### `item` for `nws.forecast`
 

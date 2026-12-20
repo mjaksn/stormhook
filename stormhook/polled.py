@@ -465,12 +465,14 @@ class PolledSource(ABC):
                 raise data
             if data.get("version") != STATE_VERSION:
                 raise ValueError("unknown version")
-            return (
+            loaded = (
                 {k: self.item_type.model_validate(v) for k, v in data["items"].items()},
                 {k: _ENDED.validate_python(v) for k, v in data.get("ended", {}).items()},
                 [Delivery.model_validate(d) for d in data.get("outbox", [])],
                 _SENT.validate_python(data.get("sent", {})),
             )
+            self.restore(data)
+            return loaded
         except (
             OSError,
             ValueError,
@@ -498,8 +500,17 @@ class PolledSource(ABC):
             # Target ids, never URLs.
             "outbox": [d.model_dump(mode="json") for d in self.sender.pending],
             "sent": _SENT.dump_python(self.sent, mode="json"),
+            **self.extra_state(),
         }
         return json.dumps(state, indent=2) + "\n"
+
+    def extra_state(self) -> dict[str, Any]:
+        """Return what a source keeps in its state file besides the shared fields."""
+        return {}
+
+    def restore(self, data: Mapping[str, Any]) -> None:
+        """Take back what :meth:`extra_state` saved; raise if it cannot be read."""
+        return None
 
     def _write(self, text: str) -> None:
         # Private, like the alert state: it is weather at the home.

@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx2
+from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import Settings, SpcMdTrigger, Trigger
@@ -36,6 +38,8 @@ LOOK_BACK = timedelta(hours=12)
 # polite client of the NWS API.
 TEXT_FETCHES = 4
 NAME = "SPC mesoscale discussions"
+
+_WHEN: TypeAdapter[AwareDatetime] = TypeAdapter(AwareDatetime)
 
 
 def has_unfinished(data_dir: Path, settings: Settings) -> bool:
@@ -73,8 +77,10 @@ class SpcMdPoller(PolledSource):
         # Products whose text could not be fetched, logged once until it can be: since
         # when (monotonic), and the last good poll then, for the staleness email.
         self._failing: dict[str, tuple[float, datetime | None]] = {}
-        # When each listed product whose text is still unread was issued: see compare.
-        self._unread: list[datetime] = []
+        # Per discussion key, when the newest product read for it was issued, whether
+        # it covers the point or not. Saved, so after a restart an older product read
+        # before the newest one's text is fetched again does not decide: see compare.
+        self._winners: dict[str, datetime] = {}
         super().__init__(
             settings,
             data_dir,
@@ -154,9 +160,21 @@ class SpcMdPoller(PolledSource):
         keep = {entry.product for entry in listed}
         self._read = {k: v for k, v in self._read.items() if k in keep}
         self._unreadable &= keep
-        self._failing = {k: v for k, v in self._failing.items() if k in keep}
-        self._unread = [e.issued for e in listed if e.product in self._failing]
+        # Nor is a product too old to be fetched counted as failing, which would keep
+        # the source stale until it left the list.
+        recent = {e.product for e in listed if newest is None or e.issued >= newest - LOOK_BACK}
+        self._failing = {k: v for k, v in self._failing.items() if k in recent}
+        if newest is not None:
+            self._winners = {k: v for k, v in self._winners.items() if v >= newest - LOOK_BACK}
         return served
+
+    def extra_state(self) -> dict[str, Any]:
+        """Return the newest product's issue time per discussion, for the state file."""
+        return {"winners": {k: v.isoformat() for k, v in self._winners.items()}}
+
+    def restore(self, data: Mapping[str, Any]) -> None:
+        """Take back the newest product's issue time per discussion."""
+        self._winners = {k: _WHEN.validate_python(v) for k, v in data.get("winners", {}).items()}
 
     async def _fetch_text(self, entry: spc_md.Listed, slots: asyncio.Semaphore) -> None:
         """Fetch and read one discussion's text, once a slot is free."""
@@ -183,24 +201,27 @@ class SpcMdPoller(PolledSource):
     def compare(self, now: datetime) -> Compared:
         """Compare the discussions covering the point with those held.
 
-        Where a discussion was corrected, the newest product under its key decides. A
-        product's discussion is known only once its text is read, so while a text
-        issued after a discussion's newest product read is still unread, that may be
-        its correction: the discussion is left as it is, still ending when its window
-        closes, rather than set back to an older version after a restart, or started
-        again from one a correction since moved off the point.
+        Where a discussion was corrected, the newest product under its key decides,
+        even across a restart: a product older than the newest one read for its key
+        before, whose text may not be fetched again yet, is not taken. So a correction
+        is not set back to the original, nor a discussion a correction moved off the
+        point started again from it.
         """
         newest: dict[str, tuple[datetime, DiscussionItem | None]] = {}
         for issued, key, item in sorted(self._read.values(), key=lambda read: read[0]):
             newest[key] = (issued, item)
-        latest_unread = max(self._unread, default=None)
         current: dict[str, DiscussionItem] = {}
         withdrawn: set[str] = set()
         for key, (issued, item) in newest.items():
-            if latest_unread is not None and latest_unread > issued:
+            won = self._winners.get(key)
+            if won is not None and won > issued:
                 if key in self.items:
                     current[key] = self.items[key]
-            elif item is None:
+                continue
+            if won != issued:
+                self._winners[key] = issued
+                self._unsaved = True
+            if item is None:
                 withdrawn.add(key)
             else:
                 current[key] = item

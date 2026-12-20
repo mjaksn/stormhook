@@ -623,3 +623,55 @@ async def test_a_text_that_keeps_failing_makes_the_source_stale(
     await poller.poll_once()
     await poller.aclose()
     assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_a_later_failing_text_does_not_hold_up_a_new_discussion(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api(
+        {
+            "aaaa-0021": (ISSUED + timedelta(minutes=1), text(2490)),
+            "aaaa-0020": (ISSUED, text()),
+        }
+    )
+    api.failing.add("aaaa-0021")
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [b["item"]["number"] for b in target.bodies] == [2484]
+
+
+@pytest.mark.anyio
+async def test_a_failing_text_too_old_to_fetch_no_longer_counts(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    api = Api({"aaaa-0030": (ISSUED, text())})
+    api.failing.add("aaaa-0030")
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    assert poller.stale
+    # A discussion thirteen hours newer is listed: the failing one is no longer fetched,
+    # so it no longer keeps the source stale while it stays in the list.
+    api.products["aaaa-0031"] = (ISSUED + timedelta(hours=13), text(2499))
+    await poller.poll_once()
+    await poller.aclose()
+    assert not poller.stale
