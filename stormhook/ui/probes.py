@@ -83,9 +83,11 @@ class Probes:
         """Return a test by its id, if it is still remembered."""
         return self._probes.get(probe_id)
 
-    def start(self, trigger: Trigger, settings: Settings, history: History | None) -> Probe:
-        """Start a test of ``trigger``'s target and return it at once."""
+    def start(self, trigger: Trigger, settings: Settings, history: History | None) -> Probe | None:
+        """Start a test of ``trigger``'s target and return it, or None if too many run."""
         self._prune()
+        if len(self._probes) >= KEEP:
+            return None
         probe = Probe(
             id=secrets.token_urlsafe(12),
             trigger=trigger.id,
@@ -123,24 +125,38 @@ class Probes:
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
     def _waiting(self, token: str) -> Probe | None:
+        if not token.isascii():
+            # Never one of ours, and compare_digest refuses to compare it.
+            return None
+        now = self._monotonic()
         for probe in self._probes.values():
             if (
                 probe.token is not None
                 and probe.state == "waiting"
                 and secrets.compare_digest(probe.token, token)
+                and now < probe.deadline
             ):
                 return probe
         return None
 
     def _prune(self) -> None:
+        """Forget finished tests: those shown long enough, then the oldest, to make room.
+
+        A test still under way is never forgotten, since its callback would then be
+        turned away.
+        """
         now = self._monotonic()
         for probe_id, probe in list(self._probes.items()):
             if probe.ended is not None and now - probe.ended > SHOWN_SECONDS:
                 del self._probes[probe_id]
-        while len(self._probes) >= KEEP:
-            del self._probes[next(iter(self._probes))]
+        finished = [i for i, p in self._probes.items() if p.finished]
+        while len(self._probes) >= KEEP and finished:
+            del self._probes[finished.pop(0)]
 
     def _finish(self, probe: Probe, state: State, message: str) -> None:
+        if probe.finished:
+            # The first answer stands: a callback can come before the response does.
+            return
         probe.state = state
         probe.message = message
         probe.token = None
@@ -235,7 +251,9 @@ class Probes:
             "the automation to call back…"
         )
         try:
-            await asyncio.wait_for(probe.done.wait(), timeout=wait)
+            # What is left of the wait the payload's expires_at announced.
+            left = max(0.0, probe.deadline - self._monotonic())
+            await asyncio.wait_for(probe.done.wait(), timeout=left)
         except TimeoutError:
             self._finish(
                 probe,

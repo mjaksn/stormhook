@@ -4,11 +4,11 @@
 <h1>Triggers</h1>
 {% for t in triggers %}
 <section class="card {% if not t.enabled %}off{% endif %}">
-  <h2><a href="/triggers/{{ t.id }}">{{ t.name }}</a> {% if not t.enabled %}<span class="muted">off</span>{% endif %}</h2>
+  <h2><a href="/triggers/{{ t.id }}/edit">{{ t.name }}</a> {% if not t.enabled %}<span class="muted">off</span>{% endif %}</h2>
   <p>{{ t.kind }}: {{ t.what }}</p>
   <p class="muted">Reports {{ t.report }} to {{ t.target }}{% if t.expect_callback %}, and expects a callback{% endif %}.</p>
   <div class="actions">
-    <a href="/triggers/{{ t.id }}" class="button secondary">Change</a>
+    <a href="/triggers/{{ t.id }}/edit" class="button secondary">Change</a>
     <form method="post" action="/triggers/{{ t.id }}/enabled" class="inline">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="enabled" value="{{ 'false' if t.enabled else 'true' }}">

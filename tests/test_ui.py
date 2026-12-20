@@ -501,7 +501,7 @@ async def test_a_target_url_is_masked_on_every_page(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
     client, _, _ = session
-    for path in ("/", "/settings", "/targets", "/triggers", "/triggers/tornado", "/history"):
+    for path in ("/", "/settings", "/targets", "/triggers", "/triggers/tornado/edit", "/history"):
         page = (await client.get(path)).text
         assert "made-up-webhook-id" not in page, path
     assert "http://192.0.2.20:8123/…wxyz" in (await client.get("/targets")).text
@@ -625,7 +625,7 @@ async def test_each_kind_of_trigger_is_saved_as_the_loader_reads_it(
     assert saved_trigger.items() >= expected.items()
     assert saved_trigger["report"] == ["started", "ended"]
     config.load(data_dir)
-    page = await client.get("/triggers/new-one")
+    page = await client.get("/triggers/new-one/edit")
     assert page.status_code == 200
     assert 'name="existing" value="1"' in page.text
 
@@ -1070,3 +1070,144 @@ def test_saves_after_a_restart_use_that_start_s_event_loop(data_dir: Path) -> No
     assert asyncio.run(two_saves(ui_for(data_dir))) == [200, 200, 200]
     (data_dir / config.SECRETS_FILE).write_text(SECRETS, encoding="utf-8")
     assert asyncio.run(two_saves(ui_for(data_dir))) == [200, 200, 200]
+
+
+# Fixes from the review on the pull request
+
+
+@pytest.mark.anyio
+async def test_a_trigger_named_new_can_still_be_edited(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    await client.post("/triggers", data=trigger_form(token, "spc.md", "new"))
+    page = await client.get("/triggers/new/edit")
+    assert 'name="existing" value="1"' in page.text
+
+
+@pytest.mark.anyio
+async def test_a_threshold_survives_saving_the_form_again(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    form = trigger_form(
+        token,
+        "nws.forecast",
+        "f",
+        metric="min_temperature",
+        direction="below",
+        threshold="32.00001",
+        within_hours="24",
+    )
+    await client.post("/triggers", data=form)
+    assert 'value="32.00001"' in (await client.get("/triggers/f/edit")).text
+
+
+@pytest.mark.anyio
+async def test_wrong_current_passwords_sent_together_are_held_back(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, "current": "wrong", "password": "x" * 12, "again": "x" * 12}
+    answers = await asyncio.gather(*(client.post("/account", data=form) for _ in range(12)))
+    codes = [a.status_code for a in answers]
+    assert codes.count(400) == auth.FREE_TRIES
+    assert codes.count(429) == 12 - auth.FREE_TRIES
+
+
+class Callback:
+    """A receiver that calls back from inside its own request, before it answers."""
+
+    def __init__(self, app: Any, body: dict[str, str] | None = None) -> None:
+        """Call back to ``app`` with ``body``."""
+        self.app = app
+        self.body = body
+        self.paths: list[str] = []
+
+    async def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path = json.loads(request.content)["delivery"]["callback"]["url"].removeprefix(BASE_URL)
+        self.paths.append(path)
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=self.app), base_url="http://stormhook.test"
+        ) as back:
+            await back.post(path, json=self.body)
+        return httpx2.Response(200)
+
+
+@pytest.mark.anyio
+async def test_a_failure_called_back_before_the_answer_stands(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    app = create_app(None, ui=ui)
+    receiver = Callback(app, {"status": "failed", "reason": "Speaker offline"})
+    ui.probes = Probes(client=httpx2.AsyncClient(transport=httpx2.MockTransport(receiver)))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://stormhook.test"
+    ) as client:
+        token = csrf_of(await client.get("/setup"))
+        await client.post(
+            "/setup", data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD}
+        )
+        response = await client.post("/triggers/tornado/test", data={"csrf": token})
+        result = await probe_result(client, response)
+    assert result == "The automation called back to say it failed: Speaker offline"
+
+
+def probe_waiting(probes: Probes, now: list[float]) -> tuple[str, Any]:
+    from stormhook.ui.probes import Probe
+
+    probe = Probe(id="p", trigger="t", trigger_name="T", target="ha")
+    probe.state, probe.token, probe.deadline = "waiting", "a" * 43, now[0] + 30
+    probes._probes[probe.id] = probe
+    return probe.token, probe
+
+
+def test_a_test_callback_after_its_deadline_or_not_ascii_is_turned_away() -> None:
+    now = [100.0]
+    probes = Probes(monotonic=lambda: now[0])
+    token, probe = probe_waiting(probes, now)
+    assert not probes.takes("é" * 43)
+    assert probes.takes(token)
+    now[0] += 31
+    assert not probes.receive(token, "succeeded", None)
+    assert not probe.finished
+
+
+@pytest.mark.anyio
+async def test_a_test_still_waiting_is_never_forgotten_to_make_room(data_dir: Path) -> None:
+    from stormhook.ui import probes as module
+
+    now = [0.0]
+    probes = Probes(monotonic=lambda: now[0])
+    token, _ = probe_waiting(probes, now)
+    settings = config.load(data_dir)
+    trigger = settings.config.triggers[1]
+    started = []
+    for _ in range(module.KEEP):
+        started.append(probes.start(trigger, settings, None))
+        await asyncio.sleep(0)
+    assert probes.takes(token)
+    assert started[-1] is None or probes.get("p") is not None
+    await probes.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_delivery_s_history_entry_says_how_its_callback_ended(tmp_path: Path) -> None:
+    from test_delivery import delivery
+
+    history = History(tmp_path)
+    for n in ("one", "two", "three"):
+        history.delivery(delivery(id=f"dlv_{n}"), "Sent; waiting for the automation", "sent")
+    history.settle("dlv_one", "Sent; no callback came in time", "failed")
+    history.settle("dlv_two", "Sent, and the automation called back", "sent")
+    outcomes = {e.delivery: (e.outcome, e.result) for e in history.entries}
+    assert outcomes["dlv_one"] == ("Sent; no callback came in time", "failed")
+    assert outcomes["dlv_two"] == ("Sent, and the automation called back", "sent")
+    assert outcomes["dlv_three"][0] == "Sent; waiting for the automation"
+    await history.aclose()
+
+
+def test_the_service_s_callbacks_report_to_its_history(tmp_path: Path) -> None:
+    from stormhook.service import Service
+
+    service = Service(config.load(tmp_path), tmp_path, callback_key=b"k" * 32)
+    assert service.callbacks.history is service.history

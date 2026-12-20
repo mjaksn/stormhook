@@ -52,6 +52,8 @@ class Entry(BaseModel):
     # a start for weather that ended before it could go.
     result: Result
     test: bool = False
+    # The delivery's id, so its callback can say how the wait ended.
+    delivery: str | None = None
 
 
 _ENTRIES = TypeAdapter(list[Entry])
@@ -71,6 +73,8 @@ class History:
         self._entries: deque[Entry] = deque(self._load(), maxlen=LIMIT)
         self._saving: asyncio.Task[None] | None = None
         self._dirty = False
+        # One write at a time, so an older one cannot land after a newer one.
+        self._writing = asyncio.Lock()
 
     @property
     def entries(self) -> list[Entry]:
@@ -89,12 +93,26 @@ class History:
                 about=delivery.item.describe(),
                 outcome=outcome,
                 result=result,
+                delivery=delivery.id,
             )
         )
+
+    def settle(self, delivery: str, outcome: str, result: Result) -> None:
+        """Say how a delivery's wait for its callback ended, on its entry."""
+        for index, entry in enumerate(self._entries):
+            if entry.delivery == delivery:
+                self._entries[index] = entry.model_copy(
+                    update={"outcome": outcome, "result": result}
+                )
+                self._touched()
+                return
 
     def add(self, entry: Entry) -> None:
         """Record ``entry`` as the newest, and save soon."""
         self._entries.appendleft(entry)
+        self._touched()
+
+    def _touched(self) -> None:
         self._dirty = True
         try:
             loop = asyncio.get_running_loop()
@@ -110,19 +128,23 @@ class History:
 
     async def flush(self) -> None:
         """Write what is not saved yet."""
-        # Again while entries came in during the write, whose own save saw it under
-        # way and scheduled none.
-        while self._dirty:
-            self._dirty = False
-            text = _ENTRIES.dump_json(list(self._entries), indent=1).decode("utf-8") + "\n"
-            try:
-                await asyncio.to_thread(write_atomic, self._path, text, private=True)
-            except OSError as e:
-                log.warning("Could not save %s (%s)", FILE, type(e).__name__)
-                return
+        async with self._writing:
+            # Again while entries came in during the write, whose own save saw it under
+            # way and scheduled none.
+            while self._dirty:
+                self._dirty = False
+                text = _ENTRIES.dump_json(list(self._entries), indent=1).decode("utf-8") + "\n"
+                try:
+                    await asyncio.to_thread(write_atomic, self._path, text, private=True)
+                except OSError as e:
+                    log.warning("Could not save %s (%s)", FILE, type(e).__name__)
+                    return
 
     async def aclose(self) -> None:
-        """Save what is left, before the process stops or starts again."""
+        """Save what is left, before the process stops or starts again.
+
+        A write under way finishes first: cancelling its task would not stop the thread.
+        """
         task = self._saving
         if task is not None and not task.done():
             task.cancel()

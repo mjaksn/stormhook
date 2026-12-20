@@ -668,7 +668,8 @@ def _values(trigger: Any) -> dict[str, Any]:
     if values.get("source") == "nws.forecast":
         values["direction"] = "below" if trigger.below is not None else "above"
         threshold = trigger.below if trigger.below is not None else trigger.above
-        values["threshold"] = f"{threshold:g}"
+        # Exact, so saving the form again keeps the threshold as it was.
+        values["threshold"] = str(int(threshold)) if threshold.is_integer() else repr(threshold)
     return values
 
 
@@ -697,7 +698,7 @@ async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
     return _page(request, "trigger.html", _edit_context(settings, kind, DEFAULTS, new=True))
 
 
-@router.get("/triggers/{trigger_id}", response_class=HTMLResponse)
+@router.get("/triggers/{trigger_id}/edit", response_class=HTMLResponse)
 async def edit_trigger(request: Request, trigger_id: str) -> Response:
     """One trigger, to change."""
     settings = _load(request)
@@ -782,11 +783,15 @@ async def change_password(request: Request) -> Response:
     form = await _form(request)
     ui = _ui(request)
     who = _who(request)
-    if (wait := ui.throttle.wait(who)) > 0:
-        return _page(
-            request, "account.html", {"nav": "account", "problem": _wait_message(wait)}, status=429
-        )
-    async with _ui(request).saving:
+    async with ui.saving:
+        # Inside the lock, so tries waiting on it are held back once earlier ones fail.
+        if (wait := ui.throttle.wait(who)) > 0:
+            return _page(
+                request,
+                "account.html",
+                {"nav": "account", "problem": _wait_message(wait)},
+                status=429,
+            )
         settings = _load(request)
         _signed_in_or_403(request, settings)
         stored = _password_hash(settings)
@@ -835,6 +840,8 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
         raise HTTPException(404, "No such trigger.")
     ui = _ui(request)
     probe = ui.probes.start(trigger, settings, ui.history)
+    if probe is None:
+        return _page(request, "_probe.html", {"probe": None, "busy": True})
     # Let the request go, so a receiver that answers at once is shown at once.
     await asyncio.sleep(0)
     return _page(request, "_probe.html", {"probe": probe})

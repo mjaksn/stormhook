@@ -119,6 +119,7 @@ class Service:
         self.callbacks.event_clock = self.clock.now
         # Every source's outcomes, newest first, for the settings UI.
         self.history = History(data_dir)
+        self.callbacks.history = self.history
         self.sources: list[Source] = []
         self._unpolled_started = False
 
