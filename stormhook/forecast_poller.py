@@ -24,7 +24,7 @@ from stormhook.config import NwsForecastTrigger, Settings, Trigger
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
 from stormhook.service import Service
 from stormhook.sources import nws_forecast
-from stormhook.sources.nws_forecast import ForecastItem, Grid, GridMoved
+from stormhook.sources.nws_forecast import FetchError, ForecastItem, Grid, GridMoved
 
 STATE_FILE = "nws-forecast.json"
 # The point the state was kept for, beside it, owner-only like nws-alerts.point.
@@ -66,6 +66,10 @@ class ForecastPoller(PolledSource):
     ) -> None:
         """Set up as :class:`stormhook.polled.PolledSource` does."""
         self._grid: Grid | None = None
+        # The cell last looked up, kept when a gridpoint that has moved clears _grid,
+        # to tell another cell from the same one. In memory only: it places the home.
+        self._cell: str | None = None
+        self._lookup_warned = False
         self._looked_up = 0.0
         self._last_modified: str | None = None
         self._skipped: list[str] = []
@@ -95,6 +99,46 @@ class ForecastPoller(PolledSource):
         """The configured limit for forecasts."""
         return self._settings.config.staleness.nws_forecast_minutes
 
+    async def _look_up(self, known: Grid | None) -> Grid:
+        """Look the point up, and start afresh on its forecast if the cell is another.
+
+        A lookup that fails while a gridpoint is ``known`` returns that one, since the
+        daily lookup only checks for a move that happens about twice a year, and is
+        tried again at the next poll. With none known, the failure is the poll's.
+        """
+        try:
+            grid = await nws_forecast.fetch_point(
+                self.client,
+                latitude=self.latitude,
+                longitude=self.longitude,
+                contact=self.contact,
+                deadline=DEADLINE_SECONDS,
+            )
+        except FetchError as e:
+            if known is None:
+                raise
+            if not self._lookup_warned:
+                # The text of a FetchError is built here and quotes no URL.
+                self.log.warning(
+                    "Could not look the point up again (%s); reading the gridpoint already known",
+                    e,
+                )
+            self._lookup_warned = True
+            return known
+        self._lookup_warned = False
+        self._looked_up = self._monotonic()
+        # A new cell's forecast is a new document.
+        self._last_modified = None
+        if self._cell is not None and grid.url != self._cell:
+            # And it may be older than the one held, which is another office's: it is
+            # not a copy from a cache that is behind. The cell is never saved, so one
+            # that moved while stormhook was stopped is not seen here; its forecast is
+            # read once it is newer than the one held.
+            self._newest = None
+        self._cell = grid.url
+        self._grid = grid
+        return grid
+
     async def fetch(self) -> datetime | None:
         """Look the point up if due, then fetch the gridpoint if it has changed.
 
@@ -102,18 +146,9 @@ class ForecastPoller(PolledSource):
         no news, so values do not flip back and then forward again.
         """
         self._current = None
-        if self._grid is None or self._monotonic() - self._looked_up > LOOKUP_SECONDS:
-            self._grid = await nws_forecast.fetch_point(
-                self.client,
-                latitude=self.latitude,
-                longitude=self.longitude,
-                contact=self.contact,
-                deadline=DEADLINE_SECONDS,
-            )
-            self._looked_up = self._monotonic()
-            # A new cell's forecast is a new document.
-            self._last_modified = None
         grid = self._grid
+        if grid is None or self._monotonic() - self._looked_up > LOOKUP_SECONDS:
+            grid = await self._look_up(grid)
         try:
             fetched = await nws_forecast.fetch_grid(
                 self.client,

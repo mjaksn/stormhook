@@ -717,6 +717,114 @@ async def test_a_moved_gridpoint_is_looked_up_again(data_dir: Path, target: Targ
     assert "If-Modified-Since" not in api.requests[-1].headers
 
 
+# Another cell that does not exist, whose office last issued earlier than the first's.
+OTHER_GRID_URL = "https://api.weather.gov/gridpoints/YYY/1,2"
+OTHER_POINT_BODY = {
+    "properties": {"forecastGridData": OTHER_GRID_URL, "timeZone": "America/Chicago"}
+}
+NIGHT = "2026-12-06T01:00:00+00:00/PT14H"
+A_DAY = 24 * 60 * 60.0
+
+
+def one_night(value: float, updated: str) -> dict[str, Any]:
+    return grid_body(lows=[(NIGHT, value)], highs=[], updated=updated)
+
+
+def ticking(data_dir: Path, ticks: list[float]) -> Service:
+    return Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_new_cell_is_read_though_its_forecast_is_the_older(
+    data_dir: Path, target: Target
+) -> None:
+    old = one_night(29, "2026-12-05T21:00:00+00:00")
+    new = one_night(20, "2026-12-05T18:00:00+00:00")
+    api = Api(ok(old), lambda request: httpx2.Response(301), ok(new))
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    with pytest.raises(GridMoved):
+        await poller.poll_once()
+    await poller.poll_once()
+    await poller.aclose()
+    assert poller.items["min_temperature/2026-12-06"].value("F") == 20
+    # And after a restart, when the cell is no longer known to have moved.
+    again = poller_for(data_dir, Api(ok(new)), target)
+    await again.poll_once()
+    await again.aclose()
+    assert again.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
+async def test_a_daily_lookup_that_names_another_cell_reads_its_forecast(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    api = Api(
+        ok(one_night(29, "2026-12-05T21:00:00+00:00")),
+        ok(one_night(20, "2026-12-05T18:00:00+00:00")),
+    )
+    poller = poller_for(data_dir, api, target, service=ticking(data_dir, ticks))
+    await poller.poll_once()
+    ticks[0] = A_DAY + 60
+    api.point_answer = lambda request: httpx2.Response(200, json=OTHER_POINT_BODY)
+    await poller.poll_once()
+    await poller.aclose()
+    assert api.lookups == 2
+    assert api.requests[-1].url == OTHER_GRID_URL
+    assert poller.items["min_temperature/2026-12-06"].value("F") == 20
+
+
+@pytest.mark.anyio
+async def test_a_daily_lookup_that_fails_keeps_the_gridpoint_already_known(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    ticks = [0.0]
+    api = Api(ok(grid_body()))
+    poller = poller_for(data_dir, api, target, service=ticking(data_dir, ticks))
+    await poller.poll_once()
+    ticks[0] = A_DAY + 60
+    api.point_answer = lambda request: httpx2.Response(500)
+    await poller.poll_once()
+    await poller.poll_once()
+    # Each poll tried the lookup again and still asked the gridpoint.
+    assert api.lookups == 3
+    assert [r.url for r in api.requests[-2:]] == [
+        httpx2.URL(f"https://api.weather.gov/points/{LATITUDE},{LONGITUDE}"),
+        httpx2.URL(GRID_URL),
+    ]
+    # Said once, with nothing that places the home.
+    said = [r.getMessage() for r in caplog.records if "look the point up" in r.getMessage()]
+    assert len(said) == 1 and "HTTP 500" in said[0]
+    for secret in ("ZZZ", "12,34", "35.2226", "-97.4395", "/points", CONTACT):
+        assert secret not in caplog.text
+    api.point_answer = lambda request: httpx2.Response(200, json=POINT_BODY)
+    await poller.poll_once()
+    ticks[0] += 60
+    await poller.poll_once()
+    await poller.aclose()
+    # Found again, so not asked for at the poll after.
+    assert api.lookups == 4
+
+
+@pytest.mark.anyio
+async def test_a_first_lookup_that_fails_fails_the_poll(data_dir: Path, target: Target) -> None:
+    api = Api(ok(grid_body()))
+    api.point_answer = lambda request: httpx2.Response(500)
+    poller = poller_for(data_dir, api, target)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert api.lookups == len(api.requests) == 1
+
+
 @pytest.mark.anyio
 async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Target) -> None:
     first = poller_for(data_dir, Api(ok(grid_body())), target)
@@ -729,6 +837,59 @@ async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Targ
     await again.aclose()
     # One start only, not a second at the restart.
     assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+# The night of the 6th in grid_body() runs from 01:00Z to 15:00Z.
+NIGHT_ENDING = datetime(2026, 12, 6, 14, 58, 30, tzinfo=UTC)
+NIGHT_OVER = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+async def test_a_start_tried_again_after_its_range_still_goes_before_its_end(
+    data_dir: Path, target: Target
+) -> None:
+    clock = [NIGHT_ENDING]
+
+    async def past_the_range(seconds: float) -> None:
+        clock[0] = NIGHT_OVER
+
+    target.refuse()
+    poller = ForecastPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service_for(data_dir, lambda: clock[0]),
+        client=client(Api(ok(grid_body()))),
+        delivery_client=client_for(target),
+        sleep=past_the_range,
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # The refused try, then the start again and the end: never an end alone.
+    sent = [(b["transition"], b["item"].get("end_reason")) for b in target.bodies]
+    assert sent == [("started", None), ("started", None), ("ended", "expired")]
+
+
+@pytest.mark.anyio
+async def test_a_start_that_may_have_arrived_goes_again_after_its_range(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Api(ok(grid_body())), target)
+    await first.poll_once()
+    await first.aclose()
+    # As a try that timed out before the restart leaves it: it may have arrived.
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    (saved,) = state["outbox"]
+    saved.update(in_flight=True, attempts=1)
+    (data_dir / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    again = poller_for(data_dir, Api(), target, now=lambda: NIGHT_OVER)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    sent = [(b["transition"], b["item"].get("end_reason")) for b in target.bodies]
+    assert sent == [("started", None), ("ended", "expired")]
 
 
 @pytest.mark.anyio
