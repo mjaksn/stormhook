@@ -68,12 +68,12 @@ with an error if the server never starts. The answer also counts `failed_deliver
 `missed_callbacks` and, with email set up, `failed_emails`; none of them changes the
 status.
 
-Alerts are judged by the system clock. A Raspberry Pi has no clock of its own until
-NTP first syncs, so once the system clock is more than five minutes from the time a
-source's server gives with its answer, the NWS API's or the SPC's, stormhook uses the
-server's time instead and logs a warning, and it trusts the system clock again only
-once the two agree within a minute. The time alerts are judged by never steps back by
-five minutes or less, so trading one clock for the other cannot put an alert that has
-just ended back in force; a larger step back, a clock put right, is followed. Each
-delivery's `sent_at`, and a callback's deadline, are stamped by the same time. Both
-hold while stormhook runs; a restart starts from the system clock again.
+What every source gives is judged by the system clock. A Raspberry Pi has no clock of
+its own until NTP first syncs, so once the system clock is more than five minutes from
+the time a source's server gives with its answer, the NWS API's or the SPC's, stormhook
+uses the server's time instead and logs a warning, and it trusts the system clock again
+only once the two agree within a minute. The time judged by never steps back by five
+minutes or less, so trading one clock for the other cannot put an alert that has just
+ended back in force; a larger step back, a clock put right, is followed. Each delivery's
+`sent_at`, and a callback's deadline, are stamped by the same time. Both hold while
+stormhook runs; a restart starts from the system clock again.

@@ -353,8 +353,10 @@ crosses the threshold back and forth before the night does give a start each tim
 crosses back past it, with a `forecast_changed` end between. A copy of the gridpoint
 older than the forecast held, as a cache can serve, is ignored. A `started` refused
 until its range has ended is still sent on its next try, and its `ended` follows it, if
-that try comes before the next poll; once a poll has queued its `ended`, the two are
-dropped together, as for an alert.
+the trigger reports `ended` and that try comes before the next poll; once a poll has
+queued its `ended`, the two are dropped together, as for an alert. Where the trigger
+reports no `ended`, the late `started` is dropped: nothing would follow it, and alone it
+would be an alarm for a night that is over.
 
 A forecast with no low that can be read, or no high, while an enabled trigger reads
 that one, fails the poll and changes nothing: the gridpoint always carries a week of
@@ -364,17 +366,19 @@ counts towards staleness like any other failed fetch.
 The point is looked up at the first poll, again daily, and again when the gridpoint
 answers 301 or 404; the gridpoint is fetched every 15 minutes with `If-Modified-Since`,
 and a 304 counts as a good fetch. Neither URL is logged. The state file,
-`nws-forecast.json`, holds the items, those recently ended, the deliveries not yet made
-and what each trigger has started. `nws-forecast.point` holds the point the state was
-kept for and, on a second line, the grid cell whose forecast it holds; both files are
-owner-only, and the cell is written nowhere else. With it, a forecast from another
-cell is read though it is the older of the two, whether the point moved cell while
-stormhook ran or while it was stopped; without it, the new cell's forecast would be
-taken for a stale copy until its office issued a newer one. The forecast is polled only
-while an enabled trigger reads it, or until it has finished what the state file holds
-for a trigger disabled or removed while stormhook was stopped, so that trigger still
-ends what it started, and has saved that it did. Then it stops fetching, and no longer
-counts towards `/health` or the staleness email.
+`nws-forecast.json`, holds the items, those recently ended, the deliveries not yet made,
+what each trigger has started, and when the newest forecast taken was updated: an item
+the forecast no longer lists may have been kept from another cell, whose time may be the
+later, so that time cannot be worked out from the items. `nws-forecast.point` holds the
+point the state was kept for and, on a second line, the grid cell whose forecast it
+holds; both files are owner-only, and the cell is written nowhere else. With it, a
+forecast from another cell is read though it is the older of the two, whether the point
+moved cell while stormhook ran or while it was stopped; without it, the new cell's
+forecast would be taken for a stale copy until its office issued a newer one. The
+forecast is polled only while an enabled trigger reads it, or until it has finished what
+the state file holds for a trigger disabled or removed while stormhook was stopped, so
+that trigger still ends what it started, and has saved that it did. Then it stops
+fetching, and no longer counts towards `/health` or the staleness email.
 
 ## The callback
 
