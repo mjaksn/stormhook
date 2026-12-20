@@ -465,6 +465,35 @@ def test_a_forecast_end_goes_to_a_trigger_that_reports_ends_only(data_dir: Path)
     assert [o[1:4] for o in out] == [("ended", "min_temperature/2026-12-06", "forecast_changed")]
 
 
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        ('report = ["ended"]', ["ended"]),
+        ('report = ["started", "updated", "ended"]', ["ended"]),
+    ],
+)
+def test_a_range_extended_past_its_old_end_and_warmer_ends_with_forecast_changed(
+    data_dir: Path, report: str, expected: list[str]
+) -> None:
+    # Polled just after the held range ended, a newer forecast both extends the range
+    # and warms the low: the forecast changed, not the trigger, so even a trigger that
+    # reports only ends hears it.
+    full = 'report = ["started", "updated", "ended"]'
+    settings = config.load(data_dir) if report == full else edited(data_dir, full, report)
+    first = diff({}, items(), now=NOW)
+    _, memory = planned(settings, first.changes, first.tracked)
+    low_id = "min_temperature/2026-12-06"
+    after = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
+    later = grid_body(lows=[("2026-12-06T01:00:00+00:00/PT16H", 40)])
+    second = diff(first.tracked, items(later), now=after)
+    assert [c.transition for c in second.changes if c.item.id == low_id] == ["updated"]
+    out, memory = planned(settings, second.changes, second.tracked, memory, now=after)
+    mine = [o for o in out if o[2] == low_id]
+    assert [o[1] for o in mine] == expected
+    assert [o[3] for o in mine] == ["forecast_changed"] * len(expected)
+    assert "freeze-24h" not in memory or low_id not in memory["freeze-24h"].items
+
+
 def test_an_edited_threshold_ends_with_trigger_changed(data_dir: Path) -> None:
     first = diff({}, items(), now=NOW)
     _, memory = planned(config.load(data_dir), first.changes, first.tracked)

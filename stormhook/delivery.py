@@ -204,6 +204,10 @@ def _matches(trigger: Trigger, item: Item, now: datetime | None, default_unit: U
     return False
 
 
+# The smallest step a datetime takes.
+_INSTANT = timedelta(microseconds=1)
+
+
 def _in_unit(item: Item, unit: Unit | None) -> Item:
     """Return the copy of ``item`` a delivery carries, a forecast in the given unit."""
     if isinstance(item, ForecastItem) and unit is not None:
@@ -278,6 +282,16 @@ def plan(
 
     def matches(trigger: Trigger, item: Item) -> bool:
         return _matches(trigger, item, now, temperature_unit)
+
+    def matched(trigger: Trigger, prior: ForecastItem) -> bool:
+        # Whether the trigger as it is now watched the version a newer forecast
+        # replaced. One whose range has passed is judged at its last moment, as a later
+        # forecast can extend a range that the poll comes after: it still tells a
+        # changed forecast from an edited trigger.
+        at = now
+        if at is not None and prior.valid_to <= at:
+            at = prior.valid_to - _INSTANT
+        return _matches(trigger, prior, at, temperature_unit)
 
     # A trigger that no longer delivers ends what it started, so its targets can
     # stand down. What it reports is as configured, or as remembered if it is gone.
@@ -381,7 +395,7 @@ def plan(
                     isinstance(item, ForecastItem)
                     and isinstance(prior, ForecastItem)
                     and not moved(trigger, item, opened)
-                    and matches(trigger, prior)
+                    and matched(trigger, prior)
                 ):
                     # A later forecast is back past the threshold, or moved the range
                     # out of the window, while the trigger is as it was: the item's own

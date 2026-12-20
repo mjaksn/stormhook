@@ -302,8 +302,8 @@ the threshold, or a later forecast brings one below it; updates when the whole-d
 value it reports changes, not on every refresh of the forecast; and ends with
 `"end_reason": "expired"` once the range has passed, with `"forecast_changed"` if a later
 forecast lifts the value back past the threshold or moves the range out of the window,
-or with `"trigger_changed"` as for alerts, which includes a new threshold, metric,
-window or unit. A trigger given another unit ends what it started and starts it again
+even one that also extends a range the poll comes after, or with `"trigger_changed"` as
+for alerts, which includes a new threshold, metric, window or unit. A trigger given another unit ends what it started and starts it again
 in the new one. A value the forecast drops before its range ends is kept until then; a
 range the forecast moves later keeps the item going; and an item whose range has passed
 is not started again for a day after, so a night that is over never gives a second
