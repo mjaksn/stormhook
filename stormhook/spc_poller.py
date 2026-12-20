@@ -1,8 +1,10 @@
 """Polling the SPC convective outlooks for the configured point.
 
-Every five minutes the Day 1, 2 and 3 categorical files are fetched, each asking only
-for a copy newer than the last one seen (:mod:`stormhook.sources.spc_outlook`), and
-each forecast period is tracked as an item with the category at the point. Which
+Every five minutes the Day 1, 2 and 3 categorical files are fetched, and for each hazard
+a trigger reads, its Day 1 and 2 probability and intensity files, each asking only for a
+copy newer than the last one seen (:mod:`stormhook.sources.spc_outlook`). Each forecast
+period is tracked as an item per product, with the category or the percent at the
+point. Which
 period is today's, tomorrow's or the day after's depends on the local date at the
 point, so its time zone is looked up in the NWS API's ``/points`` once a day. What the
 triggers report is delivered as :class:`stormhook.polled.PolledSource` does.
@@ -12,20 +14,29 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from datetime import date, datetime
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2
 
 from stormhook import polled
-from stormhook.config import Settings, SpcCategoricalTrigger, Trigger
+from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
 from stormhook.sources.nws_alerts import FetchError
-from stormhook.sources.spc_outlook import DAYS, OutlookDay, OutlookItem
+from stormhook.sources.spc_outlook import (
+    DAYS,
+    FILES,
+    HAZARD_DAYS,
+    Hazard,
+    NotTogether,
+    OutlookDay,
+    OutlookItem,
+)
 
 STATE_FILE = "spc-outlook.json"
 POINT_FILE = "spc-outlook.point"
@@ -66,9 +77,18 @@ class SpcOutlookPoller(PolledSource):
         self._zone: ZoneInfo | None = None
         self._looked_up = 0.0
         self._lookup_warned = False
-        # Per file: what to ask with next, and the period it last held.
-        self._asked: dict[OutlookDay, tuple[str | None, str | None]] = {}
-        self._latest: dict[OutlookDay, OutlookItem] = {}
+        # Per file: what to ask with next, and its last body; per product and day, the
+        # period it last held.
+        self._asked: dict[tuple[OutlookDay, str], tuple[str | None, str | None]] = {}
+        self._bodies: dict[tuple[OutlookDay, str], Mapping[str, Any]] = {}
+        self._latest: dict[tuple[OutlookDay, str], OutlookItem] = {}
+        # Per hazard: when it was last read whole (monotonic), and what went wrong since.
+        # Fresh counts from the start for a hazard not yet read; read only once it is.
+        self._hazard_fresh: dict[Hazard, float] = {}
+        self._hazard_read_at: dict[Hazard, float] = {}
+        self._hazard_reason: dict[Hazard, str] = {}
+        # The hazards whose files could not be read whole at the last poll.
+        self._unread: set[str] = set()
         super().__init__(
             settings,
             data_dir,
@@ -78,10 +98,71 @@ class SpcOutlookPoller(PolledSource):
             delivery_client=delivery_client,
             sleep=sleep,
         )
+        self._started_at = self._monotonic()
 
     def reads(self, trigger: Trigger) -> bool:
-        """Whether ``trigger`` is a categorical outlook trigger, the only kind read yet."""
-        return isinstance(trigger, SpcCategoricalTrigger)
+        """Whether ``trigger`` is an outlook trigger, categorical or a hazard's."""
+        return isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger)
+
+    def hazards(self) -> list[Hazard]:
+        """Return the hazards to fetch: those an enabled trigger reads, or one started."""
+        wanted: set[str] = {
+            t.product
+            for t in self._settings.config.triggers
+            if isinstance(t, SpcProbabilityTrigger) and t.enabled
+        }
+        for memo in self.sent.values():
+            wanted.update(i.split("/", 1)[0] for i in memo.items)
+        return [h for h in spc_outlook.HAZARDS if h in wanted]
+
+    def _hazard_failed(self, hazard: Hazard, reason: str) -> None:
+        if self._hazard_reason.get(hazard) != reason:
+            self.log.warning("Could not read the SPC %s outlook: %s", hazard, reason)
+        self._hazard_reason[hazard] = reason
+        self._hazard_fresh.setdefault(hazard, self._started_at)
+
+    def _hazard_read(self, hazard: Hazard) -> None:
+        if hazard in self._hazard_reason:
+            self.log.info("The SPC %s outlook is read again", hazard)
+            del self._hazard_reason[hazard]
+        self._hazard_fresh[hazard] = self._hazard_read_at[hazard] = self._monotonic()
+
+    @property
+    def stale(self) -> bool:
+        """Whether the outlook, or any hazard a trigger reads, has gone unread too long.
+
+        A hazard whose files keep failing, or keep disagreeing on the issue, would
+        otherwise freeze at its last figures while every poll looked good.
+        """
+        if super().stale:
+            return True
+        if self.retired:
+            return False
+        limit = 60.0 * self.staleness_minutes
+        now = self._monotonic()
+        return any(
+            now - self._hazard_fresh.get(h, self._started_at) > limit for h in self.hazards()
+        )
+
+    def last_good(self) -> datetime | None:
+        """Return the last read of all that is now stale, the earliest of them.
+
+        The categorical files are read at every good poll, so a hazard that has gone
+        stale says when it was last read, or None if not since the start.
+        """
+        last = self.last_success
+        if last is None or self.retired:
+            return last
+        limit = 60.0 * self.staleness_minutes
+        now = self._monotonic()
+        for hazard in self.hazards():
+            if now - self._hazard_fresh.get(hazard, self._started_at) <= limit:
+                continue
+            read_at = self._hazard_read_at.get(hazard)
+            if read_at is None:
+                return None
+            last = min(last, self.trusted_now() - timedelta(seconds=now - read_at))
+        return last
 
     @property
     def staleness_minutes(self) -> int:
@@ -93,10 +174,12 @@ class SpcOutlookPoller(PolledSource):
         return None if self._zone is None else now.astimezone(self._zone).date()
 
     async def fetch(self) -> datetime | None:
-        """Look the time zone up if due, then fetch each day's file if it has changed.
+        """Look the time zone up if due, then fetch each file if it has changed.
 
-        A file that fails fails the poll, and nothing is changed: a period read from
-        only some of the files could look as if it had left them.
+        A categorical file that fails fails the poll, and nothing is changed. A hazard
+        whose files fail, or disagree on the issue, keeps what it held and is retried
+        at the next poll; it makes the source stale only once it has gone longer than
+        the limit without a good read.
         """
         if self._zone is None or self._monotonic() - self._looked_up > LOOKUP_SECONDS:
             try:
@@ -123,28 +206,81 @@ class SpcOutlookPoller(PolledSource):
                 self._looked_up = self._monotonic()
                 self._lookup_warned = False
         served: datetime | None = None
-        asked = dict(self._asked)
-        latest = dict(self._latest)
-        for day in DAYS:
-            etag, modified = asked.get(day, (None, None))
+        hazards = self.hazards()
+        # A hazard no longer fetched is forgotten, so its periods are not kept tracked
+        # with figures that no longer move.
+        keep = {"cat"} | {n for h in hazards for n in (FILES[h], f"cig{FILES[h]}")}
+        asked = {k: v for k, v in self._asked.items() if k[1] in keep}
+        bodies = {k: v for k, v in self._bodies.items() if k[1] in keep}
+        latest = {k: v for k, v in self._latest.items() if k[1] in ("categorical", *hazards)}
+        changed: set[tuple[OutlookDay, str]] = set()
+        unread: set[str] = set()
+
+        async def get(day: OutlookDay, name: str) -> None:
+            nonlocal served
+            etag, modified = asked.get((day, name), (None, None))
             fetched = await spc_outlook.fetch(
-                self.client, day, etag=etag, last_modified=modified, deadline=DEADLINE_SECONDS
+                self.client,
+                day,
+                name,
+                etag=etag,
+                last_modified=modified,
+                deadline=DEADLINE_SECONDS,
             )
             served = served or fetched.served
-            if fetched.body is None and day in latest:
-                continue
-            if fetched.body is None:
-                # A 304 for a file never read this run: ask again in full next time.
-                asked.pop(day, None)
-                continue
+            if fetched.body is not None:
+                bodies[(day, name)] = fetched.body
+                asked[(day, name)] = (fetched.etag, fetched.last_modified)
+                changed.add((day, name))
+
+        # The categorical files first, and all of them: one that fails fails the poll.
+        for day in DAYS:
+            await get(day, "cat")
+        try:
+            for day in DAYS:
+                if (day, "cat") in changed:
+                    latest[(day, "categorical")] = spc_outlook.parse(
+                        bodies[(day, "cat")], day, latitude=self.latitude, longitude=self.longitude
+                    )
+        except ValueError as e:
+            raise FetchError(str(e)) from None
+        # Each hazard on its own: one that fails keeps what it held, and is reported
+        # stale only once it has gone too long without a good read (see stale).
+        for hazard in hazards:
+            name = FILES[hazard]
             try:
-                latest[day] = spc_outlook.parse(
-                    fetched.body, day, latitude=self.latitude, longitude=self.longitude
-                )
-            except ValueError as e:
-                raise spc_outlook.FetchError(str(e)) from None
-            asked[day] = (fetched.etag, fetched.last_modified)
-        self._asked, self._latest = asked, latest
+                for day in HAZARD_DAYS:
+                    await get(day, name)
+                    await get(day, f"cig{name}")
+                for day in HAZARD_DAYS:
+                    pair = ((day, name), (day, f"cig{name}"))
+                    if any(p in changed for p in pair):
+                        latest[(day, hazard)] = spc_outlook.parse_probability(
+                            bodies[pair[0]],
+                            bodies[pair[1]],
+                            hazard,
+                            day,
+                            latitude=self.latitude,
+                            longitude=self.longitude,
+                        )
+            except NotTogether as e:
+                # One written and the other not yet: both are asked for in full next
+                # time, and the hazard keeps what it held until then.
+                for day in HAZARD_DAYS:
+                    asked.pop((day, name), None)
+                    asked.pop((day, f"cig{name}"), None)
+                self._hazard_failed(hazard, str(e))
+                unread.add(hazard)
+            except (FetchError, ValueError, KeyError) as e:
+                for day in HAZARD_DAYS:
+                    asked.pop((day, name), None)
+                    asked.pop((day, f"cig{name}"), None)
+                self._hazard_failed(hazard, str(e) or type(e).__name__)
+                unread.add(hazard)
+            else:
+                self._hazard_read(hazard)
+        self._asked, self._bodies, self._latest = asked, bodies, latest
+        self._unread = unread
         return served
 
     def compare(self, now: datetime) -> Compared:
@@ -153,5 +289,8 @@ class SpcOutlookPoller(PolledSource):
         result = spc_outlook.diff(self.items, current, now=now, ended=self.ended)
         # Every period not over counts as listed: one leaves the files when a newer
         # day takes its place, not because it was withdrawn, so what is queued for it
-        # is not held back (see Sender.settle).
-        return Compared(result.changes, result.tracked, result.ended, set(result.tracked))
+        # is not held back (see Sender.settle). Except a hazard's whose files could
+        # not be read: a start saved before a restart, or waiting to be tried again,
+        # waits until they are, rather than going out on figures that may be old.
+        listed = {k for k, v in result.tracked.items() if v.product not in self._unread}
+        return Compared(result.changes, result.tracked, result.ended, listed)

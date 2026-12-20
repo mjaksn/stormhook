@@ -3,16 +3,16 @@
 Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
 Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
 though of its settings only the location, the contact address, the targets, the
-`nws.alerts`, `nws.forecast` and categorical `spc.outlook` triggers, `[units]` for
+`nws.alerts`, `nws.forecast` and `spc.outlook` triggers, `[units]` for
 temperature, the staleness limits for NWS alerts and forecasts and SPC outlooks, the email settings and `[callbacks]` are acted on yet; the `item` for `nws.alerts`, with its identity and
 ending rules and the alert state files (`stormhook/sources/nws_alerts.py`,
 `stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
 rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
 failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
 gridpoint reader and state file (`stormhook/sources/nws_forecast.py`,
-`stormhook/forecast_poller.py`); and the categorical `item` for `spc.outlook`
-(`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`). Not built: the
-probabilistic outlook items and `spc.md`.
+`stormhook/forecast_poller.py`); and the `item` for `spc.outlook`, categorical and
+probabilistic (`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`). Not
+built: the item for `spc.md`.
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
 listed at the end. Field names and examples are still open to change until the code that
@@ -245,6 +245,18 @@ also carries a `local_date` in the location's time zone.
   after local midnight, until the Day 2 outlook is issued, so for that hour a
   probability trigger on tomorrow has nothing to read. Its state holds: nothing starts
   or ends until the Day 2 outlook arrives.
+- A hazard's percent is read from its layered probability file and its group from
+  its intensity file (`day{1,2}otlk_torn` and `day{1,2}otlk_cigtorn`, and likewise for
+  wind and hail), fetched only for the hazards an enabled trigger reads or one has
+  started. The two files are written separately, so they are read together only once
+  they agree on the issue time; until then the hazard keeps what it held. A hazard
+  whose files fail or keep disagreeing holds up neither the categorical outlook nor the
+  other hazards, and makes the source stale only once it has gone longer than
+  `spc_outlook_minutes` without a good read; the all-clear then says when its files
+  were last read, not when the last poll was. Until its files are read again, a start
+  for it saved before a restart, or waiting to be tried again, is not sent. Outside
+  every area the percent is 0 and the group `null`. An update is a new percent or
+  group.
 - `previous_category` is `null` the first time the period is seen, and the category
   before the last change after that; a newer issue with the same category keeps it.
 - `category` is `null` where the point is in no risk area, not even general

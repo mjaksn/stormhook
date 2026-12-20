@@ -374,6 +374,13 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason = None
 
+    def last_good(self) -> datetime | None:
+        """Return when the source last read whole, for the email when it goes stale.
+
+        The last good poll, or None if there has been none since the start.
+        """
+        return self.last_success
+
     def _check_staleness(self) -> None:
         if self.retired:
             # Nothing reads it, so neither its going stale nor its coming back is news.
@@ -387,7 +394,7 @@ class PolledSource(ABC):
                 "%s are stale: no successful fetch for over %d minutes", self.name, minutes
             )
             event = mail.stale(self.name, minutes, at=self.trusted_now())
-            self._stale_after = self.last_success
+            self._stale_after = self.last_good()
         elif self._stale and not stale:
             self.log.info("%s are current again", self.name)
             event = mail.current(self.name, at=self.trusted_now(), last=self._stale_after)

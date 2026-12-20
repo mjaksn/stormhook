@@ -597,7 +597,7 @@ async def test_a_damaged_area_keeps_what_was_started(data_dir: Path, target: Tar
     damaged = cake("ENH", issue="202612051930")
     damaged["features"][-1]["geometry"] = None
     spc.files[2] = damaged
-    with pytest.raises(FetchError, match="ENH risk has no area"):
+    with pytest.raises(FetchError, match="Day 2 ENH risk has no area"):
         await poller.poll_once()
     await drain(poller.sender)
     await poller.aclose()
@@ -626,17 +626,6 @@ async def test_a_failed_time_zone_lookup_keeps_the_zone_known(
     await poller.aclose()
     assert poller.today(NOW) == date(2026, 12, 5)
     assert "keeping the one known" in caplog.text
-
-
-def test_a_probability_trigger_alone_does_not_keep_the_poller_needed(data_dir: Path) -> None:
-    text = CONFIG_TOML.replace(
-        'product = "categorical"\nday = "tomorrow"\nat_least = "ENH"',
-        'product = "tornado"\nday = "tomorrow"\nat_least_percent = 10',
-    )
-    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
-    service = Service(config.load(data_dir), data_dir, clock=lambda: NOW, callback_key=b"k" * 32)
-    poller = SpcOutlookPoller(config.load(data_dir), data_dir, service=service)
-    assert not poller.needed
 
 
 @pytest.mark.anyio
