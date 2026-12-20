@@ -27,7 +27,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 from stormhook import __version__
 from stormhook.clock import stamp
 from stormhook.geometry import contains
-from stormhook.sources.nws_alerts import FetchError, _http_date
+from stormhook.sources.nws_alerts import FetchError, served_time
 
 __all__ = ["SOURCE", "Category", "Change", "FetchError", "OutlookItem", "fetch", "parse"]
 
@@ -156,7 +156,7 @@ async def fetch(
         raise FetchError(f"no complete response within {deadline:g} seconds") from None
     except httpx2.HTTPError as e:
         raise FetchError(f"request failed: {type(e).__name__}") from None
-    served = _http_date(response.headers.get("Date"))
+    served = served_time(response.headers)
     if response.status_code == 304:
         return Fetched(None, etag, last_modified, served)
     if response.status_code != 200:

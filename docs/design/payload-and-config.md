@@ -322,8 +322,8 @@ the threshold, or a later forecast brings one below it; updates when the whole-d
 value it reports changes, not on every refresh of the forecast; and ends with
 `"end_reason": "expired"` once the range has passed, with `"forecast_changed"` if a later
 forecast lifts the value back past the threshold or moves the range out of the window,
-or with `"trigger_changed"` as for alerts, which includes a new threshold, metric,
-window or unit. A trigger given another unit ends what it started and starts it again
+even one that also extends a range the poll comes after, or with `"trigger_changed"` as
+for alerts, which includes a new threshold, metric, window or unit. A trigger given another unit ends what it started and starts it again
 in the new one. A value the forecast drops before its range ends is kept until then; a
 range the forecast moves later keeps the item going; and an item whose range has passed
 is not started again for a day after, so a night that is over never gives a second
@@ -338,8 +338,9 @@ file, `nws-forecast.json`, holds the items, those recently ended, the deliveries
 yet made and what each trigger has started, and `nws-forecast.point` the point it was
 kept for, both owner-only. The forecast is polled only while an enabled trigger reads
 it, or until it has finished what the state file holds for a trigger disabled or
-removed while stormhook was stopped, so that trigger still ends what it started. Then it
-stops fetching, and no longer counts towards `/health` or the staleness email.
+removed while stormhook was stopped, so that trigger still ends what it started, and
+has saved that it did. Then it stops fetching, and no longer counts towards `/health`
+or the staleness email.
 
 ## The callback
 
