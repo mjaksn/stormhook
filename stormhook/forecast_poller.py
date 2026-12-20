@@ -56,6 +56,7 @@ log = logging.getLogger("stormhook.nws_forecast")
 
 _SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
 _ENDED: TypeAdapter[AwareDatetime] = TypeAdapter(AwareDatetime)
+_NEWEST: TypeAdapter[AwareDatetime | None] = TypeAdapter(AwareDatetime | None)
 
 # httpx2 logs every request's URL at INFO, and both of these place the home.
 for _name in ("httpx2", "httpcore2"):
@@ -174,10 +175,14 @@ class ForecastPoller:
         # not started again: see nws_forecast.diff.
         self.ended: dict[str, datetime] = {}
         self.sent: Sent = {}
-        self.items, self.ended, outbox, self.sent = self._load()
-        # The newest forecast held, so an older copy a cache serves is not taken for a
-        # newer one: see poll_once.
-        self._newest = max(
+        self._newest: datetime | None = None
+        self.items, self.ended, outbox, self.sent, newest = self._load()
+        # The newest forecast taken, so an older copy a cache serves is not taken for a
+        # newer one: see poll_once. It is kept in the state file and not worked out
+        # from the items, since one kept from before the cell moved carries the other
+        # cell's time, which may be the later. A state file from before it was kept
+        # there names none.
+        self._newest = newest or max(
             (i.forecast_updated_at for i in self.items.values() if i.forecast_updated_at),
             default=None,
         )
@@ -228,6 +233,8 @@ class ForecastPoller:
                 current = None
                 skipped = self._skipped
             elif updated is not None:
+                if updated != self._newest:
+                    self._unsaved = True
                 self._newest = updated
             skipped.sort()
             if skipped and skipped != self._skipped:
@@ -542,13 +549,13 @@ class ForecastPoller:
 
     def _load(
         self,
-    ) -> tuple[dict[str, ForecastItem], dict[str, datetime], list[Delivery], Sent]:
+    ) -> tuple[dict[str, ForecastItem], dict[str, datetime], list[Delivery], Sent, datetime | None]:
         if not self._same_point():
-            return {}, {}, [], {}
+            return {}, {}, [], {}, None
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}, {}, [], {}
+            return {}, {}, [], {}, None
         except (OSError, ValueError, RecursionError) as e:
             data = e
         try:
@@ -561,6 +568,7 @@ class ForecastPoller:
                 {k: _ENDED.validate_python(v) for k, v in data.get("ended", {}).items()},
                 [Delivery.model_validate(d) for d in data.get("outbox", [])],
                 _SENT.validate_python(data.get("sent", {})),
+                _NEWEST.validate_python(data.get("newest")),
             )
         except (
             OSError,
@@ -578,7 +586,7 @@ class ForecastPoller:
                 STATE_FILE,
                 type(e).__name__,
             )
-            return {}, {}, [], {}
+            return {}, {}, [], {}, None
 
     def _state_text(self) -> str:
         state = {
@@ -588,6 +596,8 @@ class ForecastPoller:
             # Target ids, never URLs.
             "outbox": [d.model_dump(mode="json") for d in self.sender.pending],
             "sent": _SENT.dump_python(self.sent, mode="json"),
+            # When the newest forecast taken was updated: see __init__.
+            "newest": None if self._newest is None else self._newest.isoformat(),
         }
         return json.dumps(state, indent=2) + "\n"
 
