@@ -294,15 +294,17 @@ async def test_the_wait_is_on_disk_before_the_request_and_before_the_outbox_lets
 async def test_a_callback_in_time_is_taken_once(data_dir: Path, sent: bytes) -> None:
     reported: list[mail.Event] = []
     poller = poller_for(data_dir, answering(), Target())
+    # A second, not a fraction of one: the callback has to come inside it in real time,
+    # and a slow machine can take longer than that to send the request.
     poller.callbacks = poller.service.callbacks = callbacks_in(
-        data_dir, timeout=0.1, report=reported.append
+        data_dir, timeout=1.0, report=reported.append
     )
     await answered(poller.callbacks)
     async with asgi(poller) as client:
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
         assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
     # Past its timeout now, and nothing is reported.
-    await asyncio.sleep(0.3)
+    await asyncio.sleep(1.2)
     assert reported == []
     assert poller.callbacks.missed == 0
     assert poller.callbacks.records == []
