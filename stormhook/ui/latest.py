@@ -90,7 +90,13 @@ def _outlook(
     overall = ""
     if read is not None:
         overall = f"{read.changed} of {read.files} files changed at the last read."
-    items: list[spc_outlook.OutlookItem] = list(source.items.values())
+    # An old period stays tracked until 12Z, beside the new one of the same day.
+    newest: dict[tuple[int, str], spc_outlook.OutlookItem] = {}
+    for item in source.items.values():
+        key = (item.outlook_day, item.product)
+        if key not in newest or item.valid_from > newest[key].valid_from:
+            newest[key] = item
+    items = list(newest.values())
     sentences: list[str] = []
     for day in spc_outlook.DAYS:
         for item in items:

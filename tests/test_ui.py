@@ -1753,7 +1753,7 @@ def alerts_stand_in(event: str) -> Any:
         expires_at=NOW + timedelta(hours=9),
         ends_at=NOW + timedelta(hours=1),
         office=None,
-        area=None,
+        area="Example County",
         description=None,
         instruction=None,
         tags=Tags(),
@@ -1802,3 +1802,39 @@ async def test_the_latest_line_is_escaped(data_dir: Path) -> None:
             page = (await client.get(path)).text
             assert "&lt;b&gt;Bold&lt;/b&gt;" in page
             assert "<b>Bold</b>" not in page
+
+
+@pytest.mark.anyio
+async def test_the_status_page_never_shows_an_alert_s_area(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("Tornado Warning"))
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            assert "Example County" not in (await client.get(path)).text
+
+
+class _BrokenItems:
+    source = "nws.alerts"
+    stale = False
+    last_success = NOW
+    last_read = None
+
+    @property
+    def items(self) -> dict[str, Any]:
+        raise ValueError("secret detail")
+
+
+@pytest.mark.anyio
+async def test_a_line_that_cannot_be_worded_does_not_break_the_table(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(_BrokenItems())
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert "This line could not be worded." in response.text
+    assert "ValueError" in caplog.text
+    assert "secret detail" not in caplog.text

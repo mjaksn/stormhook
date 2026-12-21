@@ -383,7 +383,13 @@ def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict
         last: datetime | None = (
             last_good() if callable(last_good) else getattr(source, "last_success", None)
         )
-        latest = latest_line(source, zone=zone, unit=unit, now=now)
+        try:
+            latest = latest_line(source, zone=zone, unit=unit, now=now)
+        except Exception as e:
+            # One source's line must not take the table down. Its text may hold the
+            # point, so only the type is logged.
+            log.warning("Wording %s's latest line failed (%s)", source.source, type(e).__name__)
+            latest = "This line could not be worded."
         rows.append({"name": source.source, "stale": source.stale, "last": last, "latest": latest})
     return sorted(rows, key=lambda row: row["name"])
 

@@ -441,7 +441,7 @@ on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 851 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux in the 3.15.2 image, 750 passed and none skipped, before the settings page's test email button and the status page's latest line |
+| Test | `pytest` | 854 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux in the 3.15.2 image, 750 passed and none skipped, before the settings page's test email button and the status page's latest line |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

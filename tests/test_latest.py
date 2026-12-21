@@ -70,13 +70,14 @@ def outlook_item(
     percent: int | None = None,
     group: Any = None,
     issued: datetime = NOW,
+    start: datetime = NOW,
 ) -> OutlookItem:
     return OutlookItem(
-        id=f"{product}{day}",
+        id=f"{product}{day}{start:%d%H}",
         product=product,
         local_date=date(2026, 5, 6),
-        valid_from=NOW,
-        valid_to=NOW + timedelta(days=1),
+        valid_from=start,
+        valid_to=start + timedelta(days=1),
         outlook_day=day,
         issued_at=issued,
         category=Category.of(label) if label else None,
@@ -121,12 +122,12 @@ def test_the_forecast_line_gives_the_next_low_and_high() -> None:
         forecast_item("min_temperature", 3.0, 8),
         forecast_item("max_temperature", 10.0, 7),
     ]
-    held = source("nws.forecast", items, ForecastRead(new=True, updated_at=NOW))
+    held = source("nws.forecast", items, ForecastRead(new=True))
     assert line(held) == (
         "The last read brought a new forecast. "
         "Updated Wed 13:00 CDT. Next: low 30°F Thu, high 50°F Thu."
     )
-    held.last_read = ForecastRead(new=False, updated_at=NOW)
+    held.last_read = ForecastRead(new=False)
     assert line(held, unit="C") == (
         "The last read found no newer forecast. "
         "Updated Wed 13:00 CDT. Next: low -1°C Thu, high 10°C Thu."
@@ -145,7 +146,6 @@ def test_the_outlook_line_gives_each_day_here_and_at_most() -> None:
         files=9,
         changed=3,
         highest={1: "ENH", 2: None, 3: None},
-        issued={1: NOW, 2: NOW, 3: NOW},
     )
     assert line(source("spc.outlook", items, read)) == (
         "3 of 9 files changed at the last read. "
@@ -155,9 +155,28 @@ def test_the_outlook_line_gives_each_day_here_and_at_most() -> None:
     )
 
 
+def test_an_old_day_1_still_tracked_beside_the_new_one_is_not_worded() -> None:
+    # Between the new Day 1 issue and 12Z the old period is still tracked.
+    old = NOW - timedelta(days=1)
+    items = [
+        outlook_item(1, label="SLGT", start=old, issued=old),
+        outlook_item(1, "tornado", percent=5, start=old, issued=old),
+        outlook_item(1, "wind", percent=15, start=old, issued=old),
+        outlook_item(1),
+        outlook_item(1, "tornado", percent=2),
+        outlook_item(1, "wind", percent=5),
+    ]
+    read = OutlookRead(files=9, changed=1, highest={1: None})
+    assert line(source("spc.outlook", items, read)) == (
+        "1 of 9 files changed at the last read. "
+        "Day 1, issued Wed 13:00 CDT: no risk here, no risk at most. "
+        "Day 1 here: tornado 2%, wind 5%."
+    )
+
+
 def test_the_md_line_names_what_covers_the_point() -> None:
     items = [discussion(1234, 40), discussion(1235, None, hours=3)]
-    assert line(source("spc.md", items, MdRead(listed=6, recent=4, read=4, covering=2))) == (
+    assert line(source("spc.md", items, MdRead(listed=6, recent=4, read=4))) == (
         "The list held 6; 4 recent, 4 read. "
         "MD 1234 covers the point until Wed 15:00 CDT, watch probability 40%. "
         "MD 1235 covers the point until Wed 16:00 CDT."
@@ -168,12 +187,12 @@ def test_calm_lines_still_say_what_was_read() -> None:
     assert line(source("nws.alerts", [], AlertsRead(listed=0))) == (
         "The feed listed no alerts for the point."
     )
-    assert line(source("nws.forecast", [], ForecastRead(new=False, updated_at=None))) == (
+    assert line(source("nws.forecast", [], ForecastRead(new=False))) == (
         "The last read found no newer forecast. No lows or highs held."
     )
-    empty = OutlookRead(files=3, changed=0, highest={}, issued={})
+    empty = OutlookRead(files=3, changed=0, highest={})
     assert line(source("spc.outlook", [], empty)) == "0 of 3 files changed at the last read."
-    assert line(source("spc.md", [], MdRead(listed=5, recent=0, read=0, covering=0))) == (
+    assert line(source("spc.md", [], MdRead(listed=5, recent=0, read=0))) == (
         "The list held 5; 0 recent, 0 read. None cover the point."
     )
 
