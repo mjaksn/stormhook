@@ -1,10 +1,18 @@
 # stormhook
 
+[![CI](https://github.com/mjaksn/stormhook/actions/workflows/ci.yml/badge.svg)](https://github.com/mjaksn/stormhook/actions/workflows/ci.yml)
+[![Release](https://github.com/mjaksn/stormhook/actions/workflows/release.yml/badge.svg)](https://github.com/mjaksn/stormhook/actions/workflows/release.yml)
+[![PyPI](https://img.shields.io/pypi/v/stormhook)](https://pypi.org/project/stormhook/)
+[![GHCR](https://img.shields.io/badge/ghcr.io-stormhook-blue)](https://github.com/mjaksn/stormhook/pkgs/container/stormhook)
+[![Docker Hub](https://img.shields.io/docker/v/mjaksn/stormhook?label=docker%20hub&sort=semver)](https://hub.docker.com/r/mjaksn/stormhook)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/mjaksn/stormhook/blob/main/LICENSE)
+
 Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service loads and checks its configuration at
+**Status: early, released as 0.1.0.** `CHANGELOG.md` lists what each release
+changed. The service loads and checks its configuration at
 start, answers a health check, polls NWS alerts for the configured point, and sends
 what each alert trigger reports to its target. While a trigger reads the NWS forecast,
 it also polls the point's gridpoint forecast and reports when a daily low or high
@@ -29,25 +37,32 @@ extra.
 ## How it works, in diagrams
 
 Three documents under `docs/` draw stormhook as Mermaid flow charts, which GitHub
-renders in place. They draw the service as it is in `main`, before the first release.
+renders in place. They draw the service as it is in `main`.
 
-- [How the service runs, from startup to shutdown](docs/program-flow.md): the process
+- [How the service runs, from startup to shutdown](https://github.com/mjaksn/stormhook/blob/main/docs/program-flow.md): the process
   starting, the service built for each serve, the loops that run while it serves, one
   poll, the staleness check, the clock guard, `GET /health`, and the orderly stop,
   which is also how a settings save starts everything again.
-- [How weather data becomes a trigger transition](docs/sources.md): NWS alerts, the
+- [How weather data becomes a trigger transition](https://github.com/mjaksn/stormhook/blob/main/docs/sources.md): NWS alerts, the
   NWS forecast, the SPC categorical and probability outlooks and SPC mesoscale
   discussions, from the fetch to the items each tracks, and how any trigger turns their
   changes into `started`, `updated` and `ended`.
-- [How a transition reaches its receiver, and the settings UI](docs/deliveries.md):
+- [How a transition reaches its receiver, and the settings UI](https://github.com/mjaksn/stormhook/blob/main/docs/deliveries.md):
   the payload, retries and ordering, what a restart keeps, the callback, the failure
   email, and the settings page: signing in, saving, and sending a test.
 
 ## Running it
 
 `docs/setup.md` walks through a Raspberry Pi install with Home Assistant, and
-`examples/` holds a `config.toml` and `secrets.example.toml` to start from. From
-source, in short:
+`examples/` holds a `config.toml` and `secrets.example.toml` to start from. Without
+Docker, on Python 3.14 or later, install it from PyPI:
+
+```
+pip install stormhook
+stormhook --port 5002 --data-dir .
+```
+
+or from source, with every file checked against the hashes in the lock files:
 
 ```
 pip install --require-hashes -r requirements.lock
@@ -56,7 +71,9 @@ pip install --no-deps --no-build-isolation .
 stormhook --port 5002 --data-dir .
 ```
 
-or in a container, with the configuration in a volume:
+or in a container, with the configuration in a volume, from the published image
+(`ghcr.io/mjaksn/stormhook:0.1.0`, or `mjaksn/stormhook:0.1.0` on Docker Hub, tagged
+`stormhook` as `docs/setup.md` shows) or built from source:
 
 ```
 docker build -t stormhook .
