@@ -23,9 +23,10 @@ with `docker build`.
 
 The whole life of the process: the arguments, the configuration and the callback key,
 each serve with uvicorn, what ends a serve, the exit codes, and how Docker brings it
-back. `callback.key` is read once, before the first serve, and the setup code and login
-throttle are kept across every serve, so a save in the settings UI changes none of
-them.
+back. `main()` reads `callback.key` before the first serve and keeps that key, for the
+UI's sessions, along with the setup code and the login throttle, for every serve. Each
+serve's service reads the key again (chart 2), so after a save a key file that has
+become unreadable stops the restart, and a missing one is made again.
 
 ```mermaid
 flowchart TD

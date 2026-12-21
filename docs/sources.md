@@ -224,7 +224,7 @@ the point has moved. A failed daily lookup keeps the gridpoint already known. A
 forecast from another cell is read though it is older, with the cell kept on the point
 file's second line and the newest forecast time in the state file, tied together by a
 random mark for the cell that both files carry. A forecast with no low, or no high,
-fails the poll.
+fails the poll when an enabled trigger reads that one.
 
 ```mermaid
 flowchart TD
