@@ -45,10 +45,11 @@ Pollers besides the alerts share `stormhook/polled.py`, and each also polls unti
 finished what its state file holds for a trigger that no longer reads its source. Each
 poller keeps its last good read as `last_read`, and the status page's sources table
 words a Latest line from it and from the items held (`stormhook/ui/latest.py`). It also
-keeps the text of that read as `last_bodies`, masked as it is taken
-(`stormhook/masked.py`) and held in memory only, and the table's Most Recent Data link
-shows it in a dialog with Copy and Close. No other source is read. `docs/setup.md` walks
-through a Raspberry Pi install with Home Assistant, from the example files in
+keeps the text of that read as `last_bodies`, in memory only. The alerts' and the
+forecast's text is masked as it is taken (`stormhook/masked.py`); the SPC files and
+discussions are national, so they are kept as received. The table's Most Recent Data
+link shows it in a dialog with Copy and Close. No other source is read. `docs/setup.md`
+walks through a Raspberry Pi install with Home Assistant, from the example files in
 `examples/`, which `tests/test_examples.py` keeps loadable. The research round is
 recorded in `docs/research/`. The decisions below describe what is to be built, not
 behaviour that exists; the Commands section covers what does.
@@ -437,9 +438,9 @@ python -m venv .venv
 Every command here was run in this checkout on Windows. The tests, lint, format and type
 check were last run on 2026-12-21 on Python 3.14.5. The same four were also run on Linux
 in the 3.15.2 image on 2026-12-20, before the test email button, the status page's
-latest line and its most recent data dialog. Both images were last rebuilt on 3.15.2 on 2026-12-19 and answered
-`/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and 3.14.0 (Run
-on 3.14.0 only).
+latest line and its most recent data dialog. Both images were last rebuilt on 3.15.2 on
+2026-12-19 and answered `/health`. The rest was last run on 2026-12-05, then on Python
+3.12.10 and 3.14.0 (Run on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
