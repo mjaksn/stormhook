@@ -8,6 +8,8 @@
   }
   var body = document.getElementById("data-body");
   var status = document.getElementById("data-status");
+  // Counts requests, so a slow answer to an earlier click never replaces a later one.
+  var latest = 0;
 
   document.addEventListener("click", function (event) {
     var link = event.target instanceof Element ? event.target.closest("a.data-link") : null;
@@ -18,6 +20,8 @@
     status.textContent = "";
     body.textContent = "Loading.";
     dialog.showModal();
+    latest += 1;
+    var mine = latest;
     fetch(link.href, { credentials: "same-origin" })
       .then(function (response) {
         if (!response.ok) {
@@ -26,10 +30,14 @@
         return response.text();
       })
       .then(function (fragment) {
-        body.innerHTML = fragment;
+        if (mine === latest) {
+          body.innerHTML = fragment;
+        }
       })
       .catch(function () {
-        body.textContent = "Could not load the data.";
+        if (mine === latest) {
+          body.textContent = "Could not load the data.";
+        }
       });
   });
 
@@ -48,14 +56,15 @@
       area.style.position = "fixed";
       area.style.opacity = "0";
       dialog.appendChild(area);
-      area.select();
       var done = false;
       try {
+        area.select();
         done = document.execCommand("copy");
       } catch (e) {
         done = false;
+      } finally {
+        area.remove();
       }
-      area.remove();
       if (done) {
         resolve();
       } else {
@@ -68,6 +77,10 @@
     var texts = Array.prototype.map.call(body.querySelectorAll("pre"), function (pre) {
       return pre.textContent;
     });
+    if (texts.length === 0) {
+      status.textContent = "Could not copy";
+      return;
+    }
     copyText(texts.join("\n\n")).then(
       function () {
         status.textContent = "Copied";

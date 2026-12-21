@@ -1895,6 +1895,17 @@ async def test_the_data_fragment_shows_each_part(data_dir: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_the_data_fragment_says_when_nothing_was_fetched(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(with_bodies(alerts_stand_in("Tornado Warning")))
+    async for client, _ in signed_in(ui):
+        response = await client.get("/status/sources/nws.alerts/data")
+        assert response.status_code == 200
+        assert "<p>Nothing fetched yet.</p>" in response.text
+        assert "<pre>" not in response.text
+
+
+@pytest.mark.anyio
 async def test_the_data_fragment_is_escaped(data_dir: Path) -> None:
     source = with_bodies(
         alerts_stand_in("Tornado Warning"),

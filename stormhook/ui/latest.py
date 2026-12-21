@@ -23,7 +23,7 @@ _BEFORE = "No read since the start."
 _Worder = Callable[[Any, tzinfo | None, Literal["F", "C"], datetime], tuple[str, str]]
 
 
-def _time(moment: datetime, zone: tzinfo | None) -> str:
+def local_time(moment: datetime, zone: tzinfo | None) -> str:
     local = moment.astimezone(zone or UTC)
     return f"{local:%a %H:%M} {local:%Z}"
 
@@ -48,7 +48,7 @@ def _alerts(
     if not items:
         return overall, ""
     named = [
-        f"{item.event} until {_time(item.ends_at or item.expires_at, zone)}"
+        f"{item.event} until {local_time(item.ends_at or item.expires_at, zone)}"
         for item in items[:NAMED]
     ]
     if len(items) > NAMED:
@@ -79,7 +79,7 @@ def _forecast(
     text = f"Next: {', '.join(parts)}."
     stamps = [item.forecast_updated_at for item in held if item.forecast_updated_at is not None]
     if stamps:
-        text = f"Updated {_time(max(stamps), zone)}. {text}"
+        text = f"Updated {local_time(max(stamps), zone)}. {text}"
     return overall, text
 
 
@@ -102,7 +102,7 @@ def _outlook(
         for item in items:
             if item.outlook_day == day and item.product == "categorical":
                 label = None if item.category is None else item.category.label
-                text = f"Day {day}, issued {_time(item.issued_at, zone)}: {_name(label)} here"
+                text = f"Day {day}, issued {local_time(item.issued_at, zone)}: {_name(label)} here"
                 if read is not None and day in read.highest:
                     text += f", {_name(read.highest[day])} at most"
                 sentences.append(text + ".")
@@ -132,7 +132,7 @@ def _discussions(
         return overall, "None cover the point."
     sentences = []
     for item in items[:NAMED]:
-        text = f"MD {item.number} covers the point until {_time(item.valid_to, zone)}"
+        text = f"MD {item.number} covers the point until {local_time(item.valid_to, zone)}"
         if item.watch_probability_percent is not None:
             text += f", watch probability {item.watch_probability_percent}%"
         sentences.append(text + ".")

@@ -27,7 +27,7 @@ from starlette.types import Message
 from stormhook import __version__, config
 from stormhook.config import Settings
 from stormhook.ui import UiContext, auth, forms
-from stormhook.ui.latest import _time, latest_line
+from stormhook.ui.latest import latest_line, local_time
 
 log = logging.getLogger("stormhook.ui")
 
@@ -458,7 +458,7 @@ async def status_source_data(request: Request, source: str) -> Response:
         raise HTTPException(404, "No such source.")
     zone = _zone(ui)
     parts = [
-        {"label": p.label, "time": _time(p.fetched_at, zone), "text": p.text}
+        {"label": p.label, "time": local_time(p.fetched_at, zone), "text": p.text}
         for p in getattr(found, "last_bodies", ())
     ]
     return _page(request, "_data.html", {"parts": parts})
