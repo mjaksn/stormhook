@@ -47,3 +47,9 @@ th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(-
 .danger-zone { margin-top: 2rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
 code { font-size: .9em; }
 details summary { cursor: pointer; color: var(--accent); margin: .5rem 0; }
+#data-dialog { width: min(60rem, 92vw); max-height: 85vh; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
+#data-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+#data-dialog .actions { position: sticky; top: 0; background: var(--card); padding-bottom: .5rem; }
+#data-status { color: var(--muted); }
+.data-part h3 { margin: .75rem 0 .25rem; font-size: 1rem; }
+.data-part pre { margin: 0; padding: .5rem; overflow: auto; max-height: 50vh; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; }

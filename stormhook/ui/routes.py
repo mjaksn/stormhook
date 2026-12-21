@@ -27,7 +27,7 @@ from starlette.types import Message
 from stormhook import __version__, config
 from stormhook.config import Settings
 from stormhook.ui import UiContext, auth, forms
-from stormhook.ui.latest import latest_line
+from stormhook.ui.latest import _time, latest_line
 
 log = logging.getLogger("stormhook.ui")
 
@@ -390,7 +390,15 @@ def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict
             # point, so only the type is logged.
             log.warning("Wording %s's latest line failed (%s)", source.source, type(e).__name__)
             latest = "This line could not be worded."
-        rows.append({"name": source.source, "stale": source.stale, "last": last, "latest": latest})
+        rows.append(
+            {
+                "name": source.source,
+                "stale": source.stale,
+                "last": last,
+                "latest": latest,
+                "has_data": bool(getattr(source, "last_bodies", ())),
+            }
+        )
     return sorted(rows, key=lambda row: row["name"])
 
 
@@ -435,6 +443,25 @@ async def status_sources(request: Request) -> Response:
         "_sources.html",
         {"sources": _sources(_ui(request), settings.config.units.temperature, datetime.now(UTC))},
     )
+
+
+@router.get("/status/sources/{source}/data", response_class=HTMLResponse)
+async def status_source_data(request: Request, source: str) -> Response:
+    """Show the masked text of one source's last good read, for the dialog."""
+    settings = _load(request)
+    _signed_in_or_403(request, settings)
+    ui = _ui(request)
+    found = None
+    if ui.service is not None:
+        found = next((s for s in ui.service.sources if s.source == source), None)
+    if found is None:
+        raise HTTPException(404, "No such source.")
+    zone = _zone(ui)
+    parts = [
+        {"label": p.label, "time": _time(p.fetched_at, zone), "text": p.text}
+        for p in getattr(found, "last_bodies", ())
+    ]
+    return _page(request, "_data.html", {"parts": parts})
 
 
 # Settings

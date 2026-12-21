@@ -1838,3 +1838,103 @@ async def test_a_line_that_cannot_be_worded_does_not_break_the_table(
             assert "This line could not be worded." in response.text
     assert "ValueError" in caplog.text
     assert "secret detail" not in caplog.text
+
+
+# The Most Recent Data column and dialog
+
+
+def with_bodies(source: Any, *parts: Any) -> Any:
+    source.last_bodies = tuple(parts)
+    return source
+
+
+def a_part(label: str, text: str) -> Any:
+    from stormhook.masked import Part
+
+    return Part(label=label, fetched_at=NOW, text=text)
+
+
+@pytest.mark.anyio
+async def test_each_source_row_links_to_its_most_recent_data(data_dir: Path) -> None:
+    with_parts = with_bodies(alerts_stand_in("Tornado Warning"), a_part("Alerts", "{}"))
+    without = alerts_stand_in("Flood Watch")
+    without.source = "nws.forecast"
+    without.last_bodies = ()
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(with_parts, without)
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            page = (await client.get(path)).text
+            assert (
+                '<a href="/status/sources/nws.alerts/data" class="data-link">Most Recent Data</a>'
+                in page
+            )
+            assert page.count("Most Recent Data</a>") == 1
+            assert page.count("Nothing fetched yet.") == 1
+
+
+@pytest.mark.anyio
+async def test_the_data_fragment_shows_each_part(data_dir: Path) -> None:
+    source = with_bodies(
+        alerts_stand_in("Tornado Warning"),
+        a_part("Alerts", "first text"),
+        a_part("Gridpoint forecast", "second text"),
+    )
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(source)
+    async for client, _ in signed_in(ui):
+        response = await client.get("/status/sources/nws.alerts/data")
+        assert response.status_code == 200
+        text = response.text
+        assert "Alerts" in text
+        assert "Gridpoint forecast" in text
+        assert "<pre>first text</pre>" in text
+        assert "<pre>second text</pre>" in text
+        assert f"{NOW:%a %H:%M} {NOW:%Z}" in text
+        assert text.count("<pre>") == 2
+
+
+@pytest.mark.anyio
+async def test_the_data_fragment_is_escaped(data_dir: Path) -> None:
+    source = with_bodies(
+        alerts_stand_in("Tornado Warning"),
+        a_part("<i>Label</i>", "bad </pre><script>alert(1)</script>"),
+    )
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(source)
+    async for client, _ in signed_in(ui):
+        text = (await client.get("/status/sources/nws.alerts/data")).text
+        assert "<script>" not in text
+        assert "<i>" not in text
+        assert "&lt;/pre&gt;&lt;script&gt;" in text
+        assert text.count("</pre>") == 1
+
+
+@pytest.mark.anyio
+async def test_the_data_route_needs_a_session_and_a_known_source(data_dir: Path) -> None:
+    source = with_bodies(alerts_stand_in("Tornado Warning"), a_part("Alerts", "text"))
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(source)
+    async with client_for(ui) as anonymous:
+        assert (await anonymous.get("/status/sources/nws.alerts/data")).status_code == 403
+    async for client, _ in signed_in(ui):
+        assert (await client.get("/status/sources/nws.alerts/data")).status_code == 200
+        assert (await client.get("/status/sources/nope/data")).status_code == 404
+        ui.service = None
+        assert (await client.get("/status/sources/nws.alerts/data")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_the_dialog_is_outside_the_refreshing_table(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("Tornado Warning"))
+    async for client, _ in signed_in(ui):
+        page = (await client.get("/")).text
+        table = page.index('hx-get="/status/sources"')
+        table_end = page.index("</table>", table)
+        dialog = page.index('id="data-dialog"')
+        assert not table < dialog < table_end
+        assert '<script src="/static/data.js" defer></script>' in page
+        script = await client.get("/static/data.js")
+        assert script.status_code == 200
+        assert "data-link" in script.text

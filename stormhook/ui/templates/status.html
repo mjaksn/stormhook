@@ -13,6 +13,15 @@
 {% endif %}
 <h2>Sources</h2>
 {% include "_sources.html" %}
+<dialog id="data-dialog" aria-label="Most recent data">
+  <div class="actions">
+    <button type="button" id="data-copy">Copy</button>
+    <button type="button" id="data-close" class="secondary">Close</button>
+    <span id="data-status" role="status"></span>
+  </div>
+  <div id="data-body"></div>
+</dialog>
+<script src="/static/data.js" defer></script>
 {% if counts %}
 <h2>Since the start</h2>
 <dl class="counts">
