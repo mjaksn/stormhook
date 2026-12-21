@@ -1,0 +1,237 @@
+"""Turning form fields into configuration, and configuration into what a page shows.
+
+Every setting a form changes is checked by the same models that load the files, so
+the UI can save nothing the loader would refuse. A problem is reported by the setting
+it is about, never by the value given, which may be a secret.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+from stormhook import config
+from stormhook.config import (
+    NwsAlertsTrigger,
+    NwsForecastTrigger,
+    SpcCategoricalTrigger,
+    SpcMdTrigger,
+    SpcProbabilityTrigger,
+    Trigger,
+)
+
+# What a trigger watches, as the UI offers it: one choice per form.
+KINDS: dict[str, str] = {
+    "nws.alerts": "NWS alerts",
+    "nws.forecast": "NWS forecast temperature",
+    "spc.categorical": "SPC categorical outlook",
+    "spc.probability": "SPC tornado, wind or hail probability",
+    "spc.md": "SPC mesoscale discussion",
+}
+DAYS = {"today": "Today", "tomorrow": "Tomorrow", "day_after_tomorrow": "The day after tomorrow"}
+LEVELS = {
+    "TSTM": "General thunderstorms",
+    "MRGL": "Marginal",
+    "SLGT": "Slight",
+    "ENH": "Enhanced",
+    "MDT": "Moderate",
+    "HIGH": "High",
+}
+HAZARDS = {"tornado": "Tornado", "wind": "Wind", "hail": "Hail"}
+TRANSITIONS = ("started", "updated", "ended")
+# Offered as suggestions; any NWS event name is accepted.
+COMMON_EVENTS = (
+    "Tornado Warning",
+    "Tornado Watch",
+    "Severe Thunderstorm Warning",
+    "Severe Thunderstorm Watch",
+    "Flash Flood Warning",
+    "Flood Warning",
+    "Winter Storm Warning",
+    "Winter Weather Advisory",
+    "Ice Storm Warning",
+    "Blizzard Warning",
+    "Freeze Warning",
+    "Frost Advisory",
+    "Heat Advisory",
+    "Excessive Heat Warning",
+    "Extreme Wind Warning",
+    "High Wind Warning",
+    "Wind Advisory",
+    "Dense Fog Advisory",
+    "Special Weather Statement",
+)
+
+
+class FormError(Exception):
+    """What is wrong with a form, as lines fit to show beside it."""
+
+    def __init__(self, problems: list[str]) -> None:
+        """Keep the problems."""
+        self.problems = problems
+        super().__init__("; ".join(problems))
+
+
+def mask_url(url: str) -> str:
+    """Show a target URL as its scheme, host and the last four characters, nothing more.
+
+    A Home Assistant webhook id is the whole of its key, so the page shows only enough
+    to tell one target from another.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "(not a valid URL)"
+    tail = url.rstrip("/")[-4:] if parts.path not in ("", "/") else ""
+    return f"{parts.scheme}://{host}{port}" + (f"/…{tail}" if tail else "")
+
+
+def kind_of(trigger: Trigger) -> str:
+    """Return the form a trigger is edited with: one of :data:`KINDS`."""
+    if isinstance(trigger, SpcCategoricalTrigger):
+        return "spc.categorical"
+    if isinstance(trigger, SpcProbabilityTrigger):
+        return "spc.probability"
+    return trigger.source
+
+
+def describe(trigger: Trigger) -> str:
+    """Say in a few words what a trigger waits for."""
+    match trigger:
+        case NwsAlertsTrigger():
+            return ", ".join(trigger.events)
+        case NwsForecastTrigger():
+            what = "Low" if trigger.metric == "min_temperature" else "High"
+            how, value = (
+                ("below", trigger.below)
+                if trigger.below is not None
+                else (
+                    "above",
+                    trigger.above,
+                )
+            )
+            unit = f" °{trigger.unit}" if trigger.unit else "°"
+            return f"{what} {how} {value:g}{unit} within {trigger.within_hours} h"
+        case SpcCategoricalTrigger():
+            return f"{LEVELS[trigger.at_least]} or higher, {DAYS[trigger.day].lower()}"
+        case SpcProbabilityTrigger():
+            cig = ", with hatching" if trigger.require_conditional_intensity else ""
+            return (
+                f"{HAZARDS[trigger.product]} {trigger.at_least_percent}% or higher, "
+                f"{DAYS[trigger.day].lower()}{cig}"
+            )
+        case SpcMdTrigger():
+            if trigger.min_watch_probability_percent is None:
+                return "Any discussion covering the location"
+            return f"Watch probability {trigger.min_watch_probability_percent}% or higher"
+    return ""
+
+
+def _text(form: Mapping[str, Any], name: str) -> str:
+    value = form.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _optional_number(form: Mapping[str, Any], name: str) -> str | None:
+    value = _text(form, name)
+    return value or None
+
+
+def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:
+    """Return a trigger as the configuration holds it, from its form's fields.
+
+    The models check the values; this only gathers them, so a number left as text is
+    reported by the setting it belongs to.
+    """
+    report = [t for t in TRANSITIONS if form.get(f"report_{t}")]
+    data: dict[str, Any] = {
+        "id": trigger_id,
+        "name": _text(form, "name"),
+        "enabled": bool(form.get("enabled")),
+        "target": _text(form, "target"),
+        "expect_callback": bool(form.get("expect_callback")),
+        "report": report,
+    }
+    if kind == "nws.alerts":
+        events = [line.strip() for line in _text(form, "events").splitlines()]
+        data |= {"source": "nws.alerts", "events": [e for e in events if e]}
+    elif kind == "nws.forecast":
+        direction = _text(form, "direction")
+        threshold = _optional_number(form, "threshold")
+        data |= {
+            "source": "nws.forecast",
+            "metric": _text(form, "metric"),
+            "within_hours": _optional_number(form, "within_hours"),
+        }
+        if direction in ("below", "above"):
+            data[direction] = threshold
+        unit = _text(form, "unit")
+        if unit:
+            data["unit"] = unit
+    elif kind == "spc.categorical":
+        data |= {
+            "source": "spc.outlook",
+            "product": "categorical",
+            "day": _text(form, "day"),
+            "at_least": _text(form, "at_least"),
+        }
+    elif kind == "spc.probability":
+        data |= {
+            "source": "spc.outlook",
+            "product": _text(form, "product"),
+            "day": _text(form, "day"),
+            "at_least_percent": _optional_number(form, "at_least_percent"),
+            "require_conditional_intensity": bool(form.get("require_conditional_intensity")),
+        }
+    elif kind == "spc.md":
+        data["source"] = "spc.md"
+        minimum = _optional_number(form, "min_watch_probability_percent")
+        if minimum is not None:
+            data["min_watch_probability_percent"] = minimum
+    else:
+        raise FormError(["Choose what the trigger watches."])
+    return {k: v for k, v in data.items() if v is not None}
+
+
+def checked_config(data: Mapping[str, Any]) -> config.Config:
+    """Validate ``config.toml``'s content as the loader would, or raise :class:`FormError`."""
+    try:
+        return config.parse_config(data)
+    except config.ConfigError as e:
+        raise FormError([_plain(p) for p in e.problems]) from None
+
+
+def checked_secrets(data: Mapping[str, Any]) -> config.Secrets:
+    """Validate ``secrets.toml``'s content as the loader would, or raise :class:`FormError`."""
+    try:
+        return config.parse_secrets(data)
+    except config.ConfigError as e:
+        raise FormError([_plain(p) for p in e.problems]) from None
+
+
+def _plain(problem: str) -> str:
+    """Say a problem as a form would: by the field, without list indexes or union tags."""
+    where, _, message = problem.partition(": ")
+    # pydantic names the union member it tried, such as "nws.alerts" or "categorical",
+    # which the form already says, and a list index means nothing on a form.
+    for tag in sorted({*KINDS, "spc.outlook", *HAZARDS, "categorical"}, key=len, reverse=True):
+        where = where.replace(f".{tag}.", ".")
+    parts = [p for p in where.split(".") if not p.isdigit()]
+    if parts and parts[0] == "triggers":
+        parts = parts[1:]
+    message = message.removeprefix("Value error, ")
+    return f"{'.'.join(parts) or 'form'}: {message}"
+
+
+def config_data(cfg: config.Config) -> dict[str, Any]:
+    """Return ``config.toml``'s content as plain data, to change and check again."""
+    return cfg.model_dump(by_alias=True, exclude_none=True)
+
+
+def secrets_data(secrets: config.Secrets) -> dict[str, Any]:
+    """Return ``secrets.toml``'s content as plain data, secrets included, to change."""
+    data: dict[str, Any] = config.plain(secrets.model_dump(by_alias=True, exclude_none=True))
+    return data

@@ -128,6 +128,11 @@ class SpcOutlookPoller(PolledSource):
         self._hazard_fresh[hazard] = self._hazard_read_at[hazard] = self._monotonic()
 
     @property
+    def zone(self) -> ZoneInfo | None:
+        """The point's time zone, once looked up."""
+        return self._zone
+
+    @property
     def stale(self) -> bool:
         """Whether the outlook, or any hazard a trigger reads, has gone unread too long.
 

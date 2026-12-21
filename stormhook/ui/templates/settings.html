@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% macro v(name, saved) -%}
+{{ form[name] if form is defined and form and name in form else saved }}
+{%- endmacro %}
+{% macro sel(name, saved) -%}
+{{ form[name] if form is defined and form and name in form else saved }}
+{%- endmacro %}
+{% block main %}
+<h1>Settings</h1>
+<p class="hint">Saving any of these starts stormhook again with the new settings, which takes a moment.</p>
+
+<section>
+  <h2>Location and contact</h2>
+  <p class="hint">The point stormhook watches, usually your home. It is kept in secrets.toml and never sent to a target. The contact address goes to the NWS API only, which asks for one; no source is polled without it.</p>
+  <form method="post" action="/settings/location" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <label>Latitude <input name="latitude" inputmode="decimal" value="{{ v('latitude', location.latitude if location else '') }}"></label>
+      <label>Longitude <input name="longitude" inputmode="decimal" value="{{ v('longitude', location.longitude if location else '') }}"></label>
+    </div>
+    <label>Contact email address <input type="email" name="contact" value="{{ v('contact', contact) }}"></label>
+    <button type="submit">Save location and contact</button>
+  </form>
+</section>
+
+<section>
+  <h2>Failure email</h2>
+  <p class="hint">Where stormhook reports its own failures: a stale source, a delivery it could not make, or a callback that did not come.</p>
+  <form method="post" action="/settings/email" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <label>SMTP server <input name="smtp_host" value="{{ v('smtp_host', cfg.email.smtp_host if cfg.email else '') }}"></label>
+      <label>Port <input name="smtp_port" inputmode="numeric" value="{{ v('smtp_port', cfg.email.smtp_port if cfg.email else 587) }}"></label>
+      <label>Security
+        <select name="security">
+          {% for s in ["starttls", "tls", "none"] %}
+          <option value="{{ s }}" {% if sel('security', cfg.email.security if cfg.email else 'starttls') == s %}selected{% endif %}>{{ s }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <label>To <input type="email" name="to" value="{{ v('to', account.to if account else '') }}"></label>
+      <label>From <input type="email" name="from" value="{{ v('from', account.from_ if account else '') }}"></label>
+    </div>
+    <div class="row">
+      <label>Username <input name="username" autocomplete="off" value="{{ v('username', account.username if account and account.username else '') }}"></label>
+      <label>Password <input type="password" name="password" autocomplete="new-password" placeholder="{{ 'Saved; leave blank to keep it' if has_password else '' }}"></label>
+    </div>
+    <p class="hint">Leave the username blank for a server that needs no login. Run <code>stormhook --test-email</code> to try the saved settings.</p>
+    <div class="actions">
+      <button type="submit">Save email</button>
+      {% if cfg.email or account %}<button type="submit" name="off" value="1" class="secondary">Turn email off</button>{% endif %}
+    </div>
+  </form>
+</section>
+
+<section>
+  <h2>Callbacks, units and staleness</h2>
+  <form method="post" action="/settings/general" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Address receivers call back to <input name="base_url" placeholder="http://192.0.2.10:5002" value="{{ v('base_url', cfg.callbacks.base_url or '') }}"></label>
+    <p class="hint">How Home Assistant reaches stormhook, as scheme, host and port. Needed by any trigger that expects a callback.</p>
+    <label>Callback timeout, in seconds <input name="timeout_seconds" inputmode="numeric" value="{{ v('timeout_seconds', cfg.callbacks.timeout_seconds) }}"></label>
+    <div class="row">
+      <label>Temperature
+        <select name="temperature">{% for u in ["F", "C"] %}<option {% if sel('temperature', cfg.units.temperature) == u %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
+      </label>
+      <label>Speed
+        <select name="speed">{% for u in ["mph", "km/h", "kt"] %}<option {% if sel('speed', cfg.units.speed) == u %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
+      </label>
+      <label>Length
+        <select name="length">{% for u in ["in", "mm"] %}<option {% if sel('length', cfg.units.length) == u %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <p class="hint">How long each source may go without a good read before it is reported stale, in minutes.</p>
+    <div class="row">
+      <label>NWS alerts <input name="nws_alerts_minutes" inputmode="numeric" value="{{ v('nws_alerts_minutes', cfg.staleness.nws_alerts_minutes) }}"></label>
+      <label>NWS forecast <input name="nws_forecast_minutes" inputmode="numeric" value="{{ v('nws_forecast_minutes', cfg.staleness.nws_forecast_minutes) }}"></label>
+      <label>SPC outlooks <input name="spc_outlook_minutes" inputmode="numeric" value="{{ v('spc_outlook_minutes', cfg.staleness.spc_outlook_minutes) }}"></label>
+      <label>SPC discussions <input name="spc_md_minutes" inputmode="numeric" value="{{ v('spc_md_minutes', cfg.staleness.spc_md_minutes) }}"></label>
+    </div>
+    <button type="submit">Save</button>
+  </form>
+</section>
+{% endblock %}

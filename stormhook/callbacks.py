@@ -47,7 +47,7 @@ import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
@@ -55,6 +55,9 @@ from stormhook import mail
 from stormhook.clock import stamp
 from stormhook.sources import nws_alerts
 from stormhook.storage import write_atomic
+
+if TYPE_CHECKING:
+    from stormhook.history import History
 
 KEY_FILE = "callback.key"
 CALLBACKS_FILE = "callbacks.json"
@@ -188,6 +191,8 @@ class Callbacks:
         self._save_lock = asyncio.Lock()
         self._save_warned = False
         self.missed = 0
+        # Told how each wait ended, for the settings UI's history; set by the service.
+        self.history: History | None = None
 
     @property
     def records(self) -> list[Record]:
@@ -412,6 +417,16 @@ class Callbacks:
             self._raise(mail.callback_failed(about, reason, at=at, late=late))
         elif late:
             self._raise(mail.callback_late(about, at=at))
+        if self.history is not None:
+            self.history.settle(
+                record.delivery,
+                "Sent; the automation called back late"
+                if said == "succeeded" and late
+                else "Sent, and the automation called back"
+                if said == "succeeded"
+                else "Sent; the automation called back to say it failed",
+                "sent" if said == "succeeded" else "failed",
+            )
         await self._save()
         return True
 
@@ -480,6 +495,8 @@ class Callbacks:
         self._raise(
             mail.callback_missed(record.about(), at=self.event_clock(), answered=record.answered)
         )
+        if self.history is not None:
+            self.history.settle(delivery, "Sent; no callback came in time", "failed")
         deadline = self._deadline.get(delivery)
         if deadline is not None:
             self._time_drop(delivery, deadline - self._monotonic())

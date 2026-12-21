@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false}'>
+  <title>{% block title %}stormhook{% endblock %} · stormhook</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+  <header>
+    <span class="brand">stormhook</span>
+    {% if nav is defined %}
+    <nav>
+      <a href="/" {% if nav == "status" %}aria-current="page"{% endif %}>Status</a>
+      <a href="/triggers" {% if nav == "triggers" %}aria-current="page"{% endif %}>Triggers</a>
+      <a href="/targets" {% if nav == "targets" %}aria-current="page"{% endif %}>Targets</a>
+      <a href="/history" {% if nav == "history" %}aria-current="page"{% endif %}>History</a>
+      <a href="/settings" {% if nav == "settings" %}aria-current="page"{% endif %}>Settings</a>
+      <a href="/account" {% if nav == "account" %}aria-current="page"{% endif %}>Password</a>
+      <form method="post" action="/logout" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="link">Sign out</button>
+      </form>
+    </nav>
+    {% endif %}
+  </header>
+  <main>
+    {% if problems %}
+    <div class="problems" role="alert">
+      <p>Not saved:</p>
+      <ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    {% block main %}{% endblock %}
+  </main>
+  <footer>stormhook {{ version }}</footer>
+</body>
+</html>

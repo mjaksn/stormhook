@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Targets{% endblock %}
+{% block main %}
+<h1>Targets</h1>
+<p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here.</p>
+<p class="hint">If Home Assistant and stormhook are not on the same private network, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant drops every call without saying so.</p>
+{% for t in targets %}
+<section class="card">
+  <h2>{{ t.name }} <span class="muted">{{ t.id }}</span></h2>
+  <p>URL: {% if t.url %}<code>{{ t.url }}</code>{% else %}<span class="bad">none saved</span>{% endif %}</p>
+  <p>Used by: {{ t.used_by | join(", ") if t.used_by else "no trigger" }}</p>
+  <details>
+    <summary>Change</summary>
+    <form method="post" action="/targets" class="stack">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="id" value="{{ t.id }}">
+      <input type="hidden" name="existing" value="1">
+      <label>Name <input name="name" value="{{ t.name }}" required></label>
+      <label>New URL <input name="url" autocomplete="off" placeholder="Leave blank to keep the saved one"></label>
+      <button type="submit">Save</button>
+    </form>
+    {% if not t.used_by %}
+    <form method="post" action="/targets/{{ t.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="danger">Remove {{ t.name }}</button>
+    </form>
+    {% endif %}
+  </details>
+</section>
+{% else %}
+<p>No targets yet.</p>
+{% endfor %}
+<section>
+  <h2>Add a target</h2>
+  <form method="post" action="/targets" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ form.id if form is defined and form and not form.existing else '' }}" required></label>
+    <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
+    <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
+    <label>URL <input name="url" autocomplete="off" placeholder="http://homeassistant.local:8123/api/webhook/..." required></label>
+    <button type="submit">Add the target</button>
+  </form>
+</section>
+{% endblock %}

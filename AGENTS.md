@@ -141,7 +141,9 @@ Two collisions to keep straight:
   be read stops stormhook, since a new key would turn away every callback still due. A
   new key that cannot be saved is used for that run only, with a warning. And
   `callbacks.json`, owner-only, the deliveries whose callback is still awaited or still
-  taken late.
+  taken late. And `history.json`, owner-only, the newest 200 delivery outcomes for the
+  UI's history page, since an alert's names the counties around the point; it holds no
+  URL, token or payload.
 - **The HTTP client is `httpx2`**, for polling and for deliveries: async, with
   per-request timeouts and a mock transport for tests. Each has its own client, so the
   contact address in the NWS User-Agent can never go to a target.
@@ -280,13 +282,25 @@ Two collisions to keep straight:
   sets one, and that page asks for a one-time setup code stormhook prints to its log at
   start, so whoever reaches the port first on the LAN cannot claim it. The callback and
   health endpoints are not behind the login; the callback token is its own
-  authentication.
+  authentication. The session's key is derived from `callback.key`, so no new key file
+  is kept, and the signature covers the stored hash, so a new password signs every
+  other session out. Five wrong passwords or setup codes from one address make it
+  wait, doubling up to 15 minutes. The UI serves plain HTTP, like the rest of
+  stormhook, so on a network that is not trusted it belongs behind a TLS proxy.
 - **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host
   and the last four characters of the webhook id) and the SMTP password not at all. A
   field can be replaced, never read back in full.
 - **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
   whole, atomically (write a temporary file, then rename). Hand edits work while
-  stormhook is stopped, but comments and layout are not kept across a UI save.
+  stormhook is stopped, but comments and layout are not kept across a UI save. Every
+  form is checked by the same models that load the files, so the UI cannot save what
+  the loader would refuse, and a save starts everything again in the same process:
+  the server stops, the files are read again, and a new service and server start, as
+  at a real start. Setting or changing the password needs no restart.
+- **A test from the UI** sends the trigger's payload once, with no retries, made up and
+  flagged `delivery.test`, to the trigger's target. Its callback token is random and
+  held in memory only, so a test touches neither `callbacks.json`, the outbox nor the
+  failure email. Its outcome goes in the history, marked as a test.
 
 ## Data sensitivity: Level 2
 

@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
+{% block main %}
+<h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
+<form method="post" action="/triggers" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  {% if new %}
+  <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" value="{{ v.id or '' }}" placeholder="tornado-warning" required></label>
+  <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
+  {% else %}
+  <input type="hidden" name="id" value="{{ v.id }}">
+  <input type="hidden" name="existing" value="1">
+  <p class="muted">Id {{ v.id }} · {{ kinds[kind] }}</p>
+  {% endif %}
+  <label>Name <input name="name" value="{{ v.name or '' }}" required></label>
+  <label class="check"><input type="checkbox" name="enabled" value="1" {% if v.enabled %}checked{% endif %}> On</label>
+
+  <fieldset>
+    <legend>What it watches</legend>
+    {% if kind == "nws.alerts" %}
+    <label>NWS event names, one per line
+      <textarea name="events" rows="4" required>{{ v.events or '' }}</textarea>
+    </label>
+    <p class="hint">Matched ignoring case. Common ones: {{ common_events | join(", ") }}.</p>
+    {% elif kind == "nws.forecast" %}
+    <div class="row">
+      <label>Temperature
+        <select name="metric">
+          <option value="min_temperature" {% if v.metric == "min_temperature" %}selected{% endif %}>Low</option>
+          <option value="max_temperature" {% if v.metric == "max_temperature" %}selected{% endif %}>High</option>
+        </select>
+      </label>
+      <label>Goes
+        <select name="direction">
+          <option value="below" {% if v.direction == "below" %}selected{% endif %}>below</option>
+          <option value="above" {% if v.direction == "above" %}selected{% endif %}>above</option>
+        </select>
+      </label>
+      <label>Degrees <input name="threshold" inputmode="decimal" value="{{ v.threshold or '' }}" required></label>
+      <label>Unit
+        <select name="unit">
+          <option value="" {% if not v.unit %}selected{% endif %}>The default</option>
+          <option value="F" {% if v.unit == "F" %}selected{% endif %}>°F</option>
+          <option value="C" {% if v.unit == "C" %}selected{% endif %}>°C</option>
+        </select>
+      </label>
+    </div>
+    <label>Within the next, in hours <input name="within_hours" inputmode="numeric" value="{{ v.within_hours or '' }}" required></label>
+    {% elif kind == "spc.categorical" %}
+    <div class="row">
+      <label>Day
+        <select name="day">{% for key, label in days.items() %}<option value="{{ key }}" {% if v.day == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>At least
+        <select name="at_least">{% for key, label in levels.items() %}<option value="{{ key }}" {% if v.at_least == key %}selected{% endif %}>{{ label }} ({{ key }})</option>{% endfor %}</select>
+      </label>
+    </div>
+    {% elif kind == "spc.probability" %}
+    <div class="row">
+      <label>Hazard
+        <select name="product">{% for key, label in hazards.items() %}<option value="{{ key }}" {% if v.product == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>Day
+        <select name="day">{% for key in ["today", "tomorrow"] %}<option value="{{ key }}" {% if v.day == key %}selected{% endif %}>{{ days[key] }}</option>{% endfor %}</select>
+      </label>
+      <label>At least, in percent <input name="at_least_percent" inputmode="numeric" value="{{ v.at_least_percent or '' }}" required></label>
+    </div>
+    <label class="check"><input type="checkbox" name="require_conditional_intensity" value="1" {% if v.require_conditional_intensity %}checked{% endif %}> Only inside hatching (a conditional intensity group)</label>
+    <p class="hint">SPC's tornado levels are 2, 5, 10, 15, 30, 45 and 60 percent; wind and hail start at 5. SPC publishes no single-hazard probability for the day after tomorrow.</p>
+    {% elif kind == "spc.md" %}
+    <label>Watch probability at least, in percent (optional) <input name="min_watch_probability_percent" inputmode="numeric" value="{{ v.min_watch_probability_percent or '' }}"></label>
+    <p class="hint">Leave blank for any discussion covering the location. With a minimum, one that states no watch probability does not match.</p>
+    {% endif %}
+  </fieldset>
+
+  <fieldset>
+    <legend>Where it reports</legend>
+    {% if targets %}
+    <label>Target
+      <select name="target" required>
+        {% for t in targets %}<option value="{{ t.id }}" {% if v.target == t.id %}selected{% endif %}>{{ t.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% else %}
+    <p class="bad">Add a <a href="/targets">target</a> first.</p>
+    {% endif %}
+    <p>Report when it</p>
+    {% for t in transitions %}
+    <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
+    {% endfor %}
+    <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Expect a callback</label>
+    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed.{% if not base_url_set %} It needs the callback address on the <a href="/settings">settings page</a>.{% endif %}</p>
+  </fieldset>
+  <div class="actions"><button type="submit">Save the trigger</button></div>
+</form>
+{% if not new %}
+<form method="post" action="/triggers/{{ v.id }}/delete" class="danger-zone">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit" class="danger">Remove this trigger</button>
+  <span class="hint">Anything it started is still ended at its target.</span>
+</form>
+{% endif %}
+{% endblock %}

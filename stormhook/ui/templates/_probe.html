@@ -1,0 +1,9 @@
+{% if busy is defined and busy %}
+<span class="probe bad" role="status">Too many tests are waiting on a callback. Try again once one ends.</span>
+{% elif probe is none %}
+<span class="probe muted">That test is no longer remembered.</span>
+{% elif probe.finished %}
+<span class="probe {{ 'good' if probe.state == 'succeeded' else 'bad' }}" role="status">{{ probe.message }}</span>
+{% else %}
+<span class="probe" role="status" hx-get="/probes/{{ probe.id }}" hx-trigger="load delay:1s" hx-swap="outerHTML">{{ probe.message }}</span>
+{% endif %}
