@@ -4,4 +4,6 @@
 <span class="probe" role="status" hx-get="/settings/email/test" hx-trigger="load delay:1s" hx-swap="outerHTML">{{ "A test email is already being sent." if busy else test.message }}</span>
 {% elif test.state is not none %}
 <span class="probe {{ 'good' if test.state == 'sent' else 'bad' }}" role="status">{{ test.message }}</span>
+{% else %}
+<span class="probe muted">That test email is no longer remembered.</span>
 {% endif %}

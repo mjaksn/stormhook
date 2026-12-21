@@ -800,6 +800,31 @@ async def test_a_failed_email_test_names_the_error_and_what_to_check() -> None:
     )
 
 
+@pytest.mark.anyio
+async def test_an_email_test_that_cannot_be_composed_ends_as_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> EmailMessage:
+        raise ValueError(f"bad header for {MAIL_FROM}")
+
+    monkeypatch.setattr("stormhook.mail.compose", broken)
+    test = EmailTest(send=Outbox())
+    test.start(smtp_server(), email_account())
+    await test.wait()
+    assert test.state == "failed"
+    assert test.message == "Not sent (ValueError)."
+    assert MAIL_FROM not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_test_email_lost_to_a_restart_says_so(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    shown = (await client.get("/settings/email/test")).text
+    assert "That test email is no longer remembered." in shown
+
+
 def test_closing_does_not_wait_for_a_stalled_send() -> None:
     # A whole event loop, closed as a restart closes it: a send on the default
     # executor would hold that up until the send ended.

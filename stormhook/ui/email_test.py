@@ -50,8 +50,8 @@ class EmailTest:
             self._task.cancel()
 
     async def _run(self, server: SmtpServer, account: EmailAccount) -> None:
-        message = mail.compose([], account, now=datetime.now(UTC), test=True)
         try:
+            message = mail.compose([], account, now=datetime.now(UTC), test=True)
             await mail.send_detached(self._send or mail.send, message, server, account)
         except Exception as e:
             hint = mail.failure_hint(e)

@@ -936,7 +936,8 @@ async def test_email(request: Request) -> Response:
         return _page(request, "_email_test.html", {"unset": True})
     test = _ui(request).email_test
     started = test.start(server, account)
-    # Let the send start, so a server that refuses at once is shown at once.
+    # Let the test's task start its thread before the answer goes; the outcome comes
+    # later, by the page asking again.
     await asyncio.sleep(0)
     return _page(request, "_email_test.html", {"test": test, "busy": not started})
 

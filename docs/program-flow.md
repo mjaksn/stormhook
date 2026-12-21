@@ -336,14 +336,15 @@ flowchart TD
 Runs once uvicorn has stopped accepting connections and the open requests have
 finished, whether the serve ended by a signal, by polling stopping, or by a save in the
 settings UI. Apart from the history's delayed save, nothing needs writing at the end,
-since every change was saved when it happened. Closing the **Send a test** probes and saving `history.json`, and the restart
+since every change was saved when it happened. Closing the **Send a test** probes and the test email, and saving `history.json`, and the restart
 in place itself, come with PR #25.
 
 ```mermaid
 flowchart TD
   D0(["the lifespan shutdown begins (the finally blocks after yield)"]) --> D1{"settings pages mounted? (PR #25)"}
   D1 -->|yes| D2["probes.aclose(): cancel every Send a test still under way;<br/>each records in the history how it ended"]
-  D2 --> D3{"service?"}
+  D2 --> D2E["email_test.aclose(): stop waiting on a test email;<br/>its thread, which nothing waits for, ends by itself"]
+  D2E --> D3{"service?"}
   D3 -->|"None"| D4["save the history the pages kept while nothing polled"]
   D3 -->|yes| D5
   D4 --> D5
@@ -361,6 +362,6 @@ flowchart TD
   DX --> KEEP["Kept for the next start: each state file as its last poll or delivery saved it.<br/>A delivery cut off mid-request is still in its outbox and goes again,<br/>with the same delivery ID, after the next first good poll.<br/>Callbacks waited for stay in callbacks.json and are timed again then"]
   DX --> WHY{"did restart() ask for it? (PR #25)"}
   WHY -->|"no: a signal, or polling stopped"| STOP(["the process exits as chart 1 says"])
-  WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key, the setup code, the login throttle.<br/>New: the boot token, the trusted clock, the counters in /health,<br/>every source's state, read back from disk. Unsent emails are gone"]
+  WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key, the setup code, the login throttle.<br/>New: the boot token, the trusted clock, the counters in /health,<br/>the settings page's test email, every source's state, read back from disk. Unsent emails are gone"]
   RS --> PAGE(["the saved page's restart.js asks /ui/boot after 0.5 s, then 0.7 s after each answer,<br/>and goes back once the boot token changes,<br/>or says after 30 s that stormhook has not come back"])
 ```
