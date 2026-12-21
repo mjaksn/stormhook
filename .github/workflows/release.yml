@@ -1,82 +1,160 @@
 name: Release
 
-# When a release is published on GitHub, build the image for every platform the
-# Dockerfile supports and push it to the GitHub Container Registry, tagged with
-# the release's version and as latest. Publishing a release is the maintainer's
-# act; nothing else starts this, and a pull request never does.
+# Tags only. Nothing here fires on a branch or a pull request, so publishing is
+# always a deliberate act with a version number attached to it: merge the change
+# that bumps the version, then tag the commit that landed on main and push the tag.
+#
+# PyPI is published through a trusted publisher: a GitHub publisher on PyPI naming
+# this repository, this workflow file and the `pypi` environment below. It exchanges
+# a short-lived OIDC token at publish time, so no API token lives in the repository
+# secrets to leak or to rotate. Until the first upload creates the project, it is a
+# *pending* publisher, added from the publishing page of the PyPI account; that
+# upload turns it into an ordinary one.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
 
-# Read only by default; the one job that pushes asks for packages: write.
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  image:
-    name: publish the image
+  build:
+    name: build the distributions
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    env:
-      TAG: ${{ github.event.release.tag_name }}
-      IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The check below walks the history, and the shallow fetch that checkout
+          # does by default has none to walk.
+          fetch-depth: 0
 
-      - name: the tag must be v and the version in pyproject.toml
-        # So a release can never publish an image whose --version disagrees with
-        # its tag.
+      - name: the tag must be on main
+        # A squash merge writes a commit of its own, so a tag put on the branch
+        # before the merge names a commit that never reaches main. Merge first,
+        # then tag the commit that landed.
         run: |
-          case "$TAG" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::release tag $TAG is not vMAJOR.MINOR.PATCH"; exit 1 ;;
-          esac
-          declared="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          [ "v$declared" = "$TAG" ] || {
-            echo "::error::release tag $TAG does not match version $declared in pyproject.toml"
+          git fetch --no-tags --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
+            echo "::error::$GITHUB_REF_NAME is not on main; merge first, then tag the commit that landed"
             exit 1
           }
-          echo "VERSION=$declared" >> "$GITHUB_ENV"
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          # The emulators the arm builds run under, pinned by digest like the
-          # base image rather than the rolling latest the action pulls by default.
-          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-          platforms: arm,arm64
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: sign in to the GitHub Container Registry
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
-        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-
-      - name: build and push for amd64, arm64 and arm/v7
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64,linux/arm/v7
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ env.VERSION }}
-            ${{ env.IMAGE }}:latest
-          labels: |
-            org.opencontainers.image.version=${{ env.VERSION }}
-            org.opencontainers.image.revision=${{ github.sha }}
-
-      - name: the published image starts and answers
+      - name: the tag and the version must agree
+        # A tag that disagrees with pyproject.toml, or with the package's own
+        # __version__, publishes something nobody can find again. Cheaper to fail
+        # here than to yank a release. __version__ is read out of the source rather
+        # than imported, since importing the package needs its dependencies.
         run: |
-          docker run --detach --name probe --publish 5002:5002 "$IMAGE:$VERSION"
+          case "$GITHUB_REF_NAME" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH"; exit 1 ;;
+          esac
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          pkg_version="$(python3 -c 'import re, pathlib; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("stormhook/__init__.py").read_text()).group(1))')"
+          echo "tag $tag, pyproject $version, __version__ $pkg_version"
+          [ "$tag" = "$version" ] || {
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
+            exit 1
+          }
+          [ "$tag" = "$pkg_version" ] || {
+            echo "::error::tag $GITHUB_REF_NAME does not match stormhook.__version__ $pkg_version"
+            exit 1
+          }
+
+      - name: the notes come from the changelog
+        # One account of each release, in CHANGELOG.md, which the release page
+        # quotes. Lifted out here, before anything is published, so a tag the
+        # changelog says nothing about fails before PyPI or a registry has been
+        # touched rather than after, leaving half a release.
+        run: |
+          python3 - <<'PY' > notes.md
+          import os, pathlib, re, sys
+          version = os.environ["GITHUB_REF_NAME"][1:]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          found = re.search(
+              r"(?ms)^## \[?%s\]?(?=\s)[^\n]*\n(.*?)(?=^## |^\[[0-9]|\Z)"
+              % re.escape(version),
+              text)
+          if found is None or not found.group(1).strip():
+              raise SystemExit("CHANGELOG.md has no section for %s" % version)
+          sys.stdout.write(found.group(1).strip() + "\n")
+          PY
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+
+      - name: build the sdist, then the wheel from it
+        # Through setuptools' own build hooks, with the setuptools in
+        # requirements-build.lock, so nothing unpinned is fetched to build what is
+        # published. PyPI's publishing step checks the metadata before it uploads.
+        run: |
+          pip install --require-hashes --only-binary :all: -r requirements-build.lock
+          python scripts/build_dists.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: dist/
+
+      # Apart from the distributions, because the publish job uploads everything
+      # in dist/ to PyPI.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+
+  publish:
+    name: publish to PyPI
+    needs: [build]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write        # the OIDC token trusted publishing exchanges
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  docker:
+    name: build and push the image
+    # Behind `build` for its version check rather than behind `publish`: the image
+    # does not contain the distributions, so it goes out alongside the upload. It
+    # is built for amd64, arm64 and arm/v7 and tagged as the version, as
+    # MAJOR.MINOR and as latest.
+    needs: [build]
+    permissions:
+      contents: read
+      packages: write        # GHCR, through the token this job already has
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@61af7d12a53adef8d9664b0df746f86f888307b6
+
+  image-check:
+    name: the published image starts and reports the version
+    # The shared workflow pushes and stops there, so the image that went out is
+    # pulled back here and asked its version. A release page announcing an image
+    # that does not start would send people to a broken pull.
+    needs: [docker]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read         # the package stays private until it is made public
+    steps:
+      - name: pull it, start it and ask it
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker run --detach --name probe --publish 5002:5002 "$IMAGE:$version"
           for attempt in $(seq 1 30); do
             if curl --silent --fail http://127.0.0.1:5002/health > health.json; then
               break
@@ -86,7 +164,44 @@ jobs:
           cat health.json
           docker logs probe
           reported="$(python3 -c 'import json; print(json.load(open("health.json"))["version"])')"
-          [ "$reported" = "$VERSION" ] || {
-            echo "::error::the published image reported version $reported, not $VERSION"
+          [ "$reported" = "$version" ] || {
+            echo "::error::the published image reported version $reported, not $version"
             exit 1
           }
+
+  docker-hub:
+    name: mirror the image to Docker Hub
+    # Called separately from `docker`, so a Docker Hub outage or a rotated token
+    # costs Docker Hub and nothing else: the release page waits on GHCR only. It
+    # needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets.
+    needs: [build]
+    uses: mjaksn/workflows/.github/workflows/mirror-dockerhub.yml@61af7d12a53adef8d9664b0df746f86f888307b6
+    secrets: inherit
+
+  release:
+    name: create the GitHub release
+    # Behind the upload and the checked image, so the page never announces a
+    # release that cannot be installed or pulled.
+    needs: [publish, image-check]
+    runs-on: ubuntu-latest
+    # The only job that writes back to the repository, and the only one with no use
+    # for the OIDC token the publish job exchanges. Kept apart so that neither
+    # holds a permission the other needs.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+
+      - name: create the release
+        # gh rather than an action: the runner already has it, and the token it
+        # needs is the one this job was given. Nothing new to pin.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "stormhook ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md \
+            --verify-tag

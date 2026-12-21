@@ -39,7 +39,9 @@ webhook, usually a Home Assistant automation, when a trigger fires.
   callback, a delivery that could not be made.
 - `GET /health` for Docker's health check, naming any stale source.
 - Images for arm/v7, arm64 and amd64 on the GitHub Container Registry, as
-  `ghcr.io/mjaksn/stormhook:0.1.0`.
+  `ghcr.io/mjaksn/stormhook:0.1.0`, and on Docker Hub, as `mjaksn/stormhook:0.1.0`.
+- The package on PyPI, for running it without Docker: `pip install stormhook` on
+  Python 3.14 or later.
 
 ### Known limits
 

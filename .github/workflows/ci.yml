@@ -75,7 +75,7 @@ jobs:
       - name: build it
         # amd64 only and no push: this proves the Dockerfile still builds and
         # the image still starts. The arm legs build under emulation, which
-        # takes minutes, so release.yml builds them when a release is published.
+        # takes minutes, so release.yml builds them when a version is tagged.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -109,20 +109,76 @@ jobs:
             exit 1
           }
 
+  build:
+    name: build and install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - name: build the distributions, as release.yml does
+        run: |
+          pip install --require-hashes --only-binary :all: -r requirements-build.lock
+          python scripts/build_dists.py
+      - name: install the wheel somewhere else and run it
+        # From another directory on purpose: run from the checkout, Python would
+        # import the source tree and prove nothing about the wheel, which is what
+        # PyPI receives. The templates and static files are read at run time, so
+        # a wheel missing them would still import; this looks for them.
+        run: |
+          python -m venv /tmp/probe
+          /tmp/probe/bin/python -m pip install --quiet --require-hashes --only-binary :all: -r requirements.lock
+          /tmp/probe/bin/python -m pip install --quiet --no-deps dist/*.whl
+          /tmp/probe/bin/python -m pip check
+          cd /tmp
+          /tmp/probe/bin/stormhook --version
+          /tmp/probe/bin/python - <<'PY'
+          import pathlib
+          import stormhook
+          import stormhook.ui
+          here = pathlib.Path(stormhook.__file__).parent
+          assert str(here).startswith("/tmp/probe/"), f"imported {here}, not the wheel"
+          assert (here / "py.typed").exists(), "py.typed missing from the wheel"
+          ui = pathlib.Path(stormhook.ui.__file__).parent
+          for name in ("templates/base.html", "templates/settings.html", "static/htmx.min.js",
+                       "static/htmx.LICENSE", "static/style.css"):
+              assert (ui / name).exists(), f"{name} missing from the wheel"
+          print("ran", stormhook.__version__, "from", here)
+          PY
+
+  rehearsal:
+    name: the image publishing path still works
+    # release.yml builds and pushes the image through a workflow that lives in
+    # mjaksn/workflows. Left alone, that is a file nothing exercises until the
+    # next release, so it is called here too: one platform, nothing pushed.
+    permissions:
+      contents: read
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@61af7d12a53adef8d9664b0df746f86f888307b6
+    with:
+      platforms: linux/amd64
+      push: false
+
   gate:
     name: gate
     # The one check for the ruleset on main to require. It runs whatever the
     # others did, so a failure upstream is reported here rather than leaving
     # the gate skipped and the requirement satisfied by default.
     if: always()
-    needs: [lint, test, docker]
+    needs: [lint, test, docker, build, rehearsal]
     runs-on: ubuntu-latest
     steps:
       - name: every job must have succeeded
         run: |
-          echo "lint   ${{ needs.lint.result }}"
-          echo "test   ${{ needs.test.result }}"
-          echo "docker ${{ needs.docker.result }}"
-          [ "${{ needs.lint.result }}"   = "success" ] || exit 1
-          [ "${{ needs.test.result }}"   = "success" ] || exit 1
-          [ "${{ needs.docker.result }}" = "success" ] || exit 1
+          echo "lint      ${{ needs.lint.result }}"
+          echo "test      ${{ needs.test.result }}"
+          echo "docker    ${{ needs.docker.result }}"
+          echo "build     ${{ needs.build.result }}"
+          echo "rehearsal ${{ needs.rehearsal.result }}"
+          [ "${{ needs.lint.result }}"      = "success" ] || exit 1
+          [ "${{ needs.test.result }}"      = "success" ] || exit 1
+          [ "${{ needs.docker.result }}"    = "success" ] || exit 1
+          [ "${{ needs.build.result }}"     = "success" ] || exit 1
+          [ "${{ needs.rehearsal.result }}" = "success" ] || exit 1
