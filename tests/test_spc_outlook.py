@@ -4,6 +4,7 @@ Every file is built here from invented polygons in the shape of a live one (seen
 2026-12-04), served through httpx2's MockTransport. No test touches the network.
 """
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -482,8 +483,10 @@ def files(day2: dict[str, Any] | None = None) -> dict[int, dict[str, Any]]:
     }
 
 
-def poller_for(data_dir: Path, spc: Spc, target: Target) -> SpcOutlookPoller:
-    service = Service(config.load(data_dir), data_dir, clock=lambda: NOW, callback_key=b"k" * 32)
+def poller_for(
+    data_dir: Path, spc: Spc, target: Target, now: Callable[[], datetime] = lambda: NOW
+) -> SpcOutlookPoller:
+    service = Service(config.load(data_dir), data_dir, clock=now, callback_key=b"k" * 32)
     return SpcOutlookPoller(
         config.load(data_dir),
         data_dir,
@@ -564,6 +567,31 @@ async def test_the_outlook_poller_keeps_its_last_read(data_dir: Path, target: Ta
         await poller.poll_once()
     await poller.aclose()
     assert poller.last_read == kept
+
+
+@pytest.mark.anyio
+async def test_the_outlook_poller_keeps_each_file_held(data_dir: Path, target: Target) -> None:
+    clock = [NOW]
+    spc = Spc(files())
+    poller = poller_for(data_dir, spc, target, now=lambda: clock[0])
+    assert not poller.last_bodies
+    await poller.poll_once()
+    parts = poller.last_bodies
+    assert [(p.label, p.fetched_at) for p in parts] == [
+        ("Day 1 categorical", NOW),
+        ("Day 2 categorical", NOW),
+        ("Day 3 categorical", NOW),
+    ]
+    assert json.loads(parts[0].text) == spc.files[1]
+    # Every file answers 304: each part keeps the time of its 200.
+    clock[0] = NOW + timedelta(minutes=5)
+    await poller.poll_once()
+    assert poller.last_bodies == parts
+    spc.fail.add(3)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == parts
 
 
 @pytest.mark.anyio

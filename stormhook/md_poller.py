@@ -22,6 +22,7 @@ from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import Settings, SpcMdTrigger, Trigger
+from stormhook.masked import Part, as_text
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import spc_md
@@ -72,6 +73,8 @@ class SpcMdPoller(PolledSource):
     log = logging.getLogger("stormhook.spc_md")
     # Set at each good poll, and kept through a failed one; None until the first.
     last_read: MdRead | None = None
+    # The list, then each recent discussion's text read, in number order; not masked.
+    last_bodies: tuple[Part, ...] = ()
 
     def __init__(
         self,
@@ -89,6 +92,8 @@ class SpcMdPoller(PolledSource):
         # if it covers the point or None if it does not, so each text is read once in
         # a run.
         self._read: dict[str, tuple[datetime, str, DiscussionItem | None]] = {}
+        # Each read product's text and when it was read, by product.
+        self._texts: dict[str, Part] = {}
         # Products whose text could not be fetched, logged once until it can be: since
         # when (monotonic), and the last good poll then, for the staleness email.
         self._failing: dict[str, tuple[float, datetime | None]] = {}
@@ -183,7 +188,7 @@ class SpcMdPoller(PolledSource):
         one that cannot be read is logged once and not fetched again this run, and it
         counts towards staleness the same way while it is recent enough to fetch.
         """
-        listed, served = await spc_md.fetch_list(
+        listed, served, list_body = await spc_md.fetch_list(
             self.client, contact=self.contact, deadline=DEADLINE_SECONDS
         )
         # Counted back from now, by the server's time where it gave one, so that in a
@@ -226,6 +231,16 @@ class SpcMdPoller(PolledSource):
             recent=len(self._recent),
             read=len(self._read),
         )
+        self._texts = {k: v for k, v in self._texts.items() if k in keep}
+        newest: dict[str, tuple[datetime, Part]] = {}
+        for product, (issued, key, _) in self._read.items():
+            kept = product in self._recent and product in self._texts
+            if kept and (key not in newest or issued > newest[key][0]):
+                newest[key] = (issued, self._texts[product])
+        self.last_bodies = (
+            Part("Discussion list", self.trusted_now(), as_text(list_body)),
+            *(newest[key][1] for key in sorted(newest)),
+        )
         return served
 
     def extra_state(self) -> dict[str, Any]:
@@ -254,6 +269,8 @@ class SpcMdPoller(PolledSource):
                 text, entry.issued, latitude=self.latitude, longitude=self.longitude
             )
             self._read[entry.product] = (entry.issued, key, item)
+            number = key.rsplit("-", 1)[1]
+            self._texts[entry.product] = Part(f"MD {number}", self.trusted_now(), as_text(text))
         except ValueError as e:
             self.log.warning("Could not read an SPC mesoscale discussion (%s)", e)
             # One that had been failing has gone unread since it first failed, not

@@ -26,6 +26,7 @@ from pydantic import TypeAdapter, ValidationError
 from stormhook import mail
 from stormhook.config import Settings
 from stormhook.delivery import Delivery, Sender, Sent, plan
+from stormhook.masked import Part, as_text, mask
 from stormhook.service import Service, run_together
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
@@ -149,6 +150,8 @@ class AlertsPoller:
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
         self.last_read: AlertsRead | None = None
+        # The same read's body, masked as it was taken; empty until the first.
+        self.last_bodies: tuple[Part, ...] = ()
         self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
         self._point_recorded = True
         self._point_warned = False
@@ -264,6 +267,8 @@ class AlertsPoller:
         self.returning, self.waiting = result.returning, result.waiting
         self.last_success = now
         self.last_read = AlertsRead(listed=len(body["features"]))
+        masked = mask(body, latitude=self._latitude, longitude=self._longitude)
+        self.last_bodies = (Part("Active alerts", now, as_text(masked)),)
         self._fresh_at = self._monotonic()
         triggers = self._settings.config.triggers
         deliveries, sent = plan(

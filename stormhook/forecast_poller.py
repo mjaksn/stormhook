@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx2
@@ -27,6 +28,7 @@ from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import NwsForecastTrigger, Settings, Trigger
+from stormhook.masked import Part, as_text, mask
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
 from stormhook.service import Service
 from stormhook.sources import nws_forecast
@@ -81,6 +83,8 @@ class ForecastPoller(PolledSource):
     _state_mark: str | None = None
     # Set at each good poll, and kept through a failed one; None until the first.
     last_read: ForecastRead | None = None
+    # The body of the newest forecast taken, masked as it was taken; empty until the first.
+    last_bodies: tuple[Part, ...] = ()
 
     def __init__(
         self,
@@ -286,6 +290,13 @@ class ForecastPoller(PolledSource):
         # Recorded only now, with the state that holds its forecast.
         self.keep_with_point(grid.url)
         self.last_read = ForecastRead(new=True)
+        masked = mask(
+            fetched.body,
+            latitude=self.latitude,
+            longitude=self.longitude,
+            grid_path=urlsplit(grid.url).path,
+        )
+        self.last_bodies = (Part("Gridpoint forecast", self.trusted_now(), as_text(masked)),)
         return fetched.served
 
     def compare(self, now: datetime) -> Compared:

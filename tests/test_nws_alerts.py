@@ -473,6 +473,27 @@ async def test_the_alerts_poller_keeps_its_last_read(data_dir: Path, feed: Feed)
 
 
 @pytest.mark.anyio
+async def test_the_alerts_poller_keeps_its_last_body(data_dir: Path, feed: Feed) -> None:
+    body = collection(feature([TOR]))
+    body["title"] = "Current watches, warnings, and advisories for 35.2226 N, 97.4395 W"
+    feed.queue(body)
+    feed.fail()
+    poller = poller_for(data_dir, feed)
+    assert not poller.last_bodies
+    await poller.poll_once()
+    (part,) = poller.last_bodies
+    assert (part.label, part.fetched_at) == ("Active alerts", NOW)
+    assert "Current watches, warnings, and advisories for [point] N, [point] W" in part.text
+    assert "Tornado Warning issued by NWS Example" in part.text
+    for private in ("35.2226", "97.4395"):
+        assert private not in part.text
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == (part,)
+
+
+@pytest.mark.anyio
 async def test_a_restart_does_not_report_an_alert_again(
     data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
 ) -> None:

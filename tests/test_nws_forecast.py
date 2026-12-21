@@ -729,6 +729,44 @@ async def test_the_forecast_poller_keeps_its_last_read(data_dir: Path, target: T
 
 
 @pytest.mark.anyio
+async def test_the_forecast_poller_keeps_its_last_body(data_dir: Path, target: Target) -> None:
+    body = grid_body()
+    body["id"] = GRID_URL
+    body["geometry"] = {
+        "type": "Polygon",
+        "coordinates": [
+            [[-97.4395, 35.2226], [-97.4, 35.2226], [-97.4, 35.25], [-97.4395, 35.2226]]
+        ],
+    }
+    body["properties"].update(
+        {
+            "@id": GRID_URL,
+            "gridId": "ZZZ",
+            "gridX": 12,
+            "gridY": 34,
+        }
+    )
+    clock = [NOW]
+    api = Api(ok(body), lambda request: httpx2.Response(304), lambda r: httpx2.Response(404))
+    poller = poller_for(data_dir, api, target, now=lambda: clock[0])
+    assert not poller.last_bodies
+    await poller.poll_once()
+    (part,) = poller.last_bodies
+    assert (part.label, part.fetched_at) == ("Gridpoint forecast", NOW)
+    assert "minTemperature" in part.text
+    for private in ("35.2226", "97.4395", "ZZZ", "12,34", GRID_URL):
+        assert private not in part.text
+    # A 304 keeps the part, with the time of the 200 that brought it.
+    clock[0] = NOW + timedelta(minutes=15)
+    await poller.poll_once()
+    assert poller.last_bodies == (part,)
+    with pytest.raises(GridMoved):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == (part,)
+
+
+@pytest.mark.anyio
 async def test_a_moved_gridpoint_is_looked_up_again(data_dir: Path, target: Target) -> None:
     api = Api(ok(grid_body()), lambda request: httpx2.Response(404), ok(grid_body()))
     poller = poller_for(data_dir, api, target)

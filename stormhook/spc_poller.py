@@ -24,6 +24,7 @@ import httpx2
 
 from stormhook import polled
 from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
+from stormhook.masked import Part, as_text
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
@@ -66,6 +67,27 @@ class OutlookRead:
     highest: Mapping[OutlookDay, Label | None]
 
 
+# A day's files in the order its parts are listed, and what each is called.
+_FILE_ORDER = ("cat", "torn", "cigtorn", "wind", "cigwind", "hail", "cighail")
+_FILE_NAMES = {
+    "cat": "categorical",
+    "torn": "tornado",
+    "wind": "wind",
+    "hail": "hail",
+}
+
+
+def _label(day: OutlookDay, name: str) -> str:
+    """Name one file's part, such as ``Day 1 tornado intensity``."""
+    if name.startswith("cig"):
+        return f"Day {day} {_FILE_NAMES[name[3:]]} intensity"
+    return f"Day {day} {_FILE_NAMES[name]}"
+
+
+def _file_order(key: tuple[OutlookDay, str]) -> tuple[int, int]:
+    return key[0], _FILE_ORDER.index(key[1])
+
+
 class SpcOutlookPoller(PolledSource):
     """Keeps the SPC outlook at the point, and the triggers' view of it, up to date."""
 
@@ -77,6 +99,8 @@ class SpcOutlookPoller(PolledSource):
     log = logging.getLogger("stormhook.spc_outlook")
     # Set at each good poll, and kept through a failed one; None until the first.
     last_read: OutlookRead | None = None
+    # One part per file held, kept with the same reads; the files are national, so not masked.
+    last_bodies: tuple[Part, ...] = ()
 
     def __init__(
         self,
@@ -98,6 +122,8 @@ class SpcOutlookPoller(PolledSource):
         self._asked: dict[tuple[OutlookDay, str], tuple[str | None, str | None]] = {}
         self._bodies: dict[tuple[OutlookDay, str], Mapping[str, Any]] = {}
         self._latest: dict[tuple[OutlookDay, str], OutlookItem] = {}
+        # Each file's last 200, as text and when it came.
+        self._parts: dict[tuple[OutlookDay, str], Part] = {}
         # Per hazard: when it was last read whole (monotonic), and what went wrong since.
         # Fresh counts from the start for a hazard not yet read; read only once it is.
         self._hazard_fresh: dict[Hazard, float] = {}
@@ -248,6 +274,7 @@ class SpcOutlookPoller(PolledSource):
         keep = {"cat"} | {n for h in hazards for n in (FILES[h], f"cig{FILES[h]}")}
         asked = {k: v for k, v in self._asked.items() if k[1] in keep}
         bodies = {k: v for k, v in self._bodies.items() if k[1] in keep}
+        parts = {k: v for k, v in self._parts.items() if k[1] in keep}
         latest = {k: v for k, v in self._latest.items() if k[1] in ("categorical", *hazards)}
         changed: set[tuple[OutlookDay, str]] = set()
         asked_now: set[tuple[OutlookDay, str]] = set()
@@ -268,6 +295,9 @@ class SpcOutlookPoller(PolledSource):
             served = served or fetched.served
             if fetched.body is not None:
                 bodies[(day, name)] = fetched.body
+                parts[(day, name)] = Part(
+                    _label(day, name), self.trusted_now(), as_text(fetched.body)
+                )
                 asked[(day, name)] = (fetched.etag, fetched.last_modified)
                 changed.add((day, name))
 
@@ -321,6 +351,8 @@ class SpcOutlookPoller(PolledSource):
             else:
                 self._hazard_read(hazard)
         self._asked, self._bodies, self._latest = asked, bodies, latest
+        self._parts = parts
+        self.last_bodies = tuple(parts[k] for k in sorted(parts, key=_file_order))
         self._unread = unread
         self.last_read = OutlookRead(
             files=len(asked_now),
