@@ -67,6 +67,25 @@ jobs:
             exit 1
           }
 
+      - name: the notes come from the changelog
+        # One account of each release, in CHANGELOG.md, which the release page
+        # quotes. Lifted out here, before anything is published, so a tag the
+        # changelog says nothing about fails before PyPI or a registry has been
+        # touched rather than after, leaving half a release.
+        run: |
+          python3 - <<'PY' > notes.md
+          import os, pathlib, re, sys
+          version = os.environ["GITHUB_REF_NAME"][1:]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          found = re.search(
+              r"(?ms)^## \[?%s\]?(?=\s)[^\n]*\n(.*?)(?=^## |^\[[0-9]|\Z)"
+              % re.escape(version),
+              text)
+          if found is None or not found.group(1).strip():
+              raise SystemExit("CHANGELOG.md has no section for %s" % version)
+          sys.stdout.write(found.group(1).strip() + "\n")
+          PY
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
@@ -83,6 +102,13 @@ jobs:
         with:
           name: distributions
           path: dist/
+
+      # Apart from the distributions, because the publish job uploads everything
+      # in dist/ to PyPI.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
 
   publish:
     name: publish to PyPI
@@ -164,33 +190,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-
-      - name: the notes come from the changelog
-        # One account of each release, in CHANGELOG.md, which the release page
-        # quotes. A tag the changelog says nothing about fails here rather than
-        # publishing an empty page.
-        run: |
-          python3 - <<'PY' > notes.md
-          import os, pathlib, re, sys
-          version = os.environ["GITHUB_REF_NAME"][1:]
-          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
-          found = re.search(
-              r"(?ms)^## \[?%s\]?(?=\s)[^\n]*\n(.*?)(?=^## |^\[[0-9]|\Z)"
-              % re.escape(version),
-              text)
-          if found is None or not found.group(1).strip():
-              raise SystemExit("CHANGELOG.md has no section for %s" % version)
-          sys.stdout.write(found.group(1).strip() + "\n")
-          PY
+          name: release-notes
 
       - name: create the release
         # gh rather than an action: the runner already has it, and the token it
         # needs is the one this job was given. Nothing new to pin.
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
             --title "stormhook ${GITHUB_REF_NAME#v}" \
