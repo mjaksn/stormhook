@@ -139,8 +139,9 @@ flowchart TD
 The lifespan starts one task, `polling`, and everything stormhook does on its own runs
 under it: each source's polls and deliveries, the staleness timers, the failure email
 and the callback deadlines. Any one of them ending stops them all, and the process
-then exits so that Docker starts it again. The history's delayed save runs under it
-too.
+then exits so that Docker starts it again. The history's delayed save is not under it:
+it runs beside the tasks on the event loop, so its ending stops nothing, and
+`history.aclose()` writes whatever is left at shutdown (chart 8).
 
 ```mermaid
 flowchart TD
