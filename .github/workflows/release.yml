@@ -1,0 +1,92 @@
+name: Release
+
+# When a release is published on GitHub, build the image for every platform the
+# Dockerfile supports and push it to the GitHub Container Registry, tagged with
+# the release's version and as latest. Publishing a release is the maintainer's
+# act; nothing else starts this, and a pull request never does.
+on:
+  release:
+    types: [published]
+
+# Read only by default; the one job that pushes asks for packages: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: publish the image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: the tag must be v and the version in pyproject.toml
+        # So a release can never publish an image whose --version disagrees with
+        # its tag.
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::release tag $TAG is not vMAJOR.MINOR.PATCH"; exit 1 ;;
+          esac
+          declared="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          [ "v$declared" = "$TAG" ] || {
+            echo "::error::release tag $TAG does not match version $declared in pyproject.toml"
+            exit 1
+          }
+          echo "VERSION=$declared" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # The emulators the arm builds run under, pinned by digest like the
+          # base image rather than the rolling latest the action pulls by default.
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm,arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: sign in to the GitHub Container Registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: build and push for amd64, arm64 and arm/v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: the published image starts and answers
+        run: |
+          docker run --detach --name probe --publish 5002:5002 "$IMAGE:$VERSION"
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:5002/health > health.json; then
+              break
+            fi
+            sleep 1
+          done
+          cat health.json
+          docker logs probe
+          reported="$(python3 -c 'import json; print(json.load(open("health.json"))["version"])')"
+          [ "$reported" = "$VERSION" ] || {
+            echo "::error::the published image reported version $reported, not $VERSION"
+            exit 1
+          }
