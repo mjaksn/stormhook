@@ -741,6 +741,7 @@ async def test_the_forecast_poller_keeps_its_last_body(data_dir: Path, target: T
     body["properties"].update(
         {
             "@id": GRID_URL,
+            "elevation": {"unitCode": "wmoUnit:m", "value": 357.0888},
             "forecastOffice": "https://api.weather.gov/offices/ZZZ",
             "gridId": "ZZZ",
             "gridX": 12,
@@ -755,7 +756,7 @@ async def test_the_forecast_poller_keeps_its_last_body(data_dir: Path, target: T
     (part,) = poller.last_bodies
     assert (part.label, part.fetched_at) == ("Gridpoint forecast", NOW)
     assert "minTemperature" in part.text
-    for private in ("35.2226", "97.4395", "ZZZ", "12,34", GRID_URL):
+    for private in ("35.2226", "97.4395", "ZZZ", "12,34", GRID_URL, "357.0888"):
         assert private not in part.text
     # A 304 keeps the part, with the time of the 200 that brought it.
     clock[0] = NOW + timedelta(minutes=15)
@@ -765,6 +766,36 @@ async def test_the_forecast_poller_keeps_its_last_body(data_dir: Path, target: T
         await poller.poll_once()
     await poller.aclose()
     assert poller.last_bodies == (part,)
+
+
+@pytest.mark.anyio
+async def test_a_body_that_cannot_be_shown_still_takes_the_forecast(
+    data_dir: Path,
+    target: Target,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    api = Api(ok(grid_body()), ok(grid_body(updated="2026-12-05T20:00:00+00:00")))
+    poller = poller_for(data_dir, api, target)
+    await poller.poll_once()
+    (part,) = poller.last_bodies
+    first = poller._newest
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise RecursionError("35.2226 and 97.4395")
+
+    monkeypatch.setattr("stormhook.forecast_poller.mask", refuse)
+    await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == (part,)
+    assert poller.last_read == ForecastRead(new=True)
+    assert poller._last_modified is not None
+    assert first is not None
+    assert poller._newest is not None
+    assert poller._newest > first
+    assert "RecursionError" in caplog.text
+    for private in ("35.2226", "97.4395"):
+        assert private not in caplog.text
 
 
 @pytest.mark.anyio

@@ -24,7 +24,7 @@ import httpx2
 
 from stormhook import polled
 from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
-from stormhook.masked import Part, as_text
+from stormhook.masked import Part, as_text, guarded
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
@@ -295,9 +295,12 @@ class SpcOutlookPoller(PolledSource):
             served = served or fetched.served
             if fetched.body is not None:
                 bodies[(day, name)] = fetched.body
-                parts[(day, name)] = Part(
-                    _label(day, name), self.trusted_now(), as_text(fetched.body)
+                part = guarded(
+                    self.log,
+                    lambda: Part(_label(day, name), self.trusted_now(), as_text(fetched.body)),
                 )
+                if part is not None:
+                    parts[(day, name)] = part
                 asked[(day, name)] = (fetched.etag, fetched.last_modified)
                 changed.add((day, name))
 

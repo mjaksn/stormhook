@@ -1,15 +1,18 @@
-"""A fetched body as text, with every trace of the configured point replaced.
+"""A fetched body as text, with the configured coordinates and the forecast's cell masked.
 
 The status page shows each source's last body, and a body can place the home: the NWS
-alerts title names the coordinates, and the forecast carries the grid cell's outline and
-its gridpoint URL. Pollers mask a body as they take it, so the UI only ever holds masked
-text. Alert polygons, area names and county codes stay as received.
+alerts title names the coordinates, and the forecast carries the grid cell's outline,
+links, office and elevation. Pollers mask a body as they take it, so the UI only ever
+holds masked text. Alert polygons, area names and county codes stay as received.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -18,6 +21,8 @@ MASK = "[point]"
 
 _GRID_KEYS = frozenset({"gridId", "gridX", "gridY"})
 _OFFICE_KEY = "forecastOffice"
+# Whole values masked, beside the grid keys, when the body is a gridpoint forecast.
+_CELL_KEYS = ("geometry", _OFFICE_KEY, "elevation")
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,20 @@ class Part:
     label: str
     fetched_at: datetime
     text: str
+
+
+def guarded[T](log: logging.Logger, build: Callable[[], T]) -> T | None:
+    """Return what build returns, or None, with a warning, if it raises.
+
+    The status page's copy of a body is for display only, so building it must never
+    fail a poll. The warning names the exception's type and nothing else, since its
+    text or the body could carry the location.
+    """
+    try:
+        return build()
+    except Exception as e:
+        log.warning("Could not keep the last body for display (%s)", type(e).__name__)
+        return None
 
 
 def as_text(body: object) -> str:
@@ -77,15 +96,15 @@ def mask(
             return _NUMBER.sub(replace, node)
         if isinstance(node, bool):
             return node
+        if isinstance(node, float) and not math.isfinite(node):
+            return node
         if isinstance(node, int | float):
             decimals = max(0, -int(Decimal(repr(node)).as_tuple().exponent))
             return MASK if _near(node, decimals, targets) else node
         if isinstance(node, dict):
             result: dict[object, object] = {}
             for key, value in node.items():
-                if key in _GRID_KEYS or (
-                    key in ("geometry", _OFFICE_KEY) and grid_path is not None
-                ):
+                if key in _GRID_KEYS or (key in _CELL_KEYS and grid_path is not None):
                     result[key] = MASK
                 else:
                     result[walk(key) if isinstance(key, str) else key] = walk(value)

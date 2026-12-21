@@ -494,6 +494,47 @@ async def test_the_alerts_poller_keeps_its_last_body(data_dir: Path, feed: Feed)
 
 
 @pytest.mark.anyio
+async def test_a_body_that_cannot_be_shown_still_delivers_started(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    alert = feature([TOR])
+    alert["properties"]["parameters"]["odd"] = float("nan")
+    body = json.dumps(collection(alert), allow_nan=True)
+    feed.responses.append(lambda request: httpx2.Response(200, content=body))
+    poller = poller_for(data_dir, feed)
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert [c.transition for c in changes] == ["started"]
+    assert [d.transition for d in poller.sender.pending] == ["started"]
+    assert poller.last_read == AlertsRead(listed=1)
+    assert poller.last_success == NOW
+    assert "ValueError" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_capture_that_raises_never_costs_a_delivery(
+    data_dir: Path,
+    feed: Feed,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise RecursionError("35.2226 and 97.4395")
+
+    monkeypatch.setattr("stormhook.poller.mask", refuse)
+    feed.queue(collection(feature([TOR])))
+    poller = poller_for(data_dir, feed)
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert [c.transition for c in changes] == ["started"]
+    assert [d.transition for d in poller.sender.pending] == ["started"]
+    assert poller.last_bodies == ()
+    assert "RecursionError" in caplog.text
+    for private in ("35.2226", "97.4395"):
+        assert private not in caplog.text
+
+
+@pytest.mark.anyio
 async def test_a_restart_does_not_report_an_alert_again(
     data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
 ) -> None:

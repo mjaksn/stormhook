@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import math
 
-from stormhook.masked import as_text, mask
+import pytest
+
+from stormhook.masked import as_text, guarded, mask
 
 LAT = 31.5123
 LON = -93.2456
@@ -127,3 +131,31 @@ def test_the_forecast_office_is_masked() -> None:
         "kept": "https://api.weather.gov/offices/XYZ",
     }
     assert _mask(body) == body
+
+
+def test_a_float_that_is_not_finite_is_left_as_it_is() -> None:
+    result = _mask({"a": float("nan"), "b": float("inf"), "c": [-float("inf")]})
+    assert isinstance(result, dict)
+    assert math.isnan(result["a"])
+    assert result["b"] == float("inf")
+    assert result["c"] == [-float("inf")]
+
+
+def test_the_forecast_elevation_is_masked() -> None:
+    body = {"elevation": {"unitCode": "wmoUnit:m", "value": 357.0888}, "kept": 1}
+    assert _mask(body, GRID) == {"elevation": "[point]", "kept": 1}
+    assert _mask(body) == {"elevation": {"unitCode": "wmoUnit:m", "value": 357.0888}, "kept": 1}
+
+
+def test_guarded_returns_the_result() -> None:
+    assert guarded(logging.getLogger("t"), lambda: 5) == 5
+
+
+def test_guarded_logs_the_type_only_and_returns_none(caplog: pytest.LogCaptureFixture) -> None:
+    def build() -> int:
+        raise ValueError("secret 31.5123")
+
+    assert guarded(logging.getLogger("stormhook.t"), build) is None
+    assert "ValueError" in caplog.text
+    assert "secret" not in caplog.text
+    assert "31.5123" not in caplog.text

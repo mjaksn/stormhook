@@ -22,7 +22,7 @@ from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import Settings, SpcMdTrigger, Trigger
-from stormhook.masked import Part, as_text
+from stormhook.masked import Part, as_text, guarded
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import spc_md
@@ -237,10 +237,15 @@ class SpcMdPoller(PolledSource):
             kept = product in self._recent and product in self._texts
             if kept and (key not in newest or issued > newest[key][0]):
                 newest[key] = (issued, self._texts[product])
-        self.last_bodies = (
-            Part("Discussion list", self.trusted_now(), as_text(list_body)),
-            *(newest[key][1] for key in sorted(newest)),
+        shown = guarded(
+            self.log,
+            lambda: (
+                Part("Discussion list", self.trusted_now(), as_text(list_body)),
+                *(newest[key][1] for key in sorted(newest)),
+            ),
         )
+        if shown is not None:
+            self.last_bodies = shown
         return served
 
     def extra_state(self) -> dict[str, Any]:
@@ -269,8 +274,12 @@ class SpcMdPoller(PolledSource):
                 text, entry.issued, latitude=self.latitude, longitude=self.longitude
             )
             self._read[entry.product] = (entry.issued, key, item)
-            number = key.rsplit("-", 1)[1]
-            self._texts[entry.product] = Part(f"MD {number}", self.trusted_now(), as_text(text))
+            part = guarded(
+                self.log,
+                lambda: Part(f"MD {key.rsplit('-', 1)[1]}", self.trusted_now(), as_text(text)),
+            )
+            if part is not None:
+                self._texts[entry.product] = part
         except ValueError as e:
             self.log.warning("Could not read an SPC mesoscale discussion (%s)", e)
             # One that had been failing has gone unread since it first failed, not
