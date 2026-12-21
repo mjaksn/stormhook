@@ -357,8 +357,31 @@ async def test_a_form_without_its_token_or_from_another_site_is_refused(
         headers={"sec-fetch-site": "cross-site"},
     )
     assert fetched.status_code == 403
+    # A sandboxed frame or a data: page on any site posts with this Origin, and over
+    # plain HTTP to a LAN address no Sec-Fetch-Site comes with it.
+    opaque = await client.post(
+        "/settings/location",
+        data={**data, "csrf": token},
+        headers={"origin": "null"},
+    )
+    assert opaque.status_code == 403
     assert saved(data_dir) == before
     assert ui.restarts == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_a_form_posted_as_a_browser_posts_it_is_taken(data_dir: Path) -> None:
+    # Over plain HTTP to a LAN address, Chromium sends the page's Origin and no
+    # Sec-Fetch-Site.
+    async with client_for(ui_for(data_dir)) as client:
+        token = csrf_of(await client.get("/setup"))
+        response = await client.post(
+            "/setup",
+            data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD},
+            headers={"origin": "http://stormhook.test"},
+        )
+    assert response.status_code == 303
+    assert saved(data_dir)[1]["ui"]["password_hash"]
 
 
 @pytest.mark.anyio
@@ -367,6 +390,10 @@ async def test_pages_carry_security_headers_and_cookies_are_strict(data_dir: Pat
         response = await client.get("/setup")
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["x-frame-options"] == "DENY"
+    # Under no-referrer a browser posts every form with Origin: null, which the origin
+    # check refuses, so no form could be sent. A test client cannot show that, since it
+    # sends no Origin of its own, so the policy itself is pinned here.
+    assert response.headers["referrer-policy"] == "same-origin"
     cookie = response.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=strict" in cookie
 
