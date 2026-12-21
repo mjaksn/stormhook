@@ -429,6 +429,17 @@ async def test_health_and_static_files_need_no_login(data_dir: Path) -> None:
         assert script.status_code == 200 and len(script.content) == 52_182
 
 
+@pytest.mark.anyio
+async def test_every_page_names_the_icon_and_it_is_served(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        page = (await client.get("/setup")).text
+        assert '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">' in page
+        icon = await client.get("/static/favicon.svg")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"].startswith("image/svg+xml")
+        assert icon.content.startswith(b"<svg")
+
+
 # Settings
 
 
