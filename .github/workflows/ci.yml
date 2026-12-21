@@ -156,7 +156,7 @@ jobs:
     # next release, so it is called here too: one platform, nothing pushed.
     permissions:
       contents: read
-    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@4e3dd222b30281d7c355286508542800ca5de33d
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@61af7d12a53adef8d9664b0df746f86f888307b6
     with:
       platforms: linux/amd64
       push: false

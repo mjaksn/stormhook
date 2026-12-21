@@ -134,7 +134,7 @@ jobs:
     permissions:
       contents: read
       packages: write        # GHCR, through the token this job already has
-    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@4e3dd222b30281d7c355286508542800ca5de33d
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@61af7d12a53adef8d9664b0df746f86f888307b6
 
   image-check:
     name: the published image starts and reports the version
@@ -175,7 +175,7 @@ jobs:
     # costs Docker Hub and nothing else: the release page waits on GHCR only. It
     # needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets.
     needs: [build]
-    uses: mjaksn/workflows/.github/workflows/mirror-dockerhub.yml@4e3dd222b30281d7c355286508542800ca5de33d
+    uses: mjaksn/workflows/.github/workflows/mirror-dockerhub.yml@61af7d12a53adef8d9664b0df746f86f888307b6
     secrets: inherit
 
   release:
