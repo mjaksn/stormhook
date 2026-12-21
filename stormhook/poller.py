@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -47,6 +48,14 @@ DEADLINE_SECONDS = 25.0
 WATCH_SECONDS = 30.0
 
 log = logging.getLogger("stormhook.nws_alerts")
+
+
+@dataclass(frozen=True)
+class AlertsRead:
+    """What the last good poll of the alerts feed held."""
+
+    listed: int
+
 
 _SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
 
@@ -139,6 +148,7 @@ class AlertsPoller:
         self.missing: dict[str, int] = {}
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
+        self.last_read: AlertsRead | None = None
         self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
         self._point_recorded = True
         self._point_warned = False
@@ -253,6 +263,7 @@ class AlertsPoller:
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
         self.returning, self.waiting = result.returning, result.waiting
         self.last_success = now
+        self.last_read = AlertsRead(listed=len(body["features"]))
         self._fresh_at = self._monotonic()
         triggers = self._settings.config.triggers
         deliveries, sent = plan(

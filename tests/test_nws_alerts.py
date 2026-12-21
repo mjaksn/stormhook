@@ -23,6 +23,7 @@ from stormhook.poller import (
     POLL_SECONDS,
     STATE_FILE,
     AlertsPoller,
+    AlertsRead,
 )
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
@@ -455,6 +456,20 @@ async def test_a_failed_fetch_changes_nothing(
     for private in ("35.2226", "97.4395", CONTACT, "api.weather.gov"):
         assert private not in caplog.text
         assert private not in reason
+
+
+@pytest.mark.anyio
+async def test_the_alerts_poller_keeps_its_last_read(data_dir: Path, feed: Feed) -> None:
+    feed.queue(collection(feature([TOR]), feature([TOR], message="other")))
+    feed.fail()
+    poller = poller_for(data_dir, feed)
+    assert poller.last_read is None
+    await poller.poll_once()
+    assert poller.last_read == AlertsRead(listed=2)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == AlertsRead(listed=2)
 
 
 @pytest.mark.anyio

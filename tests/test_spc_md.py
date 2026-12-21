@@ -20,7 +20,7 @@ from test_mail import Recorder
 from stormhook import config
 from stormhook.__main__ import make_service
 from stormhook.delivery import plan
-from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, SpcMdPoller
+from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, MdRead, SpcMdPoller
 from stormhook.service import Service
 from stormhook.sources import spc_md
 from stormhook.sources.nws_alerts import FetchError
@@ -397,6 +397,26 @@ async def test_a_poll_delivers_a_discussion_covering_the_point(
     for secret in ("35.2226", "-97.4395", CONTACT, HOOK_ID):
         assert secret not in state
         assert secret not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_md_poller_keeps_its_last_read(data_dir: Path, target: Target) -> None:
+    api = Api(products())
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = poller_for(data_dir, handler, target)
+    assert poller.last_read is None
+    await poller.poll_once()
+    # Three listed, two of them recent, both read, and one of those covers the point.
+    assert poller.last_read == MdRead(listed=3, recent=2, read=2, covering=1)
+    down[0] = True
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == MdRead(listed=3, recent=2, read=2, covering=1)
 
 
 @pytest.mark.anyio

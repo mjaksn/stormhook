@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from stormhook.sources.spc_outlook import (
     FILES,
     HAZARD_DAYS,
     Hazard,
+    Label,
     NotTogether,
     OutlookDay,
     OutlookItem,
@@ -51,6 +53,21 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
     return polled.has_unfinished(data_dir, settings, STATE_FILE, POINT_FILE)
 
 
+@dataclass(frozen=True)
+class OutlookRead:
+    """What the last good poll of the outlook files brought.
+
+    ``files`` were asked for and ``changed`` of them answered 200. For each categorical
+    day, ``highest`` is the highest category anywhere in its file (None for no area)
+    and ``issued`` when it was issued.
+    """
+
+    files: int
+    changed: int
+    highest: Mapping[OutlookDay, Label | None]
+    issued: Mapping[OutlookDay, datetime]
+
+
 class SpcOutlookPoller(PolledSource):
     """Keeps the SPC outlook at the point, and the triggers' view of it, up to date."""
 
@@ -60,6 +77,8 @@ class SpcOutlookPoller(PolledSource):
     point_file = POINT_FILE
     item_type = OutlookItem
     log = logging.getLogger("stormhook.spc_outlook")
+    # Set at each good poll, and kept through a failed one; None until the first.
+    last_read: OutlookRead | None = None
 
     def __init__(
         self,
@@ -233,11 +252,13 @@ class SpcOutlookPoller(PolledSource):
         bodies = {k: v for k, v in self._bodies.items() if k[1] in keep}
         latest = {k: v for k, v in self._latest.items() if k[1] in ("categorical", *hazards)}
         changed: set[tuple[OutlookDay, str]] = set()
+        asked_now: set[tuple[OutlookDay, str]] = set()
         unread: set[str] = set()
 
         async def get(day: OutlookDay, name: str) -> None:
             nonlocal served
             etag, modified = asked.get((day, name), (None, None))
+            asked_now.add((day, name))
             fetched = await spc_outlook.fetch(
                 self.client,
                 day,
@@ -303,6 +324,12 @@ class SpcOutlookPoller(PolledSource):
                 self._hazard_read(hazard)
         self._asked, self._bodies, self._latest = asked, bodies, latest
         self._unread = unread
+        self.last_read = OutlookRead(
+            files=len(asked_now),
+            changed=len(changed),
+            highest={d: spc_outlook.highest(bodies[(d, "cat")]) for d in DAYS},
+            issued={d: latest[(d, "categorical")].issued_at for d in DAYS},
+        )
         return served
 
     def compare(self, now: datetime) -> Compared:

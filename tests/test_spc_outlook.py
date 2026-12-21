@@ -29,7 +29,7 @@ from stormhook.sources.spc_outlook import (
     newest,
     parse,
 )
-from stormhook.spc_poller import POINT_FILE, STATE_FILE, SpcOutlookPoller
+from stormhook.spc_poller import POINT_FILE, STATE_FILE, OutlookRead, SpcOutlookPoller
 
 LATITUDE, LONGITUDE = 35.2226, -97.4395
 CONTACT = "someone@example.com"
@@ -535,6 +535,42 @@ async def test_unchanged_files_are_asked_for_with_their_etag(
     assert all(r.headers.get("If-None-Match") for r in second)
     # The time zone is looked up once a day, not every poll.
     assert sum(r.url.host == "api.weather.gov" for r in spc.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_the_outlook_poller_keeps_its_last_read(data_dir: Path, target: Target) -> None:
+    # Day 1 holds a Moderate area far from the point, above the Marginal one at it.
+    issue, expire = "202612051630", "202612061200"
+    day1 = outlook(
+        feature("MRGL", 3, 8.0, issue=issue, expire=expire),
+        feature("MDT", 6, 1.0, issue=issue, expire=expire, lon=LONGITUDE + 20),
+    )
+    spc = Spc({**files(), 1: day1})
+    poller = poller_for(data_dir, spc, target)
+    assert poller.last_read is None
+    await poller.poll_once()
+    first = poller.last_read
+    assert first == OutlookRead(
+        files=3,
+        changed=3,
+        highest={1: "MDT", 2: "ENH", 3: "TSTM"},
+        issued={
+            1: datetime(2026, 12, 5, 16, 30, tzinfo=UTC),
+            2: datetime(2026, 12, 5, 17, 30, tzinfo=UTC),
+            3: datetime(2026, 12, 5, 19, 30, tzinfo=UTC),
+        },
+    )
+    await poller.poll_once()
+    assert first is not None
+    assert poller.last_read == OutlookRead(
+        files=3, changed=0, highest=first.highest, issued=first.issued
+    )
+    kept = poller.last_read
+    spc.fail.add(3)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == kept
 
 
 @pytest.mark.anyio

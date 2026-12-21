@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,21 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
     return polled.has_unfinished(data_dir, settings, STATE_FILE, POINT_FILE)
 
 
+@dataclass(frozen=True)
+class MdRead:
+    """What the last good poll of the discussions brought.
+
+    ``listed`` is the length of the list, ``recent`` those within the look-back,
+    ``read`` the products whose text has been read, and ``covering`` those of them
+    that cover the point.
+    """
+
+    listed: int
+    recent: int
+    read: int
+    covering: int
+
+
 class SpcMdPoller(PolledSource):
     """Keeps the discussions covering the point, and the triggers' view, up to date."""
 
@@ -56,6 +72,8 @@ class SpcMdPoller(PolledSource):
     point_file = POINT_FILE
     item_type = DiscussionItem
     log = logging.getLogger("stormhook.spc_md")
+    # Set at each good poll, and kept through a failed one; None until the first.
+    last_read: MdRead | None = None
 
     def __init__(
         self,
@@ -205,6 +223,12 @@ class SpcMdPoller(PolledSource):
         # again at every poll.
         held = {key for _, key, _ in self._read.values()}
         self._winners = {k: v for k, v in self._winners.items() if v >= cutoff or k in held}
+        self.last_read = MdRead(
+            listed=len(listed),
+            recent=len(self._recent),
+            read=len(self._read),
+            covering=sum(1 for _, _, item in self._read.values() if item is not None),
+        )
         return served
 
     def extra_state(self) -> dict[str, Any]:

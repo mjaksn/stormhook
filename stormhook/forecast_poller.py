@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,18 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
 _NEWEST: TypeAdapter[AwareDatetime | None] = TypeAdapter(AwareDatetime | None)
 
 
+@dataclass(frozen=True)
+class ForecastRead:
+    """What the last good poll of the forecast brought.
+
+    ``new`` is False for a 304 or a copy older than the one held. ``updated_at`` is
+    the update time of the forecast held.
+    """
+
+    new: bool
+    updated_at: datetime | None
+
+
 class ForecastPoller(PolledSource):
     """Keeps the forecast's lows and highs, and the triggers' view of them, up to date."""
 
@@ -68,6 +81,8 @@ class ForecastPoller(PolledSource):
     # file could name that cell: see extra_state.
     _newest_ahead = False
     _state_mark: str | None = None
+    # Set at each good poll, and kept through a failed one; None until the first.
+    last_read: ForecastRead | None = None
 
     def __init__(
         self,
@@ -243,6 +258,7 @@ class ForecastPoller(PolledSource):
             self._grid = None
             raise
         if fetched.body is None:
+            self.last_read = ForecastRead(new=False, updated_at=self._newest)
             return fetched.served
         skipped: list[str] = []
         current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
@@ -253,6 +269,7 @@ class ForecastPoller(PolledSource):
         )
         if self._newest is not None and updated is not None and updated < self._newest:
             self.log.info("Ignored a copy of the NWS forecast older than the one held")
+            self.last_read = ForecastRead(new=False, updated_at=self._newest)
             return fetched.served
         if updated is not None:
             if updated != self._newest:
@@ -270,6 +287,7 @@ class ForecastPoller(PolledSource):
         self._current = current
         # Recorded only now, with the state that holds its forecast.
         self.keep_with_point(grid.url)
+        self.last_read = ForecastRead(new=True, updated_at=self._newest)
         return fetched.served
 
     def compare(self, now: datetime) -> Compared:

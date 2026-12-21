@@ -26,6 +26,7 @@ from stormhook.forecast_poller import (
     POINT_FILE,
     STATE_FILE,
     ForecastPoller,
+    ForecastRead,
     has_unfinished,
 )
 from stormhook.service import Service
@@ -710,6 +711,22 @@ async def test_a_304_keeps_the_items_and_asks_with_the_last_modified_time(
     assert api.requests[-1].headers["If-Modified-Since"] == LAST_MODIFIED
     # Looked up once, not at every poll.
     assert api.lookups == 1
+
+
+@pytest.mark.anyio
+async def test_the_forecast_poller_keeps_its_last_read(data_dir: Path, target: Target) -> None:
+    api = Api(ok(grid_body()), lambda request: httpx2.Response(304), lambda r: httpx2.Response(404))
+    poller = poller_for(data_dir, api, target)
+    assert poller.last_read is None
+    updated = datetime(2026, 12, 5, 18, 26, 56, tzinfo=UTC)
+    await poller.poll_once()
+    assert poller.last_read == ForecastRead(new=True, updated_at=updated)
+    await poller.poll_once()
+    assert poller.last_read == ForecastRead(new=False, updated_at=updated)
+    with pytest.raises(GridMoved):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == ForecastRead(new=False, updated_at=updated)
 
 
 @pytest.mark.anyio
