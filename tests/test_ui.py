@@ -1676,12 +1676,19 @@ def test_the_status_page_gives_a_source_s_own_last_good_read(data_dir: Path) -> 
 
     stale_since = NOW - timedelta(hours=5)
     outlook = SimpleNamespace(
-        source="spc.outlook", stale=True, last_success=NOW, last_good=lambda: stale_since
+        source="spc.outlook",
+        stale=True,
+        last_success=NOW,
+        last_good=lambda: stale_since,
+        items={},
+        last_read=None,
     )
-    alerts = SimpleNamespace(source="nws.alerts", stale=False, last_success=NOW)
+    alerts = SimpleNamespace(
+        source="nws.alerts", stale=False, last_success=NOW, items={}, last_read=None
+    )
     ui = ui_for(data_dir)
     ui.service = SimpleNamespace(sources=[outlook, alerts])  # type: ignore[assignment]
-    rows = {row["name"]: row["last"] for row in _sources(ui)}
+    rows = {row["name"]: row["last"] for row in _sources(ui, "F", NOW)}
     assert rows == {"spc.outlook": stale_since, "nws.alerts": NOW}
 
 
@@ -1726,3 +1733,72 @@ async def test_a_history_write_under_way_at_shutdown_never_lands_after_the_last(
         await asyncio.sleep(0.01)
     assert "Tornado Warning 2" in landed[-1]
     assert History(tmp_path).entries[0].about == "Tornado Warning 2"
+
+
+def alerts_stand_in(event: str) -> Any:
+    from types import SimpleNamespace
+
+    from stormhook.poller import AlertsRead
+    from stormhook.sources.nws_alerts import AlertItem, Tags
+
+    item = AlertItem(
+        id="a1",
+        event=event,
+        significance="warning",
+        headline=None,
+        severity=None,
+        urgency=None,
+        certainty=None,
+        issued_at=NOW,
+        expires_at=NOW + timedelta(hours=9),
+        ends_at=NOW + timedelta(hours=1),
+        office=None,
+        area=None,
+        description=None,
+        instruction=None,
+        tags=Tags(),
+        vtec_action=None,
+        message_id="a1",
+        url=None,
+    )
+    return SimpleNamespace(
+        source="nws.alerts",
+        stale=False,
+        last_success=NOW,
+        items={item.id: item},
+        last_read=AlertsRead(listed=1),
+    )
+
+
+def stand_in_service(*sources: Any) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        sources=list(sources),
+        failed_deliveries=0,
+        callbacks=SimpleNamespace(missed=0),
+        mailer=None,
+    )
+
+
+@pytest.mark.anyio
+async def test_the_status_page_shows_each_sources_latest_line(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("Tornado Warning"))
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            page = (await client.get(path)).text
+            assert "<th>Latest</th>" in page
+            assert "The feed listed 1 alert for the point." in page
+            assert "In force: Tornado Warning until" in page
+
+
+@pytest.mark.anyio
+async def test_the_latest_line_is_escaped(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("<b>Bold</b>"))
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            page = (await client.get(path)).text
+            assert "&lt;b&gt;Bold&lt;/b&gt;" in page
+            assert "<b>Bold</b>" not in page

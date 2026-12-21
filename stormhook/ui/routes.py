@@ -12,9 +12,9 @@ import asyncio
 import ipaddress
 import logging
 from collections.abc import Mapping
-from datetime import datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -27,6 +27,7 @@ from starlette.types import Message
 from stormhook import __version__, config
 from stormhook.config import Settings
 from stormhook.ui import UiContext, auth, forms
+from stormhook.ui.latest import latest_line
 
 log = logging.getLogger("stormhook.ui")
 
@@ -369,10 +370,11 @@ def _zone(ui: UiContext) -> tzinfo | None:
     return None
 
 
-def _sources(ui: UiContext) -> list[dict[str, Any]]:
+def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict[str, Any]]:
     service = ui.service
     if service is None:
         return []
+    zone = _zone(ui)
     rows = []
     for source in service.sources:
         # The poller's own last good read, which for the SPC outlooks is the oldest
@@ -381,7 +383,8 @@ def _sources(ui: UiContext) -> list[dict[str, Any]]:
         last: datetime | None = (
             last_good() if callable(last_good) else getattr(source, "last_success", None)
         )
-        rows.append({"name": source.source, "stale": source.stale, "last": last})
+        latest = latest_line(source, zone=zone, unit=unit, now=now)
+        rows.append({"name": source.source, "stale": source.stale, "last": last, "latest": latest})
     return sorted(rows, key=lambda row: row["name"])
 
 
@@ -405,7 +408,7 @@ async def status_page(request: Request) -> Response:
         {
             "nav": "status",
             "polling": service is not None,
-            "sources": _sources(ui),
+            "sources": _sources(ui, settings.config.units.temperature, datetime.now(UTC)),
             "counts": counts,
             "missing": settings.problems(),
             "triggers": len(settings.config.triggers),
@@ -421,7 +424,11 @@ async def status_sources(request: Request) -> Response:
     settings = _load(request)
     if not _signed_in(request, settings):
         return Response(status_code=403)
-    return _page(request, "_sources.html", {"sources": _sources(_ui(request))})
+    return _page(
+        request,
+        "_sources.html",
+        {"sources": _sources(_ui(request), settings.config.units.temperature, datetime.now(UTC))},
+    )
 
 
 # Settings
