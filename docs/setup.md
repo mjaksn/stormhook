@@ -12,9 +12,21 @@ private, and `secrets.toml`, which holds the location, the webhook URLs, the ema
 login and the settings page's password hash. You can also write the files by hand,
 and `examples/` has a working pair to start from; step 2 is only for that.
 
-## 1. Build the image
+## 1. Get the image
 
-There is no published image yet, so build it. On the Pi itself:
+Each release is published on the GitHub Container Registry for arm/v7 (32-bit
+Raspberry Pi OS), arm64 (64-bit) and amd64. Docker picks the right one. On the Pi:
+
+```
+docker pull ghcr.io/mjaksn/stormhook:0.1.0
+docker tag ghcr.io/mjaksn/stormhook:0.1.0 stormhook
+```
+
+Tagging it `stormhook` lets the commands below stay the same whichever way you got
+it. A new release means pulling its version and tagging it again; the
+[changelog](../CHANGELOG.md) says what changed.
+
+Or build it from source. On the Pi itself:
 
 ```
 git clone https://github.com/mjaksn/stormhook.git
@@ -22,7 +34,6 @@ cd stormhook
 docker build -t stormhook .
 ```
 
-While the repository is private, cloning it needs a GitHub login with access to it.
 Every dependency ships a wheel for arm/v7 and arm64, so nothing is compiled and the
 build takes a few minutes. To build on a faster machine instead and copy the image
 across:

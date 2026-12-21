@@ -4,7 +4,8 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service loads and checks its configuration at
+**Status: early, released as 0.1.0.** `CHANGELOG.md` lists what each release
+changed. The service loads and checks its configuration at
 start, answers a health check, polls NWS alerts for the configured point, and sends
 what each alert trigger reports to its target. While a trigger reads the NWS forecast,
 it also polls the point's gridpoint forecast and reports when a daily low or high
@@ -29,7 +30,7 @@ extra.
 ## How it works, in diagrams
 
 Three documents under `docs/` draw stormhook as Mermaid flow charts, which GitHub
-renders in place. They draw the service as it is in `main`, before the first release.
+renders in place. They draw the service as it is in `main`.
 
 - [How the service runs, from startup to shutdown](docs/program-flow.md): the process
   starting, the service built for each serve, the loops that run while it serves, one
@@ -56,7 +57,9 @@ pip install --no-deps --no-build-isolation .
 stormhook --port 5002 --data-dir .
 ```
 
-or in a container, with the configuration in a volume:
+or in a container, with the configuration in a volume, from the published image
+(`ghcr.io/mjaksn/stormhook:0.1.0`, tagged `stormhook` as `docs/setup.md` shows) or
+built from source:
 
 ```
 docker build -t stormhook .

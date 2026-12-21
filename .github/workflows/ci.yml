@@ -75,7 +75,7 @@ jobs:
       - name: build it
         # amd64 only and no push: this proves the Dockerfile still builds and
         # the image still starts. The arm legs build under emulation, which
-        # takes minutes, and belong to a release workflow when there is one.
+        # takes minutes, so release.yml builds them when a release is published.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

@@ -21,8 +21,8 @@ until the two agree within a minute.
 How each source plans its deliveries is drawn in [sources.md](sources.md), and the
 process they all run in, from startup to shutdown, in [program-flow.md](program-flow.md).
 
-The charts draw stormhook as it is in `main`, checked against commit `4a7d795`. There
-has been no release yet, so the version is still 0.0.0.
+The charts draw stormhook as it is in `main`, checked against commit `4a7d795`. The
+first release, 0.1.0, is the same code.
 
 ## 1. The payload and the delivery
 

@@ -15,9 +15,8 @@ commit `4a7d795`, and against the versions of uvicorn, Starlette and FastAPI tha
 exit code 3 is as those versions do it. A change to the lifecycle should change the
 chart that draws it in the same commit.
 
-There has been no release yet. The version is still 0.0.0, so `--version` and
-`/health` say so, and no image is published: the image in chart 1 is one built locally
-with `docker build`.
+The image in chart 1 is either the one published for each release on the GitHub
+Container Registry or one built locally with `docker build`; both run the same way.
 
 ## 1. From process start to exit
 
@@ -31,7 +30,7 @@ become unreadable stops the restart, and a missing one is made again.
 ```mermaid
 flowchart TD
   A(["Docker runs the image's entrypoint:<br/>stormhook --host 0.0.0.0 --data-dir /data<br/>(or someone runs stormhook or python -m stormhook by hand)"]) --> B["main(): parse arguments<br/>--host (default 127.0.0.1), --port (default 5002),<br/>--data-dir (default the current directory), --test-email, --version"]
-  B -->|"--version"| V(["print 'stormhook 0.0.0', exit 0"])
+  B -->|"--version"| V(["print 'stormhook' and the version, exit 0"])
   B -->|"--data-dir is not a directory, or an unknown argument"| AE(["argparse prints the problem, exit 2"])
   B --> C["logging at INFO; load_settings(): config.load reads<br/>config.toml and secrets.toml. A missing file counts as empty,<br/>so a first run starts with nothing set"]
   C -->|"ConfigError: unreadable, not UTF-8, not valid TOML,<br/>or a setting that fails validation"| CE(["exit 1 with 'stormhook: FILE: problem',<br/>naming the setting, never its value"])
@@ -302,7 +301,7 @@ flowchart TD
   H6 --> HB
   H8 --> HB
   H9 --> HB
-  HB["the body: status; version (0.0.0 until the first release);<br/>stale_sources, the stale ones by name, sorted, such as 'spc.outlook';<br/>failed_deliveries, over every source's sender;<br/>missed_callbacks"]
+  HB["the body: status; version;<br/>stale_sources, the stale ones by name, sorted, such as 'spc.outlook';<br/>failed_deliveries, over every source's sender;<br/>missed_callbacks"]
   HB --> HE{"email set up?"}
   HE -->|yes| HF(["also failed_emails"])
   HE -->|no| HG(["answered"])
