@@ -29,9 +29,7 @@ extra.
 ## How it works, in diagrams
 
 Three documents under `docs/` draw stormhook as Mermaid flow charts, which GitHub
-renders in place. They draw the complete, as-planned service, and each says which of
-its parts are not in `main` yet: the settings UI and the review fixes still in open
-pull requests, and the first release.
+renders in place. They draw the service as it is in `main`, before the first release.
 
 - [How the service runs, from startup to shutdown](docs/program-flow.md): the process
   starting, the service built for each serve, the loops that run while it serves, one
