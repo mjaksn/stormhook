@@ -922,6 +922,34 @@ async def probe_state(request: Request, probe_id: str) -> Response:
     return _page(request, "_probe.html", {"probe": probe})
 
 
+# Testing the email
+
+
+@router.post("/settings/email/test", response_class=HTMLResponse)
+async def test_email(request: Request) -> Response:
+    """Send one test email with the saved settings, as ``stormhook --test-email`` does."""
+    await _form(request)
+    settings = _load(request)
+    _signed_in_or_403(request, settings)
+    server, account = settings.config.email, settings.secrets.email
+    if server is None or account is None:
+        return _page(request, "_email_test.html", {"unset": True})
+    test = _ui(request).email_test
+    started = test.start(server, account)
+    # Let the send start, so a server that refuses at once is shown at once.
+    await asyncio.sleep(0)
+    return _page(request, "_email_test.html", {"test": test, "busy": not started})
+
+
+@router.get("/settings/email/test", response_class=HTMLResponse)
+async def email_test_state(request: Request) -> Response:
+    """Where the test email stands; the settings page reloads it in place until it ends."""
+    settings = _load(request)
+    if not _signed_in(request, settings):
+        return Response(status_code=403)
+    return _page(request, "_email_test.html", {"test": _ui(request).email_test})
+
+
 # Delivery history
 
 

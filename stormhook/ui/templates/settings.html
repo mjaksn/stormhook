@@ -48,9 +48,10 @@
       <label>Username <input name="username" autocomplete="off" value="{{ v('username', account.username if account and account.username else '') }}"></label>
       <label>Password <input type="password" name="password" autocomplete="new-password" placeholder="{{ 'Saved; leave blank to keep it' if has_password else '' }}"></label>
     </div>
-    <p class="hint">Leave the username blank for a server that needs no login. Run <code>stormhook --test-email</code> to try the saved settings.</p>
+    <p class="hint">Leave the username blank for a server that needs no login. Send a test email tries the saved settings, so save any change first; <code>stormhook --test-email</code> does the same from the command line.</p>
     <div class="actions">
       <button type="submit">Save email</button>
+      {% if cfg.email and account %}<button type="button" class="secondary" hx-post="/settings/email/test" hx-params="csrf" hx-target="#email-test" hx-swap="innerHTML">Send a test email</button><span id="email-test"></span>{% endif %}
       {% if cfg.email or account %}<button type="submit" name="off" value="1" class="secondary">Turn email off</button>{% endif %}
     </div>
   </form>
