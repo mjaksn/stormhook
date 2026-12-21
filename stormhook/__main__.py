@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import logging
+import secrets
 import smtplib
 import socket
 import ssl
@@ -14,12 +15,14 @@ import uvicorn
 
 from stormhook import __version__, config, forecast_poller, mail, md_poller, spc_poller
 from stormhook.app import create_app, redact_access_log
-from stormhook.callbacks import CallbackKeyError
+from stormhook.callbacks import CallbackKeyError, load_key
 from stormhook.forecast_poller import ForecastPoller
 from stormhook.md_poller import SpcMdPoller
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service
 from stormhook.spc_poller import SpcOutlookPoller
+from stormhook.ui import SetupState, UiContext
+from stormhook.ui.auth import Throttle, new_setup_code, session_key
 
 # Not 5001, which readerboard uses and which is likely to be on the same Pi.
 DEFAULT_PORT = 5002
@@ -84,7 +87,12 @@ def load_settings(directory: Path) -> config.Settings:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Parse the command line, load the configuration and serve in the foreground."""
+    """Parse the command line, load the configuration and serve in the foreground.
+
+    A save in the settings UI starts everything again with the new configuration, in
+    this process: the server stops, the files are read again and a new service and
+    server start. The setup code and the login throttle last across those restarts.
+    """
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
     try:
@@ -94,11 +102,42 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"stormhook: {e}")
     if args.test_email:
         sys.exit(send_test_email(settings))
+    try:
+        key = load_key(args.data_dir)
+    except CallbackKeyError as e:
+        # The message names the file, never a key.
+        sys.exit(f"stormhook: {e}")
+    setup = SetupState()
+    throttle = Throttle()
+    while True:
+        if not serve(args, settings, key, setup, throttle):
+            return
+        log.info("Starting again with the saved settings")
+        try:
+            settings = load_settings(args.data_dir)
+        except config.ConfigError as e:
+            sys.exit(f"stormhook: {e}")
+
+
+def serve(
+    args: argparse.Namespace,
+    settings: config.Settings,
+    key: bytes,
+    setup: SetupState,
+    throttle: Throttle,
+) -> bool:
+    """Serve until stopped; return True if the settings UI asked to start again."""
     stopped = False
+    again = False
 
     def stop() -> None:
         nonlocal stopped
         stopped = True
+        server.should_exit = True
+
+    def restart() -> None:
+        nonlocal again
+        again = True
         server.should_exit = True
 
     needs_polling = any(
@@ -118,7 +157,29 @@ def main(argv: list[str] | None = None) -> None:
     except CallbackKeyError as e:
         # The message names the file, never a key.
         sys.exit(f"stormhook: {e}")
-    app = create_app(service, on_stop=stop, needs_polling=needs_polling)
+    if settings.secrets.ui is None:
+        if setup.code is None:
+            setup.code = new_setup_code()
+        # The code is what lets the first password be set: whoever can read this log
+        # is trusted with the service already.
+        log.warning(
+            "No password is set for the settings page. Open /setup on port %d and enter "
+            "the setup code %s",
+            args.port,
+            setup.code,
+        )
+    else:
+        setup.code = None
+    ui = UiContext(
+        data_dir=args.data_dir,
+        key=session_key(key),
+        restart=restart,
+        setup=setup,
+        boot=secrets.token_urlsafe(8),
+        service=service,
+        throttle=throttle,
+    )
+    app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui)
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
     # After the Config, which sets up uvicorn's loggers.
     redact_access_log()
@@ -132,6 +193,7 @@ def main(argv: list[str] | None = None) -> None:
         # As uvicorn.run checks: a server that never served must not end as if it had.
         # uvicorn exits on its own for the failures known; this is the backstop.
         sys.exit("stormhook: the server did not start")
+    return again
 
 
 def make_service(settings: config.Settings, directory: Path) -> Service | None:

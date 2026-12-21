@@ -778,9 +778,16 @@ ends when the discussion expires, or when a correction moves its area off the po
 it, a discussion matches only if it states a watch probability at least that high, so
 one that states none, such as one about a watch already in force, does not match.
 
+The settings UI's password is kept in `secrets.toml` as its scrypt hash, written by
+the UI and never by hand:
+
+```toml
+[ui]
+password_hash = "scrypt$16384$8$1$<salt>$<hash>"
+```
+
 Not specified yet, so `stormhook/config.py` refuses them until their shape is agreed:
-forecast metrics other than the minimum and maximum temperature, and the `[ui]` table
-that will hold the password hash.
+forecast metrics other than the minimum and maximum temperature.
 
 ## Decisions this rests on
 

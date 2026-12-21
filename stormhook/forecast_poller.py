@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx2
 from pydantic import AwareDatetime, TypeAdapter
@@ -138,6 +139,11 @@ class ForecastPoller(PolledSource):
     def reads(self, trigger: Trigger) -> bool:
         """Whether ``trigger`` is a forecast trigger."""
         return isinstance(trigger, NwsForecastTrigger)
+
+    @property
+    def zone(self) -> ZoneInfo | None:
+        """The point's time zone, once the point is looked up."""
+        return None if self._grid is None else self._grid.zone
 
     @property
     def staleness_minutes(self) -> int:

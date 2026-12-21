@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Password{% endblock %}
+{% block main %}
+<h1>Change the password</h1>
+<p>Changing it signs out every other browser.</p>
+{% if problem %}<p class="problem" role="alert">{{ problem }}</p>{% endif %}
+<form method="post" action="/account" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+  <label>New password <input type="password" name="password" autocomplete="new-password" minlength="10" required></label>
+  <label>The same password again <input type="password" name="again" autocomplete="new-password" minlength="10" required></label>
+  <button type="submit">Change the password</button>
+</form>
+{% endblock %}

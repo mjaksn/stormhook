@@ -4,18 +4,27 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early development.** The service loads and checks its configuration at start,
-answers a health check, polls NWS alerts for the configured point, and sends what each
-alert trigger reports to its target. While a trigger reads the NWS forecast, it also
-polls the point's gridpoint forecast and reports when a daily low or high crosses a
-threshold within the next hours, and while a trigger reads the SPC outlook, it reports
-when today's, tomorrow's or the day after's risk at the point reaches a level, or
-today's or tomorrow's tornado, wind or hail probability reaches a percent, and when an
-SPC mesoscale discussion covers the point. If email is set up, it emails the owner when
-a source goes stale and when it is current again. A trigger can expect a callback from
-the receiving automation, and one that does not come in time or reports a failure is
-emailed. `AGENTS.md` records the design decisions so far, and `docs/research/` records
-what the data sources and Home Assistant actually do.
+**Status: early development.** The service loads and checks its configuration at
+start, answers a health check, polls NWS alerts for the configured point, and sends
+what each alert trigger reports to its target. While a trigger reads the NWS forecast,
+it also polls the point's gridpoint forecast and reports when a daily low or high
+crosses a threshold within the next hours, and while a trigger reads the SPC
+outlook, it reports when today's, tomorrow's or the day after's risk at the point
+reaches a level, or today's or tomorrow's tornado, wind or hail probability reaches a
+percent, and when an SPC mesoscale discussion covers the point. A settings page,
+behind a password, sets everything up, sends a test to a trigger's target, and lists
+the delivery history. If email is set up, it
+emails the owner when a source goes stale and when it is current again. A trigger can expect a
+callback from the receiving automation, and one that does not come in time or reports
+a failure is emailed. `AGENTS.md` records the design decisions so far, and
+`docs/research/` records what the data sources and Home Assistant actually do.
+
+**stormhook is not an official warning system.** It reads the same public data the
+National Weather Service and the Storm Prediction Center publish, and it can miss,
+delay or misread it: a source can be late, a network or a receiver can be down, and
+stormhook can have bugs. Keep an official way to get warnings, such as NOAA Weather
+Radio or Wireless Emergency Alerts on a phone, and treat what stormhook sends as an
+extra.
 
 ## How it works, in diagrams
 
@@ -66,9 +75,15 @@ stormhook --test-email --data-dir .
 docker run --rm --volume stormhook-data:/data stormhook --test-email
 ```
 
-The configuration is two files in the data directory: `config.toml`, which holds nothing
-secret, and `secrets.toml`, which holds the location, webhook URLs and email
-credentials. Neither has to exist for a first run. The same directory holds
+The settings page is at `/` on the same port. Until a password is set, it asks for
+the setup code stormhook logs at start. It serves plain HTTP, so keep it on a trusted
+network or behind a TLS proxy.
+
+The configuration is two files in the data directory: `config.toml`, which holds
+nothing secret, and `secrets.toml`, which holds the location, webhook URLs, email
+credentials and the settings page's password hash. Neither has to exist for a first
+run, and the settings page writes both. The newest delivery outcomes are kept in
+`history.json` for its history page. The same directory holds
 `nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
 them again, and `nws-alerts.point`, the location it was kept for. Changing the location
 empties the alert state, and stormhook starts tracking afresh. The one exception is a
@@ -114,3 +129,14 @@ ended back in force; a larger step back, a clock put right, is followed. Each de
 `sent_at`, and a callback's deadline, are stamped by the same time. Both hold while
 stormhook runs; a restart starts from the system clock again.
 
+## Security
+
+The settings UI and the callback endpoint are plain HTTP, meant for a trusted home
+network. Do not forward port 5002 from the internet. `SECURITY.md` says how to run it
+safely and how to report a vulnerability.
+
+## Licence
+
+stormhook is released under the MIT licence, in `LICENSE`. The weather data it reads
+comes from NOAA (the National Weather Service and the Storm Prediction Center) and is
+in the public domain; `docs/research/` records each source's terms.

@@ -5,10 +5,12 @@ Home Assistant automations. It assumes Docker is already installed on the Pi (se
 Docker's own instructions for Raspberry Pi OS) and that Home Assistant runs somewhere
 on the same network.
 
-stormhook has no web UI for its settings yet. Until it does, the configuration is two
-files you edit by hand: `config.toml`, which holds nothing private, and
-`secrets.toml`, which holds the location, the webhook URLs and the email login.
-`examples/` has a working pair to start from.
+stormhook has a settings page, served on the same port as everything else, where you
+set the location, the email, the targets and the triggers, test a target and see the
+delivery history. The settings live in two files, `config.toml`, which holds nothing
+private, and `secrets.toml`, which holds the location, the webhook URLs, the email
+login and the settings page's password hash. You can also write the files by hand,
+and `examples/` has a working pair to start from; step 2 is only for that.
 
 ## 1. Build the image
 
@@ -35,9 +37,10 @@ itself ARM, building for another platform needs QEMU emulation set up for Docker
 (Docker Desktop has it already). Boards that need arm/v6, such as the Pi Zero W and
 the Pi 1, are not supported.
 
-## 2. Write the configuration
+## 2. Write the configuration by hand (optional)
 
-Copy the examples somewhere private and edit them:
+Skip this step to set everything up on the settings page instead (step 4), and go
+straight to step 3 with an empty volume. To start from the examples, copy them somewhere private and edit them:
 
 ```
 mkdir -p ~/stormhook-config
@@ -75,11 +78,17 @@ In `config.toml`, set:
 ## 3. Put it in the data volume and start
 
 The container keeps its settings and state in `/data`, a volume owned by its own user
-(uid 10001). Feed each file to a throwaway container on its standard input, so your
-shell reads the file and the container writes it with that owner, readable by it alone:
+(uid 10001). Create it:
 
 ```
 docker volume create stormhook-data
+```
+
+If you wrote the files in step 2, feed each to a throwaway container on its standard
+input, so your shell reads the file and the container writes it with that owner,
+readable by it alone:
+
+```
 for f in config.toml secrets.toml; do
   docker run --rm -i --volume stormhook-data:/data --entrypoint sh stormhook \
     -c "umask 077 && cat > /data/$f" < ~/stormhook-config/$f
@@ -93,10 +102,28 @@ docker run --detach --name stormhook --restart unless-stopped \
   --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
-stormhook reads its settings at start. After editing them, run the same loop again and
-then `docker restart stormhook`.
+A save on the settings page applies at once: stormhook starts again with the new
+settings by itself. After editing the files by hand instead, run the same loop again
+and then `docker restart stormhook`.
 
-## 4. Check it is working
+## 4. Set a password for the settings page
+
+The first time it starts, stormhook writes a setup code to its log:
+
+```
+docker logs stormhook 2>&1 | grep "setup code"
+```
+
+Open `http://<pi>:5002/` in a browser, enter that code, and choose a password of at
+least 10 characters. The code works once, and a new one is written at each start until
+a password is set. The page is plain HTTP, so use it from your own network only; to
+reach it from elsewhere, put it behind a reverse proxy that adds TLS.
+
+On the settings page, set the location and contact address first: nothing is polled
+until both are set. Then add a target for each Home Assistant automation, and the
+triggers that call them. Each trigger has a **Send a test** button (see step 5).
+
+## 5. Check it is working
 
 ```
 docker logs stormhook
@@ -124,10 +151,15 @@ To check the email settings, send a test email; it says whether that worked:
 docker run --rm --volume stormhook-data:/data stormhook --test-email
 ```
 
-There is no test delivery to a target yet. Until there is, a target's first request
-comes with real weather.
+To check a target, use **Send a test** on the triggers page. It sends that trigger's
+payload once, made up and with `delivery.test` set to `true`, so an automation can
+check the flag and do something harmless. For a trigger that does not expect a
+callback, a pass says only that Home Assistant answered, which it does even when no
+automation ran. For one that expects a callback, the test waits for it, and a pass
+means the automation ran and called back. Every test, and every real delivery, is
+listed on the history page.
 
-## 5. Home Assistant
+## 6. Home Assistant
 
 Each target is a Home Assistant automation with a webhook trigger. Every request is a
 JSON `POST`, so the automation finds it in `trigger.json`:

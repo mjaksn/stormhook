@@ -1,0 +1,14 @@
+<table id="sources" hx-get="/status/sources" hx-trigger="every 30s" hx-swap="outerHTML">
+  <thead><tr><th>Source</th><th>Last good read</th><th>State</th></tr></thead>
+  <tbody>
+  {% for s in sources %}
+    <tr>
+      <td>{{ s.name }}</td>
+      <td>{% if s.last %}<time datetime="{{ s.last.isoformat() }}">{{ s.last.strftime("%Y-%m-%d %H:%M:%S UTC") }}</time>{% else %}None since the start{% endif %}</td>
+      <td>{% if s.stale %}<span class="bad">Stale</span>{% else %}<span class="good">Current</span>{% endif %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="3">No source is being polled.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>

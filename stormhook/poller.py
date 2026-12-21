@@ -151,6 +151,7 @@ class AlertsPoller:
             clock=self.trusted_now,
             sleep=sleep,
             callbacks=self.callbacks,
+            history=service.history,
         )
         self.items: dict[str, AlertItem] = {}
         self.ended: dict[str, Ended] = {}

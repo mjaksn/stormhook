@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Status{% endblock %}
+{% block main %}
+<h1>Status</h1>
+{% if missing %}
+<section class="notice">
+  <h2>What is missing</h2>
+  <ul>{% for p in missing %}<li>{{ p }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if not polling %}
+<p class="bad">Not polling. stormhook needs a location and a contact address first: set them on the <a href="/settings">settings page</a>.</p>
+{% endif %}
+<h2>Sources</h2>
+{% include "_sources.html" %}
+{% if counts %}
+<h2>Since the start</h2>
+<dl class="counts">
+  {% for name, value in counts.items() %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+</dl>
+{% endif %}
+<h2>Configuration</h2>
+<p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on, reporting to {{ targets }} target{{ "s" if targets != 1 }}.
+<a href="/triggers">Triggers</a> · <a href="/targets">Targets</a> · <a href="/history">Delivery history</a></p>
+{% endblock %}
