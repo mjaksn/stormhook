@@ -2,13 +2,17 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
+import smtplib
 import stat
 import sys
+import threading
 import tomllib
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +21,14 @@ import pytest
 
 from stormhook import config
 from stormhook.app import create_app
+from stormhook.config import EmailAccount, SmtpServer
 from stormhook.delivery import _matches
 from stormhook.history import FILE as HISTORY_FILE
 from stormhook.history import LIMIT, Entry, History
 from stormhook.samples import item_for, sample_payload
 from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.ui import SetupState, UiContext, auth, forms
+from stormhook.ui.email_test import EmailTest
 from stormhook.ui.probes import Probes
 
 CODE = "12345-67890"
@@ -723,6 +729,203 @@ async def test_editing_turning_off_and_removing_a_trigger(
     await client.post("/triggers/enhanced/delete", data={"csrf": token})
     assert [t["id"] for t in saved(data_dir)[0]["triggers"]] == ["tornado"]
     assert len(await restarted(ui)) == 3
+
+
+# Testing the email
+
+# Invented, like every address here.
+MAIL_FROM = "stormhook@mail.example.com"
+MAIL_TO = "owner@example.com"
+
+
+def smtp_server(host: str = "smtp.example.com") -> SmtpServer:
+    return SmtpServer.model_validate({"smtp_host": host, "smtp_port": 587})
+
+
+def email_account() -> EmailAccount:
+    return EmailAccount.model_validate({"to": MAIL_TO, "from": MAIL_FROM})
+
+
+class Outbox:
+    """A send that records each message and its server, or raises ``error``."""
+
+    def __init__(self, error: Exception | None = None, hold: threading.Event | None = None):
+        """Record, or raise ``error``; wait for ``hold`` first if given."""
+        self.error = error
+        self.hold = hold
+        self.sent: list[tuple[EmailMessage, SmtpServer]] = []
+
+    def __call__(self, message: EmailMessage, server: SmtpServer, account: EmailAccount) -> None:
+        if self.hold is not None:
+            self.hold.wait(5)
+        if self.error is not None:
+            raise self.error
+        self.sent.append((message, server))
+
+
+@pytest.mark.anyio
+async def test_an_email_test_sends_once_and_says_so() -> None:
+    outbox = Outbox()
+    test = EmailTest(send=outbox)
+    assert test.state is None
+    assert test.start(smtp_server(), email_account())
+    assert test.state == "sending"
+    await test.wait()
+    assert test.state == "sent"
+    assert test.message == "Sent. Check the inbox of the To address."
+    ((message, _),) = outbox.sent
+    assert message["Subject"] == "stormhook: test email"
+
+
+@pytest.mark.anyio
+async def test_a_second_email_test_waits_for_the_first() -> None:
+    hold = threading.Event()
+    outbox = Outbox(hold=hold)
+    test = EmailTest(send=outbox)
+    assert test.start(smtp_server(), email_account())
+    assert not test.start(smtp_server(), email_account())
+    hold.set()
+    await test.wait()
+    assert len(outbox.sent) == 1
+
+
+@pytest.mark.anyio
+async def test_a_failed_email_test_names_the_error_and_what_to_check() -> None:
+    test = EmailTest(send=Outbox(smtplib.SMTPAuthenticationError(535, b"x")))
+    test.start(smtp_server(), email_account())
+    await test.wait()
+    assert test.state == "failed"
+    assert test.message == (
+        "Not sent (SMTPAuthenticationError): the server refused the username or password."
+    )
+
+
+@pytest.mark.anyio
+async def test_an_email_test_that_cannot_be_composed_ends_as_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> EmailMessage:
+        raise ValueError(f"bad header for {MAIL_FROM}")
+
+    monkeypatch.setattr("stormhook.mail.compose", broken)
+    test = EmailTest(send=Outbox())
+    test.start(smtp_server(), email_account())
+    await test.wait()
+    assert test.state == "failed"
+    assert test.message == "Not sent (ValueError)."
+    assert MAIL_FROM not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_test_email_lost_to_a_restart_says_so(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    shown = (await client.get("/settings/email/test")).text
+    assert "That test email is no longer remembered." in shown
+
+
+def test_closing_does_not_wait_for_a_stalled_send() -> None:
+    # A whole event loop, closed as a restart closes it: a send on the default
+    # executor would hold that up until the send ended.
+    hold = threading.Event()
+
+    async def run() -> None:
+        test = EmailTest(send=Outbox(hold=hold))
+        test.start(smtp_server(), email_account())
+        await asyncio.sleep(0.05)
+        await test.aclose()
+
+    loop = threading.Thread(target=lambda: asyncio.run(run()), daemon=True)
+    loop.start()
+    loop.join(2)
+    try:
+        assert not loop.is_alive()
+    finally:
+        hold.set()
+
+
+def save_email(data_dir: Path, host: str = "smtp.example.com") -> None:
+    # Added to the files as they stand, so a password set meanwhile is kept.
+    (data_dir / config.CONFIG_FILE).write_text(
+        CONFIG + f'\n[email]\nsmtp_host = "{host}"\n', encoding="utf-8"
+    )
+    secrets_file = data_dir / config.SECRETS_FILE
+    text = secrets_file.read_text(encoding="utf-8")
+    if "[email]" not in text:
+        text += f'\n[email]\nto = "{MAIL_TO}"\nfrom = "{MAIL_FROM}"\n'
+        secrets_file.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.anyio
+async def test_the_email_test_button_shows_once_email_is_saved(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, _, _ = session
+    assert ">Send a test email</button>" not in (await client.get("/settings")).text
+    save_email(data_dir)
+    page = (await client.get("/settings")).text
+    assert ">Send a test email</button>" in page
+    assert 'hx-params="csrf"' in page
+
+
+@pytest.mark.anyio
+async def test_the_test_email_uses_what_is_saved_now(data_dir: Path) -> None:
+    outbox = Outbox()
+    ui = ui_for(data_dir, email_test=EmailTest(send=outbox))
+    save_email(data_dir, "smtp.example.com")
+    async for client, token in signed_in(ui):
+        await client.get("/settings")
+        save_email(data_dir, "smtp2.example.com")
+        response = await client.post("/settings/email/test", data={"csrf": token})
+        assert response.status_code == 200
+        await ui.email_test.wait()
+    ((_, server),) = outbox.sent
+    assert server.smtp_host == "smtp2.example.com"
+
+
+@pytest.mark.anyio
+async def test_a_test_email_without_email_saved_says_so(data_dir: Path) -> None:
+    outbox = Outbox()
+    ui = ui_for(data_dir, email_test=EmailTest(send=outbox))
+    async for client, token in signed_in(ui):
+        response = await client.post("/settings/email/test", data={"csrf": token})
+    assert response.status_code == 200
+    assert "Save the email settings first." in response.text
+    assert outbox.sent == []
+
+
+@pytest.mark.anyio
+async def test_a_failed_test_email_names_no_address(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    refused = smtplib.SMTPAuthenticationError(535, f"bad password for {MAIL_FROM}".encode())
+    ui = ui_for(data_dir, email_test=EmailTest(send=Outbox(refused)))
+    save_email(data_dir)
+    async for client, token in signed_in(ui):
+        await client.post("/settings/email/test", data={"csrf": token})
+        await ui.email_test.wait()
+        shown = (await client.get("/settings/email/test")).text
+    assert "Not sent (SMTPAuthenticationError)" in shown
+    assert MAIL_FROM not in shown
+    assert MAIL_FROM not in caplog.text
+    assert MAIL_TO not in shown + caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_test_email_needs_a_session_and_its_token(data_dir: Path) -> None:
+    outbox = Outbox()
+    ui = ui_for(data_dir, email_test=EmailTest(send=outbox))
+    save_email(data_dir)
+    async with client_for(ui) as client:
+        token = csrf_of(await client.get("/setup"))
+        out = await client.post("/settings/email/test", data={"csrf": token})
+        assert out.status_code == 403
+        assert (await client.get("/settings/email/test")).status_code == 403
+    async for client, _ in signed_in(ui):
+        assert (await client.post("/settings/email/test", data={})).status_code == 403
+    assert outbox.sent == []
 
 
 # Testing a target

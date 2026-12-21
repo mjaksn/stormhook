@@ -303,6 +303,66 @@ def send(
         timer.cancel()
 
 
+async def send_detached(
+    send: SendEmail, message: EmailMessage, server: SmtpServer, account: EmailAccount
+) -> None:
+    """Run ``send`` on a thread of its own, which nothing waits for at exit.
+
+    The default executor's threads are joined when the event loop closes, so a send
+    stalled there would hold up stopping until its deadline. Raises what ``send``
+    raised.
+    """
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[None] = loop.create_future()
+
+    def finish(error: Exception | None) -> None:
+        if done.done():
+            return
+        if error is None:
+            done.set_result(None)
+        else:
+            done.set_exception(error)
+
+    def work() -> None:
+        error: Exception | None = None
+        try:
+            send(message, server, account)
+        except Exception as e:
+            error = e
+        # The loop may have closed while it ran, when stormhook stopped.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(finish, error)
+
+    threading.Thread(target=work, name="stormhook-mail", daemon=True).start()
+    await done
+
+
+# What to check, by the error a send ended with. Anything else is named by its type
+# alone, as every error here is: the text can quote the server's reply.
+_HINTS: tuple[tuple[type[BaseException], str], ...] = (
+    (smtplib.SMTPAuthenticationError, "the server refused the username or password"),
+    (smtplib.SMTPNotSupportedError, "the server does not offer what the security setting asks"),
+    (smtplib.SMTPRecipientsRefused, "the server refused the to address"),
+    (smtplib.SMTPSenderRefused, "the server refused the from address"),
+    (ssl.SSLCertVerificationError, "the server's certificate could not be verified"),
+    (ssl.SSLError, "TLS failed; check the port and the security setting"),
+    (socket.gaierror, "the server's name could not be found"),
+    (TimeoutError, "the server did not answer in time"),
+    (ConnectionError, "the server could not be reached"),
+)
+
+
+def failure_hint(e: BaseException) -> str | None:
+    """Say what to check after a send failed with ``e``, or None if nothing to say.
+
+    Never quotes ``e``'s text, which can hold an address from the server's reply.
+    """
+    if getattr(e, "smtp_code", None) == 530:
+        # Refused for want of a login, whatever command it came at.
+        return "the server needs a login; set username and password"
+    return next((h for t, h in _HINTS if isinstance(e, t)), None)
+
+
 class Mailer:
     """Gathers events and emails them, a minute after the first, as one message."""
 
@@ -371,39 +431,17 @@ class Mailer:
                 log.warning("Stopping with %d report(s) not emailed", unsent)
 
     async def _try(self, message: EmailMessage) -> None:
-        """Run one send on a thread of its own, which nothing waits for at exit.
-
-        The default executor's threads are joined when the event loop closes, so a
-        send stalled there would hold up stopping until its deadline.
-        """
-        loop = asyncio.get_running_loop()
-        done: asyncio.Future[None] = loop.create_future()
-
-        def finish(error: Exception | None) -> None:
-            if done.done():
-                return
-            if error is None:
-                done.set_result(None)
-            else:
-                done.set_exception(error)
-
-        def work() -> None:
-            error: Exception | None = None
-            try:
-                self._send(message, self._server, self._account)
-            except Exception as e:
-                error = e
-            # The loop may have closed while it ran, when stormhook stopped.
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(finish, error)
-
+        """Run one send on a thread of its own, which nothing waits for at exit."""
         self._in_flight = True
+        cancelled = False
         try:
-            threading.Thread(target=work, name="stormhook-mail", daemon=True).start()
-            await done
+            await send_detached(self._send, message, self._server, self._account)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
             # Left set when stopped mid-send, for the stopping log to tell.
-            if not done.cancelled():
+            if not cancelled:
                 self._in_flight = False
 
     async def _deliver(self, batch: list[Event]) -> None:

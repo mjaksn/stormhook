@@ -4,9 +4,6 @@ import argparse
 import contextlib
 import logging
 import secrets
-import smtplib
-import socket
-import ssl
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -238,21 +235,6 @@ def make_mailer(settings: config.Settings) -> mail.Mailer | None:
     return mail.Mailer(server, account)
 
 
-# What to check, by the error a test email ended with. Anything else is named by its
-# type alone, as every error here is: the text can quote the server's reply.
-_HINTS: tuple[tuple[type[BaseException], str], ...] = (
-    (smtplib.SMTPAuthenticationError, "the server refused the username or password"),
-    (smtplib.SMTPNotSupportedError, "the server does not offer what the security setting asks"),
-    (smtplib.SMTPRecipientsRefused, "the server refused the to address"),
-    (smtplib.SMTPSenderRefused, "the server refused the from address"),
-    (ssl.SSLCertVerificationError, "the server's certificate could not be verified"),
-    (ssl.SSLError, "TLS failed; check the port and the security setting"),
-    (socket.gaierror, "the server's name could not be found"),
-    (TimeoutError, "the server did not answer in time"),
-    (ConnectionError, "the server could not be reached"),
-)
-
-
 def send_test_email(settings: config.Settings, send: mail.SendEmail | None = None) -> int | str:
     """Send one test email; return 0, or the message to exit with.
 
@@ -268,10 +250,7 @@ def send_test_email(settings: config.Settings, send: mail.SendEmail | None = Non
     try:
         (send or mail.send)(message, server, account)
     except Exception as e:
-        hint = next((h for t, h in _HINTS if isinstance(e, t)), None)
-        if getattr(e, "smtp_code", None) == 530:
-            # Refused for want of a login, whatever command it came at.
-            hint = "the server needs a login; set username and password"
+        hint = mail.failure_hint(e)
         return f"stormhook: could not send the test email ({type(e).__name__})" + (
             f": {hint}" if hint else ""
         )

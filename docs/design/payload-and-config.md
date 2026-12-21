@@ -536,7 +536,8 @@ outage that took the source out of reach may have kept the stale email from goin
 Reports wait in memory, so a restart drops those not yet sent, with a log line.
 Staleness is checked after each poll and every 30 seconds besides, so a poll that hangs
 is still reported. `stormhook --test-email` sends one test email with the saved
-settings, says whether it worked, and exits. With `security = "none"` and a login,
+settings, says whether it worked, and exits; **Send a test email** on the settings page
+does the same in the background. With `security = "none"` and a login,
 stormhook warns at start that the password would be sent unencrypted. `username` and
 `password` are set together or not at all; one alone is refused at start, since it would
 skip the login without saying so.
@@ -838,8 +839,8 @@ Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18 and 2026-12-19, and 
     live with a missed callback emailed from the start. It gathers events for a minute,
     sends an all-clear when a stale source is current again, and is tried three times;
     one that still fails is counted in `/health`, whose status it does not change.
-20. **`stormhook --test-email`** checks the email settings before a real failure
-    depends on them.
+20. **`stormhook --test-email`**, and **Send a test email** on the settings page, check
+    the email settings before a real failure depends on them.
 21. **uvicorn's access log stays on**, with a callback's token rewritten to
     `[redacted]`, rather than turned off for the one path that carries a secret.
 22. **A forecast item is one low or high from the raw gridpoint**, named by the local

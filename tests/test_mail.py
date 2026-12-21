@@ -746,6 +746,32 @@ def test_a_test_email_refused_for_want_of_a_login_says_so(
     )
 
 
+def test_failure_hints_name_what_to_check() -> None:
+    assert (
+        mail.failure_hint(smtplib.SMTPAuthenticationError(535, b"x"))
+        == "the server refused the username or password"
+    )
+    assert (
+        mail.failure_hint(smtplib.SMTPSenderRefused(530, b"x", FROM))
+        == "the server needs a login; set username and password"
+    )
+    assert mail.failure_hint(ValueError()) is None
+
+
+@pytest.mark.anyio
+async def test_a_detached_send_raises_what_the_send_raised() -> None:
+    message = mail.compose([], account(), now=NOW, test=True)
+
+    def refuse(m: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
+        raise smtplib.SMTPDataError(554, b"x")
+
+    with pytest.raises(smtplib.SMTPDataError):
+        await mail.send_detached(refuse, message, server(), account())
+    sent: list[EmailMessage] = []
+    await mail.send_detached(lambda m, s, a: sent.append(m), message, server(), account())
+    assert sent == [message]
+
+
 def test_a_test_email_without_email_set_up_says_what_is_missing(data_dir: Path) -> None:
     (data_dir / config.CONFIG_FILE).write_text("", encoding="utf-8")
     with pytest.raises(SystemExit) as stopped:

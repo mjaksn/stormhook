@@ -11,41 +11,43 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`, with a 503 while a
-source it polls is stale (named in `stale_sources`) or while an enabled trigger reads a
-source that cannot be polled; if polling or delivery ever stops, that answers 503 and the process exits with an error. It
-also counts the deliveries that have failed since the start, the callbacks that did not
-come in time and, if email is set up, the failure emails that could not be sent. At
-start it loads `config.toml` and `secrets.toml` from `--data-dir`
-(`stormhook/config.py`), refuses to run if either is invalid, and logs what is missing.
-Once a location and a contact address are set it polls NWS alerts for the point, waiting
-30 seconds after each request (`stormhook/poller.py`), tracks each alert across its
-updates, and sends each transition an `nws.alerts` trigger reports to its target as the
-documented payload (`stormhook/delivery.py`). A trigger that expects a callback has its
-deliveries carry a callback URL, and `POST /callbacks/{token}` takes the call
-(`stormhook/callbacks.py`). If email is set up, it emails the owner when NWS alerts go
-stale and again when they are current, and when a callback is missed or reports a
-failure or a callback-expecting trigger's delivery fails (`stormhook/mail.py`);
-`stormhook --test-email` checks the settings. While an enabled trigger reads the NWS
-forecast, it also looks the point up in `/points` and polls its gridpoint forecast every
-15 minutes with `If-Modified-Since` (`stormhook/forecast_poller.py`), tracks each daily
-low and high (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast`
-triggers report the same way, with its own staleness email. While an enabled trigger
-reads the SPC outlook, it polls the Day 1 to 3 categorical files every 5 minutes with
-conditional requests, and the Day 1 and 2 probability and intensity files of each hazard
-(tornado, wind, hail) a trigger reads (`stormhook/spc_poller.py`), finds the category or
-percent at the point with a small even-odd test (`stormhook/geometry.py`), and tracks
-each SPC day as an item per product (`stormhook/sources/spc_outlook.py`). While an
-enabled trigger reads SPC mesoscale discussions, it polls the NWS API's list of them
-every 2 minutes, reads each recent one's text once, and tracks those whose area holds
-the point until their window closes (`stormhook/md_poller.py`,
-`stormhook/sources/spc_md.py`). Pollers besides the alerts share
-`stormhook/polled.py`, and each also polls until it has finished what its state file
-holds for a trigger that no longer reads its source. No other source is read.
-`docs/setup.md` walks through a Raspberry Pi install with Home Assistant, from the
-example files in `examples/`, which `tests/test_examples.py` keeps loadable.
-The research round is recorded in `docs/research/`. The decisions below describe what is
-to be built, not behaviour that exists; the Commands section covers what does.
+**Status: early.** The service runs and answers `GET /health`, with a 503 while a source
+it polls is stale (named in `stale_sources`) or while an enabled trigger reads a source
+that cannot be polled; if polling or delivery ever stops, that answers 503 and the
+process exits with an error. It also counts the deliveries that have failed since the
+start, the callbacks that did not come in time and, if email is set up, the failure
+emails that could not be sent. At start it loads `config.toml` and `secrets.toml` from
+`--data-dir` (`stormhook/config.py`), refuses to run if either is invalid, and logs what
+is missing. Once a location and a contact address are set it polls NWS alerts for the
+point, waiting 30 seconds after each request (`stormhook/poller.py`), tracks each alert
+across its updates, and sends each transition an `nws.alerts` trigger reports to its
+target as the documented payload (`stormhook/delivery.py`). A trigger that expects a
+callback has its deliveries carry a callback URL, and `POST /callbacks/{token}` takes
+the call (`stormhook/callbacks.py`). If email is set up, it emails the owner when NWS
+alerts go stale and again when they are current, and when a callback is missed or
+reports a failure or a callback-expecting trigger's delivery fails
+(`stormhook/mail.py`); `stormhook --test-email`, or **Send a test email** on the
+settings page (`stormhook/ui/email_test.py`), checks the settings. While an enabled
+trigger reads the NWS forecast, it also looks the point up in `/points` and polls its
+gridpoint forecast every 15 minutes with `If-Modified-Since`
+(`stormhook/forecast_poller.py`), tracks each daily low and high
+(`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast` triggers report
+the same way, with its own staleness email. While an enabled trigger reads the SPC
+outlook, it polls the Day 1 to 3 categorical files every 5 minutes with conditional
+requests, and the Day 1 and 2 probability and intensity files of each hazard (tornado,
+wind, hail) a trigger reads (`stormhook/spc_poller.py`), finds the category or percent
+at the point with a small even-odd test (`stormhook/geometry.py`), and tracks each SPC
+day as an item per product (`stormhook/sources/spc_outlook.py`). While an enabled
+trigger reads SPC mesoscale discussions, it polls the NWS API's list of them every 2
+minutes, reads each recent one's text once, and tracks those whose area holds the point
+until their window closes (`stormhook/md_poller.py`, `stormhook/sources/spc_md.py`).
+Pollers besides the alerts share `stormhook/polled.py`, and each also polls until it has
+finished what its state file holds for a trigger that no longer reads its source. No
+other source is read. `docs/setup.md` walks through a Raspberry Pi install with Home
+Assistant, from the example files in `examples/`, which `tests/test_examples.py` keeps
+loadable. The research round is recorded in `docs/research/`. The decisions below
+describe what is to be built, not behaviour that exists; the Commands section covers
+what does.
 
 ## The one action
 
@@ -228,7 +230,10 @@ Two collisions to keep straight:
   status. Reports wait in memory, so a restart drops those not yet sent, with a log
   line. An email never carries the location, a target URL, a callback token or the
   contact address. `stormhook --test-email` sends one test email with the saved
-  settings, says whether it worked, and exits.
+  settings, says whether it worked, and exits. **Send a test email** on the settings
+  page does the same in the background, one at a time, and shows the outcome beside
+  the button; like the command, it is never batched, counted in `failed_emails` or
+  written to the delivery history.
 - **The callback timeout, the email destination and the SMTP settings are global**,
   not per trigger. Email goes through the standard library's `smtplib`, so it adds no
   dependency.
@@ -426,14 +431,14 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-20 on Python 3.14.5. The same four were also run on Linux
-in the 3.15.2 image that day. Both images were last rebuilt on 3.15.2 on 2026-12-19 and
+check were last run on 2026-12-21 on Python 3.14.5. The same four were also run on Linux
+in the 3.15.2 image on 2026-12-20, before the test email button. Both images were last rebuilt on 3.15.2 on 2026-12-19 and
 answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
 3.14.0 (Run on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 740 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 750 passed and none skipped on Linux in the 3.15.2 image |
+| Test | `pytest` | 836 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux in the 3.15.2 image, 750 passed and none skipped, before the settings page's test email button |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

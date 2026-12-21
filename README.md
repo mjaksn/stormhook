@@ -83,7 +83,8 @@ docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:
 With `[email]` set in both files, stormhook emails the address in `secrets.toml` when a
 source it polls goes stale and again when it is current, and when a trigger that expects
 a callback does not get one in time, gets one reporting a failure, or cannot deliver. To
-check the email settings, send a test email; it says whether that worked and exits:
+check the email settings, use **Send a test email** on the settings page, or send one
+from the command line; it says whether that worked and exits:
 
 ```
 stormhook --test-email --data-dir .

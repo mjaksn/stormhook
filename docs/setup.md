@@ -166,7 +166,9 @@ curl http://localhost:5002/health
 address), or `polling stopped` (stormhook then exits, and the restart policy starts it
 again). Docker also shows the container as unhealthy while `/health` answers 503.
 
-To check the email settings, send a test email; it says whether that worked:
+To check the email settings, use **Send a test email** on the settings page once they
+are saved; it shows beside the button whether the email went. The same check runs from
+the command line:
 
 ```
 docker run --rm --volume stormhook-data:/data stormhook --test-email

@@ -324,6 +324,13 @@ flowchart TD
     SEND -->|"failed"| X3(["Exit naming the error's type and what to check:<br/>the login refused or needed, an address refused,<br/>the certificate, TLS and the port, the server's<br/>name, no answer in time, not reachable"])
 ```
 
+**Send a test email**, on the settings page, takes the same send with the settings
+saved at the click, on a thread a restart does not wait for. `POST /settings/email/test`
+starts it, or says to save the email settings first; while it sends, a click says one
+is already going, and the page asks `GET /settings/email/test` each second until it
+shows "Sent" or "Not sent" with the same type and hint as above. It is never batched,
+never counted in `failed_emails` and never in the delivery history.
+
 ## 5. The settings page: first run and signing in
 
 One local user signs in with a password. Until one is set, the pages lead only to
@@ -347,7 +354,7 @@ flowchart TD
     G1 -->|"yes"| G2{"Session cookie signed for the<br/>stored hash and not expired?"}
     G2 -->|"no"| TOLOGIN["303 to /login"]
     G2 -->|"yes"| PAGE["200, setting the CSRF cookie to the<br/>browser's own token or a new one:<br/>HttpOnly, SameSite Strict, Secure over HTTPS"]
-    FRAG(["The parts htmx reloads in place:<br/>/status/sources, /probes/{id}"]) --> FS{"Signed in?"}
+    FRAG(["The parts htmx reloads in place:<br/>/status/sources, /probes/{id},<br/>/settings/email/test"]) --> FS{"Signed in?"}
     FS -->|"no"| F403["403"]
     FS -->|"yes"| F200["200"]
     OPEN(["Never behind the login: /health,<br/>/callbacks/{token}, /ui/boot,<br/>/static, /setup, /login, /logout"])
