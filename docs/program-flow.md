@@ -213,7 +213,7 @@ flowchart TD
   F -->|"answered; a 304 brings no body,<br/>and the copy held stands"| J["answered = now (monotonic);<br/>now = clock.judge(the server's time) (chart 6)"]
   J --> CMP["compare(now): what changed, what is tracked now,<br/>what ended, which ids this answer itself lists"]
   CMP -.->|"an unexpected error after the fetch:<br/>'Polling X failed (ErrorType)'"| FL
-  CMP --> TR["items and ended updated; last_success = now;<br/>last_read = what this read held, for the status page's Latest line (set here by the alerts poller only; the other three set it at the end of fetch);<br/>fresh again for staleness. Anything changed marks the state unsaved"]
+  CMP --> TR["items and ended updated; last_success = now;<br/>last_read = what this read held, for the status page's Latest line, and last_bodies = the masked text of this read, for its Most Recent Data dialog (both set here by the alerts poller only; the other three set them at the end of fetch);<br/>fresh again for staleness. Anything changed marks the state unsaved"]
   TR --> PLN["plan(): each enabled trigger's transitions become deliveries,<br/>staged in the sender, not yet sent"]
   PLN --> FG{"this source's first good poll since the start?"}
   FG -->|yes| CBS["service.start_callbacks(): time what this source waited for<br/>before the restart, by the clock just checked. The first call of all<br/>also times what is kept for sources nothing polls now.<br/>A fault is logged, and sending goes on"]
@@ -362,6 +362,6 @@ flowchart TD
   DX --> KEEP["Kept for the next start: each state file as its last poll or delivery saved it.<br/>A delivery cut off mid-request is still in its outbox and goes again,<br/>with the same delivery ID, after the next first good poll.<br/>Callbacks waited for stay in callbacks.json and are timed again then"]
   DX --> WHY{"did restart() ask for it? (PR #25)"}
   WHY -->|"no: a signal, or polling stopped"| STOP(["the process exits as chart 1 says"])
-  WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key, the setup code, the login throttle.<br/>New: the boot token, the trusted clock, the counters in /health,<br/>the settings page's test email, every source's state, read back from disk, except its last_read, which is empty until the first good poll. Unsent emails are gone"]
+  WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key, the setup code, the login throttle.<br/>New: the boot token, the trusted clock, the counters in /health,<br/>the settings page's test email, every source's state, read back from disk, except its last_read and last_bodies, which are empty until the first good poll. Unsent emails are gone"]
   RS --> PAGE(["the saved page's restart.js asks /ui/boot after 0.5 s, then 0.7 s after each answer,<br/>and goes back once the boot token changes,<br/>or says after 30 s that stormhook has not come back"])
 ```
