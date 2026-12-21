@@ -58,14 +58,12 @@ class OutlookRead:
     """What the last good poll of the outlook files brought.
 
     ``files`` were asked for and ``changed`` of them answered 200. For each categorical
-    day, ``highest`` is the highest category anywhere in its file (None for no area)
-    and ``issued`` when it was issued.
+    day, ``highest`` is the highest category anywhere in its file (None for no area).
     """
 
     files: int
     changed: int
     highest: Mapping[OutlookDay, Label | None]
-    issued: Mapping[OutlookDay, datetime]
 
 
 class SpcOutlookPoller(PolledSource):
@@ -328,7 +326,6 @@ class SpcOutlookPoller(PolledSource):
             files=len(asked_now),
             changed=len(changed),
             highest={d: spc_outlook.highest(bodies[(d, "cat")]) for d in DAYS},
-            issued={d: latest[(d, "categorical")].issued_at for d in DAYS},
         )
         return served
 

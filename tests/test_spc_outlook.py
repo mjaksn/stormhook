@@ -554,17 +554,10 @@ async def test_the_outlook_poller_keeps_its_last_read(data_dir: Path, target: Ta
         files=3,
         changed=3,
         highest={1: "MDT", 2: "ENH", 3: "TSTM"},
-        issued={
-            1: datetime(2026, 12, 5, 16, 30, tzinfo=UTC),
-            2: datetime(2026, 12, 5, 17, 30, tzinfo=UTC),
-            3: datetime(2026, 12, 5, 19, 30, tzinfo=UTC),
-        },
     )
     await poller.poll_once()
     assert first is not None
-    assert poller.last_read == OutlookRead(
-        files=3, changed=0, highest=first.highest, issued=first.issued
-    )
+    assert poller.last_read == OutlookRead(files=3, changed=0, highest=first.highest)
     kept = poller.last_read
     spc.fail.add(3)
     with pytest.raises(FetchError):

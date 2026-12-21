@@ -718,15 +718,14 @@ async def test_the_forecast_poller_keeps_its_last_read(data_dir: Path, target: T
     api = Api(ok(grid_body()), lambda request: httpx2.Response(304), lambda r: httpx2.Response(404))
     poller = poller_for(data_dir, api, target)
     assert poller.last_read is None
-    updated = datetime(2026, 12, 5, 18, 26, 56, tzinfo=UTC)
     await poller.poll_once()
-    assert poller.last_read == ForecastRead(new=True, updated_at=updated)
+    assert poller.last_read == ForecastRead(new=True)
     await poller.poll_once()
-    assert poller.last_read == ForecastRead(new=False, updated_at=updated)
+    assert poller.last_read == ForecastRead(new=False)
     with pytest.raises(GridMoved):
         await poller.poll_once()
     await poller.aclose()
-    assert poller.last_read == ForecastRead(new=False, updated_at=updated)
+    assert poller.last_read == ForecastRead(new=False)
 
 
 @pytest.mark.anyio

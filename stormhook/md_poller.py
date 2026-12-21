@@ -53,14 +53,12 @@ class MdRead:
     """What the last good poll of the discussions brought.
 
     ``listed`` is the length of the list, ``recent`` those within the look-back,
-    ``read`` the products whose text has been read, and ``covering`` those of them
-    that cover the point.
+    ``read`` the products whose text has been read.
     """
 
     listed: int
     recent: int
     read: int
-    covering: int
 
 
 class SpcMdPoller(PolledSource):
@@ -227,7 +225,6 @@ class SpcMdPoller(PolledSource):
             listed=len(listed),
             recent=len(self._recent),
             read=len(self._read),
-            covering=sum(1 for _, _, item in self._read.values() if item is not None),
         )
         return served
 

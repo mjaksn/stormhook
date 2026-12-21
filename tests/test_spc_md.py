@@ -411,12 +411,12 @@ async def test_the_md_poller_keeps_its_last_read(data_dir: Path, target: Target)
     assert poller.last_read is None
     await poller.poll_once()
     # Three listed, two of them recent, both read, and one of those covers the point.
-    assert poller.last_read == MdRead(listed=3, recent=2, read=2, covering=1)
+    assert poller.last_read == MdRead(listed=3, recent=2, read=2)
     down[0] = True
     with pytest.raises(FetchError):
         await poller.poll_once()
     await poller.aclose()
-    assert poller.last_read == MdRead(listed=3, recent=2, read=2, covering=1)
+    assert poller.last_read == MdRead(listed=3, recent=2, read=2)
 
 
 @pytest.mark.anyio

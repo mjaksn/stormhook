@@ -57,12 +57,10 @@ _NEWEST: TypeAdapter[AwareDatetime | None] = TypeAdapter(AwareDatetime | None)
 class ForecastRead:
     """What the last good poll of the forecast brought.
 
-    ``new`` is False for a 304 or a copy older than the one held. ``updated_at`` is
-    the update time of the forecast held.
+    ``new`` is False for a 304 or a copy older than the one held.
     """
 
     new: bool
-    updated_at: datetime | None
 
 
 class ForecastPoller(PolledSource):
@@ -258,7 +256,7 @@ class ForecastPoller(PolledSource):
             self._grid = None
             raise
         if fetched.body is None:
-            self.last_read = ForecastRead(new=False, updated_at=self._newest)
+            self.last_read = ForecastRead(new=False)
             return fetched.served
         skipped: list[str] = []
         current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
@@ -269,7 +267,7 @@ class ForecastPoller(PolledSource):
         )
         if self._newest is not None and updated is not None and updated < self._newest:
             self.log.info("Ignored a copy of the NWS forecast older than the one held")
-            self.last_read = ForecastRead(new=False, updated_at=self._newest)
+            self.last_read = ForecastRead(new=False)
             return fetched.served
         if updated is not None:
             if updated != self._newest:
@@ -287,7 +285,7 @@ class ForecastPoller(PolledSource):
         self._current = current
         # Recorded only now, with the state that holds its forecast.
         self.keep_with_point(grid.url)
-        self.last_read = ForecastRead(new=True, updated_at=self._newest)
+        self.last_read = ForecastRead(new=True)
         return fetched.served
 
     def compare(self, now: datetime) -> Compared:
