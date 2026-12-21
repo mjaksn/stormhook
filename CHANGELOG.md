@@ -1,0 +1,48 @@
+# Changelog
+
+Each release's changes, newest first. Versions follow semantic versioning; before
+1.0, a minor version may change the configuration or the payload, and its entry here
+says how.
+
+## 0.1.0 - 2026-12-21
+
+The first release. stormhook watches public weather data for one location and calls a
+webhook, usually a Home Assistant automation, when a trigger fires.
+
+### Sources
+
+- **NWS alerts:** warnings, watches, advisories and statements for the point, each
+  tracked across its updates, so an update is not reported as a new alert.
+- **NWS forecast:** the point's daily lows and highs, for triggers on a temperature
+  crossing a threshold within the next hours.
+- **SPC categorical outlook:** the risk at the point for today, tomorrow and the day
+  after, for triggers on it reaching a level.
+- **SPC probabilities:** today's and tomorrow's tornado, wind and hail probability at
+  the point, optionally only inside a hatched (significant) area.
+- **SPC mesoscale discussions:** a discussion covering the point, optionally only one
+  stating a watch probability at least as high as the one set.
+
+### Delivery
+
+- One fixed, versioned JSON payload (`stormhook.delivery/1`), documented in
+  `docs/design/payload-and-config.md`.
+- Each trigger reports any of `started`, `updated` and `ended` to one target.
+- Delivery is at least once, with retries, and survives a restart.
+- A trigger can expect a callback from the receiving automation, so a silent failure
+  there is noticed.
+
+### Running it
+
+- A settings page behind a password: set the location, email, targets and triggers,
+  send a test to a target and see the delivery history.
+- Email about stormhook's own health: a source gone stale, a missed or failed
+  callback, a delivery that could not be made.
+- `GET /health` for Docker's health check, naming any stale source.
+- Images for arm/v7, arm64 and amd64 on the GitHub Container Registry, as
+  `ghcr.io/mjaksn/stormhook:0.1.0`.
+
+### Known limits
+
+- The settings page and the callback endpoint are plain HTTP, for a trusted home
+  network; see `SECURITY.md`.
+- stormhook is not an official warning system. Keep an official way to get warnings.

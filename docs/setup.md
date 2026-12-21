@@ -12,9 +12,20 @@ private, and `secrets.toml`, which holds the location, the webhook URLs, the ema
 login and the settings page's password hash. You can also write the files by hand,
 and `examples/` has a working pair to start from; step 2 is only for that.
 
-## 1. Build the image
+## 1. Get the image
 
-There is no published image yet, so build it. On the Pi itself:
+Each release is published on the GitHub Container Registry for arm/v7 (32-bit
+Raspberry Pi OS), arm64 (64-bit) and amd64. Docker picks the right one. On the Pi:
+
+```
+docker pull ghcr.io/mjaksn/stormhook:0.1.0
+docker tag ghcr.io/mjaksn/stormhook:0.1.0 stormhook
+```
+
+Tagging it `stormhook` lets the commands below stay the same whichever way you got
+it. To move to a newer release later, see [Upgrading](#upgrading) at the end.
+
+Or build it from source. On the Pi itself:
 
 ```
 git clone https://github.com/mjaksn/stormhook.git
@@ -22,7 +33,6 @@ cd stormhook
 docker build -t stormhook .
 ```
 
-While the repository is private, cloning it needs a GitHub login with access to it.
 Every dependency ships a wheel for arm/v7 and arm64, so nothing is compiled and the
 build takes a few minutes. To build on a faster machine instead and copy the image
 across:
@@ -40,13 +50,24 @@ the Pi 1, are not supported.
 ## 2. Write the configuration by hand (optional)
 
 Skip this step to set everything up on the settings page instead (step 4), and go
-straight to step 3 with an empty volume. To start from the examples, copy them somewhere private and edit them:
+straight to step 3 with an empty volume. To start from the examples, copy them
+somewhere private and edit them. From a clone of the repository:
 
 ```
 mkdir -p ~/stormhook-config
 cp examples/config.toml ~/stormhook-config/config.toml
 cp examples/secrets.example.toml ~/stormhook-config/secrets.toml
 chmod 600 ~/stormhook-config/secrets.toml
+```
+
+Or, after pulling the image without a clone, download them from the release's tag:
+
+```
+mkdir -p ~/stormhook-config
+cd ~/stormhook-config
+curl -fsSL -o config.toml https://raw.githubusercontent.com/mjaksn/stormhook/v0.1.0/examples/config.toml
+curl -fsSL -o secrets.toml https://raw.githubusercontent.com/mjaksn/stormhook/v0.1.0/examples/secrets.example.toml
+chmod 600 secrets.toml
 ```
 
 In `secrets.toml`, set:
@@ -295,3 +316,23 @@ still unread, and when it is current again, and, for a trigger with
 `expect_callback = true`, a delivery that could not be made after its retries and an
 automation that did not call back in time, called back to say it failed, or called back
 late. Everything that happens within a minute of the first event goes in one email.
+
+## Upgrading
+
+A new image does not change a container that is already running, so pull the new
+release, tag it, and make the container again from it. The settings and the state
+stay in the `stormhook-data` volume, which is kept. With the new version in place of
+`0.1.0`:
+
+```
+docker pull ghcr.io/mjaksn/stormhook:0.1.0
+docker tag ghcr.io/mjaksn/stormhook:0.1.0 stormhook
+docker stop stormhook
+docker rm stormhook
+docker run --detach --name stormhook --restart unless-stopped \
+  --publish 5002:5002 --volume stormhook-data:/data stormhook
+```
+
+From source, pull the repository at the new tag and run `docker build -t stormhook .`
+in place of the first two lines. The [changelog](../CHANGELOG.md) says what each
+release changed, including anything the configuration needs.

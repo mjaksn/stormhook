@@ -446,6 +446,14 @@ CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lin
 test matrix on Ubuntu and Windows and the image probe, all summarised by one job named
 `gate`, which is the only check the ruleset on `main` should require.
 
+A release is cut by bumping the version in `pyproject.toml` and
+`stormhook/__init__.py` together, adding its entry to `CHANGELOG.md`, merging that,
+and then publishing a GitHub release tagged `v` and the version. Publishing it runs
+`.github/workflows/release.yml`, which refuses a tag that does not match
+`pyproject.toml`, builds the image for amd64, arm64 and arm/v7 under QEMU, pushes it
+to `ghcr.io/mjaksn/stormhook` as the version and as `latest`, and checks that the
+pushed image starts and reports that version.
+
 Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
 the six direct runtime dependencies only; its first run here, in December 2026, did
 just that. The dev tools and every transitive pin move by hand, and a Dependabot bump
