@@ -44,6 +44,23 @@ def test_health_names_the_stale_sources(tmp_path: Path) -> None:
     assert body.json()["stale_sources"] == ["nws.forecast", "spc.outlook"]
 
 
+class Finished:
+    """A polling task that has ended, which is all /health asks of it."""
+
+    def done(self) -> bool:
+        return True
+
+
+def test_health_still_names_the_stale_sources_once_polling_has_stopped(tmp_path: Path) -> None:
+    service = service_with(tmp_path, Stub("nws.alerts", stale=True), Stub("spc.md", stale=False))
+    app = create_app(service)
+    app.state.polling = Finished()
+    body = TestClient(app).get("/health")
+    assert body.status_code == 503
+    assert body.json()["status"] == "polling stopped"
+    assert body.json()["stale_sources"] == ["nws.alerts"]
+
+
 def test_health_lists_none_while_every_source_is_current(tmp_path: Path) -> None:
     service = service_with(tmp_path, Stub("nws.alerts", stale=False), Stub("spc.md", stale=False))
     body = TestClient(create_app(service)).get("/health")

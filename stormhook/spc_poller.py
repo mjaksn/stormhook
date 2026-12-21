@@ -4,10 +4,9 @@ Every five minutes the Day 1, 2 and 3 categorical files are fetched, and for eac
 a trigger reads, its Day 1 and 2 probability and intensity files, each asking only for a
 copy newer than the last one seen (:mod:`stormhook.sources.spc_outlook`). Each forecast
 period is tracked as an item per product, with the category or the percent at the
-point. Which
-period is today's, tomorrow's or the day after's depends on the local date at the
-point, so its time zone is looked up in the NWS API's ``/points`` once a day. What the
-triggers report is delivered as :class:`stormhook.polled.PolledSource` does.
+point. Which period is today's, tomorrow's or the day after's depends on the local date
+at the point, so its time zone is looked up in the NWS API's ``/points`` once a day.
+What the triggers report is delivered as :class:`stormhook.polled.PolledSource` does.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import httpx2
 
 from stormhook import polled
 from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
-from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
+from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
 from stormhook.sources.nws_alerts import FetchError
@@ -139,14 +138,25 @@ class SpcOutlookPoller(PolledSource):
         A hazard whose files keep failing, or keep disagreeing on the issue, would
         otherwise freeze at its last figures while every poll looked good.
         """
-        if super().stale:
-            return True
-        if self.retired:
-            return False
+        return super().stale or (not self.retired and bool(self._stale_hazards()))
+
+    def _stale_hazards(self) -> list[Hazard]:
         limit = 60.0 * self.staleness_minutes
         now = self._monotonic()
-        return any(
-            now - self._hazard_fresh.get(h, self._started_at) > limit for h in self.hazards()
+        return [
+            h for h in self.hazards() if now - self._hazard_fresh.get(h, self._started_at) > limit
+        ]
+
+    def unread(self) -> Unread | None:
+        """Name the hazards gone unread, while the outlook itself is still fetched."""
+        hazards = self._stale_hazards()
+        if super().stale or not hazards:
+            return None
+        names = hazards[0] if len(hazards) == 1 else f"{', '.join(hazards[:-1])} and {hazards[-1]}"
+        return Unread(
+            frozenset(hazards),
+            f"the {names} probabilities have not been read",
+            "no hazard's probabilities are overdue any more",
         )
 
     def last_good(self) -> datetime | None:
@@ -182,9 +192,12 @@ class SpcOutlookPoller(PolledSource):
         """Look the time zone up if due, then fetch each file if it has changed.
 
         A categorical file that fails fails the poll, and nothing is changed. A hazard
-        whose files fail, or disagree on the issue, keeps what it held and is retried
-        at the next poll; it makes the source stale only once it has gone longer than
-        the limit without a good read.
+        whose files fail, or disagree on the issue, is retried at the next poll. Its
+        four files are fetched before any is read, so a fetch that fails leaves both of
+        its days as held. They are then read Day 1 first: files that cannot be read, or
+        disagree, for Day 1 leave both days as held, and for Day 2 leave Day 1 with its
+        new figures. The hazard makes the source stale only once it has gone longer
+        than the limit without a good read.
         """
         if self._zone is None or self._monotonic() - self._looked_up > LOOKUP_SECONDS:
             try:
@@ -212,8 +225,9 @@ class SpcOutlookPoller(PolledSource):
                 self._lookup_warned = False
         served: datetime | None = None
         hazards = self.hazards()
-        # A hazard no longer fetched is forgotten, so its periods are not kept tracked
-        # with figures that no longer move.
+        # A hazard no longer fetched is forgotten: its files and readings are dropped,
+        # so nothing is compared with figures that no longer move. Its periods stay
+        # tracked until they end at 12Z, as any period no file lists any more does.
         keep = {"cat"} | {n for h in hazards for n in (FILES[h], f"cig{FILES[h]}")}
         asked = {k: v for k, v in self._asked.items() if k[1] in keep}
         bodies = {k: v for k, v in self._bodies.items() if k[1] in keep}
@@ -249,8 +263,10 @@ class SpcOutlookPoller(PolledSource):
                     )
         except ValueError as e:
             raise FetchError(str(e)) from None
-        # Each hazard on its own: one that fails keeps what it held, and is reported
-        # stale only once it has gone too long without a good read (see stale).
+        # Each hazard on its own: one that fails keeps what it held for each day not
+        # read before the failure, which is both days when a fetch fails, since all are
+        # fetched before any is read. It is reported stale only once it has gone too
+        # long without a good read (see stale).
         for hazard in hazards:
             name = FILES[hazard]
             try:
@@ -269,8 +285,9 @@ class SpcOutlookPoller(PolledSource):
                             longitude=self.longitude,
                         )
             except NotTogether as e:
-                # One written and the other not yet: both are asked for in full next
-                # time, and the hazard keeps what it held until then.
+                # One written and the other not yet: all are asked for in full next
+                # time, and that day keeps what it held until then, as does Day 2 when
+                # it is Day 1's that disagree.
                 for day in HAZARD_DAYS:
                     asked.pop((day, name), None)
                     asked.pop((day, f"cig{name}"), None)
@@ -295,7 +312,8 @@ class SpcOutlookPoller(PolledSource):
         # Every period not over counts as listed: one leaves the files when a newer
         # day takes its place, not because it was withdrawn, so what is queued for it
         # is not held back (see Sender.settle). Except a hazard's whose files could
-        # not be read: a start saved before a restart, or waiting to be tried again,
-        # waits until they are, rather than going out on figures that may be old.
+        # not be read: a start saved before a restart waits until they are, rather
+        # than going out on figures that may be old. One already being tried again is
+        # not held.
         listed = {k for k, v in result.tracked.items() if v.product not in self._unread}
         return Compared(result.changes, result.tracked, result.ended, listed)

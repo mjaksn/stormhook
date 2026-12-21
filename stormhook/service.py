@@ -5,7 +5,8 @@ A :class:`Service` holds the parts no one source owns: the time stormhook trusts
 (:class:`stormhook.callbacks.Callbacks`), which take any source's deliveries at one
 endpoint, and the failure email (:class:`stormhook.mail.Mailer`), if email is set up.
 Each source's poller registers with it and keeps its own state file, outbox and sender.
-NWS alerts are always polled, and the NWS forecast while a trigger reads it.
+NWS alerts are always polled, and every other source while an enabled trigger reads it
+or its state file holds something left to finish.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ class Source(Protocol):
 
     @property
     def stale(self) -> bool:
-        """Whether no fetch has succeeded for longer than this source's limit."""
+        """Whether the source has gone unfetched, or unread in part, for too long."""
         ...
 
     async def run(self) -> None:
@@ -125,7 +126,7 @@ class Service:
 
     @property
     def stale(self) -> bool:
-        """Whether any source has gone without a successful fetch for too long."""
+        """Whether any source has gone too long without being fetched and read whole."""
         return any(source.stale for source in self.sources)
 
     @property

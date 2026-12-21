@@ -137,7 +137,7 @@ STALENESS_MINUTES_MAX = 7 * 24 * 60
 
 
 class Staleness(_Model):
-    """How long each source may go without a successful fetch before it is reported."""
+    """How long each source may go without being fetched and read whole before it is reported."""
 
     nws_alerts_minutes: int = Field(default=10, ge=NWS_ALERTS_MINUTES_MIN, le=STALENESS_MINUTES_MAX)
     nws_forecast_minutes: int = Field(default=180, ge=1, le=STALENESS_MINUTES_MAX)
@@ -386,7 +386,8 @@ class Settings:
         if self.config.triggers and (self.config.email is None or self.secrets.email is None):
             found.append(
                 "Email is not set up, so stormhook could not report its own failures: "
-                "a stale source, a failed delivery or a missed callback."
+                "a stale source, a missed callback or a failed delivery for a trigger "
+                "that expects one."
             )
             for trigger in self.config.triggers:
                 if trigger.enabled and getattr(trigger, "expect_callback", False):

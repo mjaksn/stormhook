@@ -11,10 +11,10 @@ polygons that hold it. Days 1 and 2 also have a probability file for each of tor
 wind and hail (``torn``, ``wind``, ``hail``), whose DN is the percent, and a file of
 conditional intensity groups for each (``cigtorn`` and so on), the hatched areas on
 SPC's maps. A hazard's two files are written separately, so they are read together only
-when they agree on the issue time. A forecast period is the SPC's own day, 12Z to 12Z, and keeps one
-identity, the product and the period's start, as it moves from the Day 3 file through
-Day 2 to Day 1's updates; each issuance is a new version of it. ``docs/research/spc.md``
-holds what the files were seen to hold.
+when they agree on the issue time. A forecast period is the SPC's own day, 12Z to 12Z,
+and keeps one identity, the product and the period's start, as it moves from the Day 3
+file through Day 2 to Day 1's updates; each issuance is a new version of it.
+``docs/research/spc.md`` holds what the files were seen to hold.
 """
 
 from __future__ import annotations
@@ -277,6 +277,18 @@ def _label(properties: Mapping[str, Any]) -> Label | None:
     return None
 
 
+def _named(properties: Mapping[str, Any]) -> bool:
+    """Whether a feature names a category at all, known to stormhook or not.
+
+    One with neither a label nor a number for it has lost its category, which is
+    damage: left out, its area would read as the next category down.
+    """
+    label, dn = properties.get("LABEL"), properties.get("DN")
+    return (isinstance(label, str) and label != "") or (
+        isinstance(dn, int) and not isinstance(dn, bool)
+    )
+
+
 def _area(feature: Mapping[str, Any], what: str) -> Any:
     """Return a risk feature's geometry, refusing one that has lost its area.
 
@@ -296,8 +308,8 @@ def parse(
 
     Raises :class:`ValueError` for a file that cannot be read whole, since a category
     read from part of one could be lower than the truth: its features must agree on
-    the issue and expiry times, and every category it knows must have a readable
-    area.
+    the issue and expiry times, every feature must name a category, and every
+    category it knows must have a readable area.
     """
     features = body["features"]
     times: set[tuple[datetime, datetime]] = set()
@@ -308,6 +320,10 @@ def parse(
             times.add((_time(properties, "ISSUE"), _time(properties, "EXPIRE")))
             label = _label(properties)
             if label is None:
+                if not _named(properties):
+                    raise ValueError(
+                        f"the Day {day} outlook has a risk whose category could not be read"
+                    )
                 # The empty product's one feature, or a category stormhook does not
                 # know; the latter is never higher than the ones it does.
                 continue
@@ -352,7 +368,8 @@ def _percent(properties: Mapping[str, Any]) -> int | None:
     try:
         number = float(label)
     except ValueError:
-        # Not a probability, such as an old "SIGN" hatching feature: no percent.
+        # A label that is no number, such as an old "SIGN" hatching feature's, gives
+        # no percent. A positive DN was taken above, whatever the label says.
         return None
     if not math.isfinite(number):
         return None

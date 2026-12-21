@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -53,6 +54,29 @@ def point_of(settings: Settings) -> str | None:
     return f"{location.latitude:.4f},{location.longitude:.4f}"
 
 
+def recorded_point(text: str) -> tuple[str, str | None]:
+    """Return the point a point file names, and its second line if it has one.
+
+    The second line is a note a source keeps beside the point, as the forecast keeps
+    the grid cell whose forecast it holds.
+    """
+    lines = text.strip().splitlines()
+    point = lines[0].strip() if lines else ""
+    note = lines[1].strip() if len(lines) > 1 else ""
+    return point, note or None
+
+
+def recorded_mark(text: str) -> str | None:
+    """Return the mark a point file's third line holds, if it has one.
+
+    It is random, minted each time the note changes, so the state saved beside the
+    note can say which note it was saved for without naming anything about the point.
+    """
+    lines = text.strip().splitlines()
+    mark = lines[2].strip() if len(lines) > 2 else ""
+    return mark or None
+
+
 def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_file: str) -> bool:
     """Whether a source's saved state has deliveries to make or items a trigger started.
 
@@ -66,7 +90,7 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
     if point is None:
         return False
     try:
-        recorded = (data_dir / point_file).read_text(encoding="utf-8").strip()
+        recorded, _ = recorded_point((data_dir / point_file).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
     except OSError, ValueError:
@@ -78,6 +102,26 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
         return bool(data.get("outbox")) or bool(data.get("sent"))
     except OSError, ValueError, RecursionError, AttributeError:
         return False
+
+
+@dataclass(frozen=True)
+class Unread:
+    """What a source has not read though its fetches succeed: see PolledSource.unread.
+
+    ``parts`` names what is unread, to tell when more of it is. ``clause`` says so
+    for the log and the email ("the tornado probabilities have not been read").
+    ``settled`` is the all-clear's opening, and claims no read ("no hazard's
+    probabilities are overdue any more"): a part also stops being overdue when it is
+    no longer wanted.
+    """
+
+    parts: frozenset[str]
+    clause: str
+    settled: str
+
+
+# What has gone unread when it is the source as a whole that was not fetched.
+_WHOLE = frozenset({""})
 
 
 @dataclass(frozen=True)
@@ -142,10 +186,18 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
+        # What was unread at the last check while the source was stale, and how the
+        # all-clear opens if a named part has been reported: see _check_staleness.
+        self._stale_parts: frozenset[str] = frozenset()
+        self._stale_settled: str | None = None
         self._unsaved = False
         self._save_warned = False
         self.last_success: datetime | None = None
         self._point = point_of(settings) or ""
+        # A second line some sources keep in the point file: see keep_with_point.
+        self.point_note: str | None = None
+        # The point file's mark for its note: see recorded_mark.
+        self.point_mark: str | None = None
         self._point_recorded = True
         self._point_warned = False
         self._save_lock = asyncio.Lock()
@@ -382,6 +434,13 @@ class PolledSource(ABC):
         """
         return self.last_success
 
+    def unread(self) -> Unread | None:
+        """Say what has gone unread now, for a source stale though its fetches succeed.
+
+        None when it is the source as a whole that has not been fetched.
+        """
+        return None
+
     def _check_staleness(self) -> None:
         if self.retired:
             # Nothing reads it, so neither its going stale nor its coming back is news.
@@ -390,15 +449,40 @@ class PolledSource(ABC):
         stale = self.stale
         minutes = self.staleness_minutes
         event = None
-        if stale and not self._stale:
-            self.log.warning(
-                "%s are stale: no successful fetch for over %d minutes", self.name, minutes
-            )
-            event = mail.stale(self.name, minutes, at=self.trusted_now())
-            self._stale_after = self.last_good()
-        elif self._stale and not stale:
+        if stale:
+            # Asked at every check, not once: more may go unread while the source is
+            # stale, and an email naming less than is unread would understate it. It is
+            # said again when something is named that was not at the last check: another
+            # part, the source as a whole, one of them a second time, or a part still
+            # unread once the source is fetched again. One part of several being read
+            # again is not news while the source is still stale.
+            unread = self.unread()
+            parts = _WHOLE if unread is None else unread.parts
+            if not self._stale:
+                self._stale_after = self.last_good()
+                self._stale_parts = frozenset()
+                self._stale_settled = None
+            if unread is not None:
+                self._stale_settled = unread.settled
+            more = not parts <= self._stale_parts
+            self._stale_parts = parts
+            if more:
+                clause = None if unread is None else unread.clause
+                self.log.warning(
+                    "%s are stale: %s for over %d minutes",
+                    self.name,
+                    clause or "no successful fetch",
+                    minutes,
+                )
+                event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=clause)
+        elif self._stale:
             self.log.info("%s are current again", self.name)
-            event = mail.current(self.name, at=self.trusted_now(), last=self._stale_after)
+            event = mail.current(
+                self.name,
+                at=self.trusted_now(),
+                last=self._stale_after,
+                settled=self._stale_settled,
+            )
         self._stale = stale
         if event is not None and self.mailer is not None:
             self.mailer.report(event)
@@ -406,7 +490,9 @@ class PolledSource(ABC):
     def _same_point(self) -> bool:
         recorded = None
         try:
-            recorded = self._point_path.read_text(encoding="utf-8").strip()
+            text = self._point_path.read_text(encoding="utf-8")
+            recorded, self.point_note = recorded_point(text)
+            self.point_mark = recorded_mark(text)
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
@@ -421,8 +507,11 @@ class PolledSource(ABC):
             return True
         if recorded == self._point:
             return True
-        # Another point, or none recorded: its items are not this one's.
+        # Another point, or none recorded: its items are not this one's, and nor is
+        # what was kept beside it.
         self._point_recorded = False
+        self.point_note = None
+        self.point_mark = None
         try:
             if self._state_path.exists():
                 self.log.warning(
@@ -440,8 +529,25 @@ class PolledSource(ABC):
             self._point_failed(e)
         return False
 
+    def keep_with_point(self, note: str) -> None:
+        """Keep ``note`` on the point file's second line, written after the next save.
+
+        The point file is owner-only and already holds the coordinates, so it is the
+        one place for something that places the home as closely. A new note gets a new
+        mark, and the state is saved with that mark before the point file is written,
+        even when nothing else in it changed.
+        """
+        if note != self.point_note:
+            self.point_note = note
+            self.point_mark = secrets.token_hex(8)
+            self._point_recorded = False
+            self._unsaved = True
+
     def _record_point(self) -> None:
-        write_atomic(self._point_path, self._point + "\n", private=True)
+        note = f"{self.point_note}\n" if self.point_note else ""
+        if self.point_note and self.point_mark:
+            note += f"{self.point_mark}\n"
+        write_atomic(self._point_path, f"{self._point}\n{note}", private=True)
         self._point_recorded = True
         self._point_warned = False
 

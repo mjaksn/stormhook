@@ -59,7 +59,10 @@ In `secrets.toml`, set:
 - One `[targets.<id>]` URL for each target in `config.toml`. For Home Assistant that is
   `http://<home-assistant>:8123/api/webhook/<webhook id>`. The webhook id is the whole
   of its key, so make each one long and random, for example with
-  `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+  `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. Give Home
+  Assistant's address as the Pi reaches it, and change it from the example's value. An
+  IP address is safest: the container has no mDNS, so a name ending in `.local`
+  resolves there only if your network's DNS server answers for it.
 
 In `config.toml`, set:
 
@@ -230,6 +233,13 @@ automation stormhook:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
+`local_only: true` makes Home Assistant take the request only from an address it counts
+as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x, or IPv6's
+`fc00::/7`) or a link-local one. If stormhook's requests come from any other address,
+such as a Tailscale one, set `local_only: false`. Otherwise Home Assistant answers 200
+to every request and runs nothing, and only a trigger that expects a callback would
+report it.
+
 Avoid `continue_on_error: true` before the callback on anything that matters: it lets
 the automation reach the callback after a failure. Where an action returns a response,
 check it before calling back. stormhook can only take the callback at its word.
@@ -279,8 +289,9 @@ replace `notify.notify` with your own notification action.
 
 ## What stormhook emails about
 
-With `[email]` set, stormhook emails only about itself: a source that has gone stale
-and when it is current again, and, for a trigger with `expect_callback = true`, a
-delivery that could not be made after its retries and an automation that did not call
-back in time, called back to say it failed, or called back late. Everything that
-happens within a minute of the first event goes in one email.
+With `[email]` set, stormhook emails only about itself: a source that has gone stale,
+again while it is stale if more of it goes unread or it is fetched again with a part
+still unread, and when it is current again, and, for a trigger with
+`expect_callback = true`, a delivery that could not be made after its retries and an
+automation that did not call back in time, called back to say it failed, or called back
+late. Everything that happens within a minute of the first event goes in one email.

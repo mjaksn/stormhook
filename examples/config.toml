@@ -10,8 +10,9 @@ base_url = "http://192.0.2.10:5002"
 timeout_seconds = 300
 
 [email]
-# The server stormhook sends its own failure email through: a stale source, a
-# delivery that failed, or an automation that did not call back.
+# The server stormhook sends its own failure email through: a stale source, an
+# automation that did not call back or said it failed, or a failed delivery for a
+# trigger that expects a callback.
 smtp_host = "smtp.example.com"
 smtp_port = 587
 security = "starttls"   # "starttls", "tls" or "none"
@@ -22,7 +23,8 @@ speed = "mph"
 length = "in"
 
 [staleness]
-# How long each source may go without a successful fetch before the failure email.
+# How long each source may go without being fetched and read whole before it counts
+# as stale: /health then answers 503, and the failure email goes.
 nws_alerts_minutes = 10
 nws_forecast_minutes = 180
 spc_outlook_minutes = 120

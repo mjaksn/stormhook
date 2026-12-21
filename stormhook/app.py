@@ -196,11 +196,11 @@ def create_app(
         """Say whether the service is up and polling, and which version it is.
 
         It answers 503 once polling has stopped, and while any source polled is stale
-        (no successful fetch for longer than its ``[staleness]`` limit), since a stale
-        source looks exactly like calm weather; ``stale_sources`` names the stale ones,
-        as items name their source. Without a service it answers 503
-        if an enabled trigger reads a source, which is then not being read, and 200 if
-        none does, since there is nothing to stop or go stale.
+        (not fetched and read whole for longer than its ``[staleness]`` limit), since a
+        stale source looks exactly like calm weather; ``stale_sources`` names the stale
+        ones, as items name their source. Without a service it answers 503 if an
+        enabled trigger reads a source, which is then not being read, and 200 if none
+        does, since there is nothing to stop or go stale.
 
         With a service it also counts, since the start, the deliveries that have failed
         (after their retries, or at once for an error a retry cannot fix), the

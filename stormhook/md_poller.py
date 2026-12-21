@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import Settings, SpcMdTrigger, Trigger
-from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
+from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
 from stormhook.sources import spc_md
 from stormhook.sources.nws_alerts import FetchError
@@ -73,10 +73,14 @@ class SpcMdPoller(PolledSource):
         # if it covers the point or None if it does not, so each text is read once in
         # a run.
         self._read: dict[str, tuple[datetime, str, DiscussionItem | None]] = {}
-        self._unreadable: set[str] = set()
         # Products whose text could not be fetched, logged once until it can be: since
         # when (monotonic), and the last good poll then, for the staleness email.
         self._failing: dict[str, tuple[float, datetime | None]] = {}
+        # Products whose text was fetched and could not be read, kept the same way.
+        # They are not fetched again, and count while they are recent enough to fetch:
+        # one may cover the point.
+        self._unreadable: dict[str, tuple[float, datetime | None]] = {}
+        self._recent: set[str] = set()
         # Per discussion key, when the newest product read for it was issued, whether
         # it covers the point or not. Saved, so after a restart an older product read
         # before the newest one's text is fetched again does not decide: see compare.
@@ -99,12 +103,31 @@ class SpcMdPoller(PolledSource):
     def stale(self) -> bool:
         """Whether the list, or a text listed in it, has gone unread too long.
 
-        A text that keeps failing while the list answers would otherwise leave every
-        poll looking good, with a discussion missed.
+        A text that keeps failing, or cannot be read, while the list answers would
+        otherwise leave every poll looking good, with a discussion missed.
         """
         if super().stale:
             return True
         return not self.retired and bool(self._long_failing())
+
+    def unread(self) -> Unread | None:
+        """Say that texts went unfetched or unread, while the list itself is fetched.
+
+        The texts are one part, whichever of the two it is: a text that failed and then
+        could not be read is the same text still unread, and is not reported twice.
+        """
+        if super().stale or not self._long_failing():
+            return None
+        how = " or ".join(
+            word
+            for word, held in (("fetched", self._failing), ("read", self._overdue_unreadable()))
+            if self._long(held.values())
+        )
+        return Unread(
+            frozenset({"texts"}),
+            f"the text of one or more discussions could not be {how}",
+            "no recent discussion's text is overdue any more",
+        )
 
     def last_good(self) -> datetime | None:
         """Return the last good poll before what is now stale began failing."""
@@ -116,9 +139,18 @@ class SpcMdPoller(PolledSource):
         return last
 
     def _long_failing(self) -> list[tuple[float, datetime | None]]:
+        return self._long([*self._failing.values(), *self._overdue_unreadable().values()])
+
+    def _long(
+        self, since: Iterable[tuple[float, datetime | None]]
+    ) -> list[tuple[float, datetime | None]]:
         limit = 60.0 * self.staleness_minutes
         now = self._monotonic()
-        return [f for f in self._failing.values() if now - f[0] > limit]
+        return [f for f in since if now - f[0] > limit]
+
+    def _overdue_unreadable(self) -> dict[str, tuple[float, datetime | None]]:
+        # Only those recent enough to be fetched, as for a failing one: see fetch.
+        return {k: v for k, v in self._unreadable.items() if k in self._recent}
 
     @property
     def staleness_minutes(self) -> int:
@@ -132,19 +164,23 @@ class SpcMdPoller(PolledSource):
         one holds up only its own slot and not every request queued behind it. A text
         that fails to fetch is logged once and tried again at the next poll, without
         holding up the rest, until it has failed for longer than the staleness limit;
-        one that cannot be read is logged once and not fetched again this run.
+        one that cannot be read is logged once and not fetched again this run, and it
+        counts towards staleness the same way while it is recent enough to fetch.
         """
         listed, served = await spc_md.fetch_list(
             self.client, contact=self.contact, deadline=DEADLINE_SECONDS
         )
-        newest = max((entry.issued for entry in listed), default=None)
+        # Counted back from now, by the server's time where it gave one, so that in a
+        # quiet spell the last product listed does not stay recent for days. And never
+        # from before the newest product, whatever a clock that is behind says.
+        cutoff = max([served or self.trusted_now(), *(e.issued for e in listed)]) - LOOK_BACK
         # By product, so one listed twice is fetched once.
         wanted = {
             entry.product: entry
             for entry in listed
             if entry.product not in self._read
             and entry.product not in self._unreadable
-            and (newest is None or entry.issued >= newest - LOOK_BACK)
+            and entry.issued >= cutoff
         }
         slots = asyncio.Semaphore(TEXT_FETCHES)
         # Every fetch finishes before the first unexpected error is raised, so none is
@@ -159,13 +195,16 @@ class SpcMdPoller(PolledSource):
         # Forget what has left the list, so the cache does not grow for ever.
         keep = {entry.product for entry in listed}
         self._read = {k: v for k, v in self._read.items() if k in keep}
-        self._unreadable &= keep
+        self._unreadable = {k: v for k, v in self._unreadable.items() if k in keep}
         # Nor is a product too old to be fetched counted as failing, which would keep
         # the source stale until it left the list.
-        recent = {e.product for e in listed if newest is None or e.issued >= newest - LOOK_BACK}
+        self._recent = recent = {e.product for e in listed if e.issued >= cutoff}
         self._failing = {k: v for k, v in self._failing.items() if k in recent}
-        if newest is not None:
-            self._winners = {k: v for k, v in self._winners.items() if v >= newest - LOOK_BACK}
+        # A discussion keeps its winner while a product read for it is still listed.
+        # Dropped sooner, compare would find it missing, put it back and save the state
+        # again at every poll.
+        held = {key for _, key, _ in self._read.values()}
+        self._winners = {k: v for k, v in self._winners.items() if v >= cutoff or k in held}
         return served
 
     def extra_state(self) -> dict[str, Any]:
@@ -188,7 +227,7 @@ class SpcMdPoller(PolledSource):
                     self.log.warning("Could not fetch an SPC mesoscale discussion (%s)", e)
                     self._failing[entry.product] = (self._monotonic(), self.last_success)
                 return
-        self._failing.pop(entry.product, None)
+        failing = self._failing.pop(entry.product, None)
         try:
             key, item = spc_md.read(
                 text, entry.issued, latitude=self.latitude, longitude=self.longitude
@@ -196,7 +235,9 @@ class SpcMdPoller(PolledSource):
             self._read[entry.product] = (entry.issued, key, item)
         except ValueError as e:
             self.log.warning("Could not read an SPC mesoscale discussion (%s)", e)
-            self._unreadable.add(entry.product)
+            # One that had been failing has gone unread since it first failed, not
+            # since now: counted afresh, a stale source would read as current.
+            self._unreadable[entry.product] = failing or (self._monotonic(), self.last_success)
 
     def compare(self, now: datetime) -> Compared:
         """Compare the discussions covering the point with those held.

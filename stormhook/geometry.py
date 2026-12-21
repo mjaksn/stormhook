@@ -34,13 +34,57 @@ def _polygon(longitude: float, latitude: float, rings: Sequence[Any]) -> bool:
     return inside
 
 
-# The geometry types that can hold a point.
-AREAS = frozenset({"Polygon", "MultiPolygon", "GeometryCollection"})
+# The fewest positions a ring can enclose anything with. RFC 7946 closes a ring by
+# repeating its first position, so three corners take four; three positions hold
+# only two corners, which enclose nothing.
+_SMALLEST_RING = 4
+
+
+def _closed(ring: Any) -> bool:
+    """Whether ``ring`` is long enough to enclose something and ends where it starts.
+
+    A ring cut short loses its closing position, and the even-odd test would join its
+    last corner to its first and count a smaller area, so it is refused instead.
+    """
+    if not isinstance(ring, list | tuple) or len(ring) < _SMALLEST_RING:
+        return False
+    first, last = ring[0], ring[-1]
+    return (
+        isinstance(first, list | tuple)
+        and isinstance(last, list | tuple)
+        and len(first) >= 2
+        and len(last) >= 2
+        and list(first[:2]) == list(last[:2])
+    )
+
+
+def _whole(polygon: Any) -> bool:
+    """Whether ``polygon`` has rings, each closed and long enough to enclose something."""
+    return isinstance(polygon, list | tuple) and bool(polygon) and all(map(_closed, polygon))
 
 
 def is_area(geometry: Any) -> bool:
-    """Whether ``geometry`` is a GeoJSON geometry of a kind that can hold a point."""
-    return isinstance(geometry, dict) and geometry.get("type") in AREAS
+    """Whether ``geometry`` is a GeoJSON geometry that can hold a point, all of it.
+
+    A polygon, a multipolygon or a collection of them. One with nothing in it is not,
+    and neither is one that has lost a part: a polygon with no ring, a ring too short
+    to enclose anything, or a ring that does not end where it starts. :func:`contains`
+    would call the point outside such a shape, when what it was meant to cover is not
+    known.
+    """
+    if not isinstance(geometry, dict):
+        return False
+    kind = geometry.get("type")
+    if kind == "Polygon":
+        return _whole(geometry.get("coordinates"))
+    parts = geometry.get("coordinates" if kind == "MultiPolygon" else "geometries")
+    if not isinstance(parts, list | tuple) or not parts:
+        return False
+    if kind == "MultiPolygon":
+        return all(_whole(p) for p in parts)
+    if kind == "GeometryCollection":
+        return all(is_area(g) for g in parts)
+    return False
 
 
 def contains(geometry: Any, longitude: float, latitude: float) -> bool:

@@ -357,6 +357,45 @@ def test_an_upgrade_updates_and_a_downgrade_ends_with_forecast_changed(data_dir:
     assert memory == {}
 
 
+def test_a_trigger_pointed_elsewhere_after_midnight_starts_its_period_there(
+    data_dir: Path,
+) -> None:
+    settings = config.load(data_dir)
+    first = tracked_of(read(cake("ENH")))
+    _, memory = planned(settings, first.changes, first.tracked)
+    # After local midnight the period is today's, and the trigger still follows it.
+    after_midnight = datetime(2026, 12, 6, 7, tzinfo=UTC)
+    second = diff(first.tracked, {}, now=after_midnight, ended=first.ended)
+    text = CONFIG_TOML.replace('target = "ha-prep"', 'target = "ha-other"')
+    text += '\n[[targets]]\nid = "ha-other"\nname = "Home Assistant: another automation"\n'
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    moved = config.load(data_dir).config.triggers
+    deliveries, _ = plan(
+        second.changes,
+        second.tracked,
+        memory,
+        moved,
+        source=spc_outlook.SOURCE,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert [(d.transition, d.target, d.end_reason) for d in deliveries] == [
+        ("ended", "ha-prep", "trigger_changed"),
+        ("started", "ha-other", None),
+    ]
+    # A trigger added then starts nothing: the period is no longer tomorrow's.
+    added, _ = plan(
+        second.changes,
+        second.tracked,
+        {},
+        moved,
+        source=spc_outlook.SOURCE,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert added == []
+
+
 def test_tomorrows_risk_does_not_end_at_midnight_when_it_becomes_today(data_dir: Path) -> None:
     settings = config.load(data_dir)
     first = tracked_of(read(cake("ENH")))
@@ -503,12 +542,27 @@ async def test_a_file_that_fails_fails_the_poll_and_changes_nothing(
     data_dir: Path, target: Target
 ) -> None:
     spc = Spc(files())
-    spc.fail.add(3)
     poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    held = dict(poller.items)
+    # Tomorrow is lowered while the Day 3 file fails: none of that poll is kept.
+    spc.files[2] = cake("SLGT", issue="202612051930")
+    spc.fail.add(3)
     with pytest.raises(FetchError, match="HTTP 503"):
         await poller.poll_once()
+    await drain(poller.sender)
+    assert poller.items == held
+    assert [b["transition"] for b in target.bodies] == ["started"]
+    # Once the file answers, the downgrade is read.
+    spc.fail.clear()
+    await poller.poll_once()
+    await drain(poller.sender)
     await poller.aclose()
-    assert poller.items == {}
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "forecast_changed"),
+    ]
 
 
 @pytest.mark.anyio
@@ -532,6 +586,53 @@ def test_the_service_reads_the_outlook_only_while_a_trigger_does(data_dir: Path)
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_disabled_while_stopped_still_ends_what_it_started(
+    data_dir: Path, target: Target
+) -> None:
+    first = poller_for(data_dir, Spc(files()), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    edited(data_dir, 'at_least = "ENH"', 'at_least = "ENH"\nenabled = false')
+    # No trigger reads the outlook now, but its state file holds a start to end.
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert sorted(s.source for s in service.sources) == ["nws.alerts", "spc.outlook"]
+    again = poller_for(data_dir, Spc(files()), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("started", None),
+        ("ended", "trigger_changed"),
+    ]
+    assert not again.needed
+
+
+def test_the_day_after_tomorrow_starts_at_midnight_when_it_becomes_tomorrow(
+    data_dir: Path,
+) -> None:
+    settings = config.load(data_dir)
+    # Enhanced for the period two days out, in the Day 3 file: not tomorrow's yet.
+    period = read(cake("ENH", issue="202612051930", expire="202612081200"), 3)
+    first = tracked_of(period)
+    out, memory = planned(settings, first.changes, first.tracked)
+    assert out == []
+    # Local midnight passes and no file changes: the period is tomorrow's now.
+    after_midnight = datetime(2026, 12, 6, 7, tzinfo=UTC)
+    second = diff(first.tracked, {}, now=after_midnight, ended=first.ended)
+    out, _ = planned(
+        settings,
+        second.changes,
+        second.tracked,
+        memory,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert out == [("started", period.id, None, "ENH")]
 
 
 # What review found
@@ -577,7 +678,49 @@ async def test_a_saved_start_for_a_day_the_trigger_left_is_dropped(
     assert target.bodies == []
 
 
-@pytest.mark.parametrize("geometry", [None, "absent", {"type": "Point", "coordinates": [0, 0]}])
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        None,
+        "absent",
+        {"type": "Point", "coordinates": [0, 0]},
+        # The right kind, with nothing in it.
+        {"type": "Polygon", "coordinates": []},
+        {"type": "MultiPolygon", "coordinates": []},
+        {"type": "MultiPolygon", "coordinates": [[[]]]},
+        {"type": "GeometryCollection", "geometries": []},
+        # One polygon kept, away from the point, and one lost.
+        {"type": "MultiPolygon", "coordinates": [[square(1.0, lon=LONGITUDE + 30)], []]},
+        # A ring too short to hold anything.
+        {
+            "type": "Polygon",
+            "coordinates": [[[LONGITUDE - 1, LATITUDE], [LONGITUDE + 1, LATITUDE]]],
+        },
+        # Closed, but with only two corners.
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [LONGITUDE - 1, LATITUDE - 1],
+                    [LONGITUDE + 1, LATITUDE + 1],
+                    [LONGITUDE - 1, LATITUDE - 1],
+                ]
+            ],
+        },
+        # A longer ring cut short: four positions, but it no longer ends where it began.
+        {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [LONGITUDE - 1, LATITUDE - 1],
+                    [LONGITUDE + 1, LATITUDE - 1],
+                    [LONGITUDE + 1, LATITUDE + 1],
+                    [LONGITUDE, LATITUDE + 2],
+                ]
+            ],
+        },
+    ],
+)
 def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
     body = cake("ENH")
     top = body["features"][-1]
@@ -589,13 +732,62 @@ def test_a_known_category_without_an_area_is_refused(geometry: Any) -> None:
         read(body)
 
 
+# A LABEL and a DN that between them name no category at all.
+UNREADABLE = [(None, "5"), ("", None), ("absent", "absent"), (5, 5.0), (None, True)]
+
+
+def unnamed(body: dict[str, Any], label: Any, dn: Any) -> dict[str, Any]:
+    """Return ``body`` with its top layer's LABEL and DN replaced, or taken away."""
+    properties = body["features"][-1]["properties"]
+    for name, value in (("LABEL", label), ("DN", dn)):
+        if value == "absent":
+            del properties[name]
+        else:
+            properties[name] = value
+    return body
+
+
+@pytest.mark.parametrize(("label", "dn"), UNREADABLE)
+def test_an_area_whose_category_cannot_be_read_is_refused(label: Any, dn: Any) -> None:
+    with pytest.raises(ValueError, match="category could not be read"):
+        read(unnamed(cake("ENH"), label, dn))
+
+
+@pytest.mark.parametrize(("label", "dn"), [("NEW", "x"), (None, 7), ("NEW", 7), ("", 0)])
+def test_a_category_that_is_read_but_not_known_is_left_out(label: Any, dn: Any) -> None:
+    # As one the SPC adds later would be: the layers stormhook knows still read.
+    assert read(unnamed(cake("ENH"), label, dn)).category == Category(
+        label="SLGT", level=2, name="Slight Risk"
+    )
+
+
 @pytest.mark.anyio
-async def test_a_damaged_area_keeps_what_was_started(data_dir: Path, target: Target) -> None:
+async def test_an_unreadable_category_keeps_what_was_started(
+    data_dir: Path, target: Target
+) -> None:
+    spc = Spc(files())
+    poller = poller_for(data_dir, spc, target)
+    await poller.poll_once()
+    spc.files[2] = unnamed(cake("ENH", issue="202612051930"), None, "5")
+    with pytest.raises(FetchError, match="category could not be read"):
+        await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    # Not taken for a downgrade to Slight: the risk stays started, and no end goes.
+    assert [b["transition"] for b in target.bodies] == ["started"]
+    assert any(i.level == 3 for i in poller.items.values())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("geometry", [None, {"type": "MultiPolygon", "coordinates": []}])
+async def test_a_damaged_area_keeps_what_was_started(
+    data_dir: Path, target: Target, geometry: Any
+) -> None:
     spc = Spc(files())
     poller = poller_for(data_dir, spc, target)
     await poller.poll_once()
     damaged = cake("ENH", issue="202612051930")
-    damaged["features"][-1]["geometry"] = None
+    damaged["features"][-1]["geometry"] = geometry
     spc.files[2] = damaged
     with pytest.raises(FetchError, match="Day 2 ENH risk has no area"):
         await poller.poll_once()

@@ -5,6 +5,7 @@ invented places; no test touches the network.
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from typing import Any
 import httpx2
 import pytest
 from test_delivery import HOOK_ID, TARGET_URL, Sleeps, Target, client_for, drain
+from test_mail import Recorder
 
 from stormhook import config
 from stormhook.__main__ import make_service
@@ -21,6 +23,7 @@ from stormhook.delivery import plan
 from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, SpcMdPoller
 from stormhook.service import Service
 from stormhook.sources import spc_md
+from stormhook.sources.nws_alerts import FetchError
 from stormhook.sources.spc_md import DiscussionItem, diff, parse
 
 LATITUDE, LONGITUDE = 35.2226, -97.4395
@@ -199,6 +202,8 @@ def test_a_correction_that_closes_the_window_ends_it_as_expired() -> None:
     second = diff(first.tracked, {closed.id: closed}, now=NOW, ended=first.ended)
     assert [(c.transition, c.end_reason) for c in second.changes] == [("ended", "expired")]
     assert second.tracked == {}
+    # The end carries the window as corrected, not one still open.
+    assert second.changes[0].item.valid_to == datetime(2026, 12, 4, 0, 25, tzinfo=UTC)
 
 
 def test_a_correction_that_extends_the_window_keeps_it_going_past_the_old_end() -> None:
@@ -418,8 +423,11 @@ async def test_a_text_that_cannot_be_read_is_logged_once_and_not_fetched_again(
 
 
 @pytest.mark.anyio
-async def test_an_id_that_cannot_go_in_a_url_is_left_out(data_dir: Path, target: Target) -> None:
-    api = Api({"../alerts?x=1": (ISSUED, text())})
+@pytest.mark.parametrize("product", ["../alerts?x=1", "aaaa-0001\n", ""])
+async def test_an_id_that_cannot_go_in_a_url_is_left_out(
+    data_dir: Path, target: Target, product: str
+) -> None:
+    api = Api({product: (ISSUED, text())})
     poller = poller_for(data_dir, api, target)
     await poller.poll_once()
     await poller.aclose()
@@ -430,6 +438,11 @@ def test_the_service_reads_discussions_only_while_a_trigger_does(data_dir: Path)
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert sorted(s.source for s in service.sources) == ["nws.alerts", "spc.md"]
+    disabled = CONFIG_TOML.replace('source = "spc.md"', 'source = "spc.md"\nenabled = false')
+    (data_dir / config.CONFIG_FILE).write_text(disabled, encoding="utf-8")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None
+    assert [s.source for s in service.sources] == ["nws.alerts"]
 
 
 @pytest.mark.anyio
@@ -626,6 +639,253 @@ async def test_a_text_that_keeps_failing_makes_the_source_stale(
 
 
 @pytest.mark.anyio
+async def test_a_text_that_cannot_be_read_makes_the_source_stale_until_it_is_too_old(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    api = Api({"aaaa-0050": (ISSUED, text())})
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    # A new discussion is listed whose text stormhook cannot read. It may cover home.
+    api.products["aaaa-0051"] = (ISSUED + timedelta(minutes=1), "nothing to read here")
+    ticks[0] = 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert not poller.stale
+    ticks[0] = 32 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.stale
+    assert poller.last_good() == NOW
+    # Once it is older than the look-back it no longer counts, though it was never read.
+    ticks[0] = 13 * 60 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    assert not poller.stale
+    assert api.texts.count("/products/aaaa-0051") == 1
+    stale, current = recorder.reported
+    assert stale.title == "SPC mesoscale discussions are stale"
+    assert stale.detail.startswith(
+        "The text of one or more discussions could not be read for over 30 minutes."
+    )
+    assert "could not be read for over 30 minutes" in caplog.text
+    assert current.detail.startswith(
+        "No recent discussion's text is overdue any more. Everything was last read at"
+    )
+    for said in (stale.detail, current.detail):
+        assert "successful fetch" not in said and "fetched successfully" not in said
+
+
+@pytest.mark.anyio
+async def test_a_text_that_keeps_failing_is_named_as_not_fetched(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    api = Api({"aaaa-0052": (ISSUED, text())})
+    api.failing.add("aaaa-0052")
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "The text of one or more discussions could not be fetched for over 30 minutes."
+    )
+
+
+def ticking_poller(
+    data_dir: Path, api: Handler, target: Target, ticks: list[float], recorder: Recorder
+) -> SpcMdPoller:
+    """Make a poller whose clocks read ``ticks[0]`` seconds after NOW, mailing ``recorder``."""
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+        mailer=recorder,
+    )
+    return SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_failing_text_that_then_cannot_be_read_stays_stale_from_when_it_first_failed(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0060": (ISSUED, text())})
+    poller = ticking_poller(data_dir, api, target, ticks, recorder)
+    await poller.poll_once()
+    api.products["aaaa-0061"] = (ISSUED + timedelta(minutes=1), "nothing to read here")
+    api.failing.add("aaaa-0061")
+    ticks[0] = 60.0
+    await poller.poll_once()
+    ticks[0] = 32 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.stale
+    # The text now arrives, and cannot be read. Nothing was read whole meanwhile, so
+    # the source is as stale as it was: no all-clear, and no new count from here.
+    api.failing.clear()
+    ticks[0] = 34 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.stale
+    assert poller.last_good() == NOW
+    ticks[0] = 70 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.title == "SPC mesoscale discussions are stale"
+    assert api.texts.count("/products/aaaa-0061") == 3
+
+
+@pytest.mark.anyio
+async def test_texts_not_fetched_and_not_read_are_both_named(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api(
+        {
+            "aaaa-0062": (ISSUED, text()),
+            "aaaa-0063": (ISSUED + timedelta(minutes=1), "nothing to read here"),
+        }
+    )
+    api.failing.add("aaaa-0062")
+    poller = ticking_poller(data_dir, api, target, ticks, recorder)
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "The text of one or more discussions could not be fetched or read for over 30 minutes."
+    )
+
+
+@pytest.mark.anyio
+async def test_a_list_that_cannot_be_fetched_is_reported_as_no_fetch_at_all(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0064": (ISSUED, text())})
+    api.failing.add("aaaa-0064")
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = ticking_poller(data_dir, handler, target, ticks, recorder)
+    await poller.poll_once()
+    # The list goes too. A text is overdue as well, but the whole source is unfetched,
+    # and saying only that a text went unread would understate it.
+    down[0] = True
+    ticks[0] = 31 * 60.0
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    (stale,) = recorder.reported
+    assert stale.detail.startswith(
+        "No successful fetch of SPC mesoscale discussions for over 30 minutes."
+    )
+    assert "no successful fetch for over 30 minutes" in caplog.text
+    assert "one or more discussions" not in stale.detail + caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_list_that_goes_too_after_a_text_was_reported_is_emailed_as_well(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    recorder = Recorder()
+    api = Api({"aaaa-0065": (ISSUED, text())})
+    api.failing.add("aaaa-0065")
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = ticking_poller(data_dir, handler, target, ticks, recorder)
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    assert len(recorder.reported) == 1
+    # Then the list cannot be fetched either, for longer than the limit: the wider
+    # failure is not left under the name of the narrower one.
+    down[0] = True
+    for minute in (32, 63):
+        ticks[0] = minute * 60.0
+        with pytest.raises(FetchError):
+            await poller.poll_once()
+        poller._check_staleness()
+    down[0] = False
+    api.failing.clear()
+    ticks[0] = 65 * 60.0
+    await poller.poll_once()
+    poller._check_staleness()
+    await poller.aclose()
+    first, second, current = recorder.reported
+    assert first.detail.startswith(
+        "The text of one or more discussions could not be fetched for over 30 minutes."
+    )
+    assert second.detail.startswith(
+        "No successful fetch of SPC mesoscale discussions for over 30 minutes."
+    )
+    assert current.detail.startswith("No recent discussion's text is overdue any more.")
+
+
+@pytest.mark.anyio
 async def test_a_later_failing_text_does_not_hold_up_a_new_discussion(
     data_dir: Path, target: Target
 ) -> None:
@@ -675,6 +935,170 @@ async def test_a_failing_text_too_old_to_fetch_no_longer_counts(
     await poller.poll_once()
     await poller.aclose()
     assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_a_failing_text_stops_counting_once_it_is_too_old_with_nothing_newer(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(seconds=ticks[0]),
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    api = Api({"aaaa-0040": (ISSUED, text())})
+    api.failing.add("aaaa-0040")
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(api)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    ticks[0] = 31 * 60.0
+    await poller.poll_once()
+    assert poller.stale
+    # A quiet spell: nothing newer is issued, and the product stays in the list. Once
+    # it is older than the look-back it is neither fetched nor counted any more.
+    ticks[0] = 13 * 60 * 60.0
+    await poller.poll_once()
+    fetched = len(api.texts)
+    assert not poller.stale
+    ticks[0] += 120.0
+    await poller.poll_once()
+    await poller.aclose()
+    assert len(api.texts) == fetched
+    assert not poller.stale
+
+
+@pytest.mark.anyio
+async def test_an_old_product_still_listed_is_not_saved_again_at_every_poll(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = [NOW]
+    api = Api({"aaaa-0050": (ISSUED, text())})
+    poller = clocked_poller(data_dir, api, target, at)
+    await poller.poll_once()
+    await drain(poller.sender)
+    # Thirteen hours on, a discussion elsewhere is listed above the old one.
+    elsewhere = "30209850 31209850 31209650 30209650 30209850"
+    later = ISSUED + timedelta(hours=13)
+    api.products = {"aaaa-0051": (later, text(2490, area=elsewhere)), **api.products}
+    at[0] = later + timedelta(minutes=9)
+    await poller.poll_once()
+    await drain(poller.sender)
+    write = poller._write
+    writes: list[str] = []
+
+    def counted(state: str) -> None:
+        writes.append(state)
+        write(state)
+
+    monkeypatch.setattr(poller, "_write", counted)
+    for _ in range(3):
+        await poller.poll_once()
+    await poller.aclose()
+    # Nothing changed, so nothing is written.
+    assert writes == []
+
+
+@pytest.mark.anyio
+async def test_the_list_gives_the_servers_time_with_a_cached_copys_age() -> None:
+    api = Api(products())
+
+    def cached(request: httpx2.Request) -> httpx2.Response:
+        response = api(request)
+        response.headers["Date"] = "Fri, 04 Dec 2026 00:20:00 GMT"
+        response.headers["Age"] = "600"
+        return response
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(cached)) as client:
+        listed, served = await spc_md.fetch_list(client, contact=CONTACT)
+    assert len(listed) == len(api.products)
+    assert served == datetime(2026, 12, 4, 0, 30, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+async def test_recent_is_counted_by_the_servers_time_when_the_clock_is_wrong(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api({"aaaa-0060": (ISSUED, text())})
+
+    def dated(request: httpx2.Request) -> httpx2.Response:
+        response = api(request)
+        response.headers["Date"] = "Fri, 04 Dec 2026 00:30:00 GMT"
+        return response
+
+    # A clock two days fast, as before NTP has set it, would call every product old.
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW + timedelta(days=2),
+        callback_key=b"k" * 32,
+    )
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(dated)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert api.texts == ["/products/aaaa-0060"]
+    assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+@pytest.mark.anyio
+async def test_an_end_delivers_the_window_a_correction_closed(
+    data_dir: Path, target: Target
+) -> None:
+    at = [NOW]
+    api = Api({"aaaa-0070": (ISSUED, text())})
+    poller = clocked_poller(data_dir, api, target, at)
+    await poller.poll_once()
+    await drain(poller.sender)
+    # A correction closes the window at 00:40Z, and the next poll comes after that.
+    corrected = text(valid="Valid 040021Z - 040040Z")
+    api.products = {"aaaa-0071": (ISSUED + timedelta(minutes=10), corrected), **api.products}
+    at[0] = datetime(2026, 12, 4, 0, 45, tzinfo=UTC)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    assert [(b["transition"], b["item"]["valid_to"]) for b in target.bodies] == [
+        ("started", "2026-12-04T01:45:00Z"),
+        ("ended", "2026-12-04T00:40:00Z"),
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("winners", [{"2026-2484": "no time"}, [], "none"])
+async def test_a_state_file_with_winners_that_cannot_be_read_starts_from_nothing(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture, winners: Any
+) -> None:
+    first = poller_for(data_dir, Api({"aaaa-0080": (ISSUED, text())}), target)
+    await first.poll_once()
+    await drain(first.sender)
+    await first.aclose()
+    state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
+    assert state["items"] and "winners" in state
+    state["winners"] = winners
+    (data_dir / STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    again = poller_for(data_dir, Api({"aaaa-0080": (ISSUED, text())}), target)
+    assert again.items == {} and again.sent == {}
+    assert "Could not read spc-md.json" in caplog.text
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    # Reported again, which is better than not at all.
+    assert [b["transition"] for b in target.bodies] == ["started", "started"]
 
 
 def test_a_newer_correction_still_open_starts_again_after_an_early_end() -> None:

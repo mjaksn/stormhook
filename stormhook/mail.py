@@ -65,27 +65,50 @@ class Event:
     detail: str
 
 
-def stale(source: str, minutes: int, *, at: datetime) -> Event:
-    """Report a source gone without a successful fetch for longer than its limit."""
+def stale(source: str, minutes: int, *, at: datetime, unread: str | None = None) -> Event:
+    """Report a source not fetched and read whole for longer than its limit.
+
+    ``unread`` says what went unread when the source's fetches succeeded and only a
+    part of it could not be read, as a clause: "the tornado probabilities have not
+    been read". Without it, the source as a whole was not fetched.
+    """
+    lead = (
+        f"No successful fetch of {source} for over {minutes} minutes."
+        if unread is None
+        else f"{unread[:1].upper()}{unread[1:]} for over {minutes} minutes."
+    )
     return Event(
         at,
         f"{source} are stale",
-        f"No successful fetch of {source} for over {minutes} minutes. Until they are"
-        " current again, weather they cover may go unreported.",
+        f"{lead} Until they are current again, weather they cover may go unreported.",
     )
 
 
-def current(source: str, *, at: datetime, last: datetime | None) -> Event:
-    """Report a stale source fetched successfully again.
+def current(
+    source: str, *, at: datetime, last: datetime | None, settled: str | None = None
+) -> Event:
+    """Report a stale source current again.
 
     ``last`` is the fetch that succeeded before it went stale, or None if none had
     since the start. Saying how long it was blind matters when the email that said it
-    was stale could not be sent, as in an outage that took both down.
+    was stale could not be sent, as in an outage that took both down. ``settled`` opens
+    the email where :func:`stale` was given what went unread, as a clause that claims
+    no read: "no hazard's probabilities are overdue any more". ``last`` is then when
+    everything was last read. Without it, the source as a whole had not been fetched,
+    and the email says it was fetched again.
     """
+    minutes = 0 if last is None else max(0, round((at - last).total_seconds() / 60))
+    if settled is not None:
+        gap = (
+            "Not everything had been read since stormhook started."
+            if last is None
+            else f"Everything was last read at {_stamp(last)}, {minutes} minutes earlier."
+        )
+        lead = f"{settled[:1].upper()}{settled[1:]}"
+        return Event(at, f"{source} are current again", f"{lead}. {gap}")
     if last is None:
         gap = "No fetch had succeeded since stormhook started."
     else:
-        minutes = max(0, round((at - last).total_seconds() / 60))
         gap = (
             f"The last successful fetch before that was at {_stamp(last)},"
             f" {minutes} minutes earlier."
