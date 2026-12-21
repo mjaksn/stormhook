@@ -444,7 +444,7 @@ latest line and its most recent data dialog. Both images were last rebuilt on 3.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 874 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux in the 3.15.2 image, 750 passed and none skipped, before the settings page's test email button, the status page's latest line and its most recent data dialog |
+| Test | `pytest` | 882 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux in the 3.15.2 image, 750 passed and none skipped, before the settings page's test email button, the status page's latest line and its most recent data dialog |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |

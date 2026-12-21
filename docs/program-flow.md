@@ -213,7 +213,7 @@ flowchart TD
   F -->|"answered; a 304 brings no body,<br/>and the copy held stands"| J["answered = now (monotonic);<br/>now = clock.judge(the server's time) (chart 6)"]
   J --> CMP["compare(now): what changed, what is tracked now,<br/>what ended, which ids this answer itself lists"]
   CMP -.->|"an unexpected error after the fetch:<br/>'Polling X failed (ErrorType)'"| FL
-  CMP --> TR["items and ended updated; last_success = now;<br/>last_read = what this read held, for the status page's Latest line, and last_bodies = the masked text of this read, for its Most Recent Data dialog (both set here by the alerts poller only; the other three set them at the end of fetch);<br/>fresh again for staleness. Anything changed marks the state unsaved"]
+  CMP --> TR["items and ended updated; last_success = now;<br/>last_read = what this read held, for the status page's Latest line, and last_bodies = the text of this read, masked for alerts and forecast, for its Most Recent Data dialog (last_read is set here by the alerts poller only, and last_bodies by it after plan(); the other three set both at the end of fetch, and a body that cannot be kept for display is logged by type and skipped);<br/>fresh again for staleness. Anything changed marks the state unsaved"]
   TR --> PLN["plan(): each enabled trigger's transitions become deliveries,<br/>staged in the sender, not yet sent"]
   PLN --> FG{"this source's first good poll since the start?"}
   FG -->|yes| CBS["service.start_callbacks(): time what this source waited for<br/>before the restart, by the clock just checked. The first call of all<br/>also times what is kept for sources nothing polls now.<br/>A fault is logged, and sending goes on"]
