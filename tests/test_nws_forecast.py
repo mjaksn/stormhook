@@ -741,6 +741,7 @@ async def test_the_forecast_poller_keeps_its_last_body(data_dir: Path, target: T
     body["properties"].update(
         {
             "@id": GRID_URL,
+            "forecastOffice": "https://api.weather.gov/offices/ZZZ",
             "gridId": "ZZZ",
             "gridX": 12,
             "gridY": 34,

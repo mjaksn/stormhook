@@ -17,6 +17,7 @@ from decimal import Decimal
 MASK = "[point]"
 
 _GRID_KEYS = frozenset({"gridId", "gridX", "gridY"})
+_OFFICE_KEY = "forecastOffice"
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ def mask(
 ) -> object:
     """Return a masked copy of the body, which is left as it was."""
     targets = (abs(latitude), abs(longitude))
+    parts = grid_path.split("/") if grid_path is not None else []
+    office = f"/offices/{parts[2]}" if len(parts) > 2 and parts[2] else None
 
     def replace(found: re.Match[str]) -> str:
         token = found.group()
@@ -69,6 +72,8 @@ def mask(
         if isinstance(node, str):
             if grid_path is not None and grid_path in node:
                 return MASK
+            if office is not None and re.search(re.escape(office) + r"(?![\w-])", node):
+                return MASK
             return _NUMBER.sub(replace, node)
         if isinstance(node, bool):
             return node
@@ -78,7 +83,9 @@ def mask(
         if isinstance(node, dict):
             result: dict[object, object] = {}
             for key, value in node.items():
-                if key in _GRID_KEYS or (key == "geometry" and grid_path is not None):
+                if key in _GRID_KEYS or (
+                    key in ("geometry", _OFFICE_KEY) and grid_path is not None
+                ):
                     result[key] = MASK
                 else:
                     result[walk(key) if isinstance(key, str) else key] = walk(value)

@@ -113,3 +113,17 @@ def test_as_text_keeps_key_order_and_plain_text() -> None:
     assert text == json.dumps(body, indent=2, ensure_ascii=False)
     assert text.index('"b"') < text.index('"a"')
     assert "é" in text
+
+
+def test_the_forecast_office_is_masked() -> None:
+    body = {
+        "forecastOffice": "https://api.weather.gov/offices/ABC",
+        "other": "see https://api.weather.gov/offices/ABC/headlines",
+        "kept": "https://api.weather.gov/offices/XYZ",
+    }
+    assert _mask(body, GRID) == {
+        "forecastOffice": "[point]",
+        "other": "[point]",
+        "kept": "https://api.weather.gov/offices/XYZ",
+    }
+    assert _mask(body) == body
