@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from stormhook.history import History
 from stormhook.ui.auth import Throttle
+from stormhook.ui.email_test import EmailTest
 from stormhook.ui.probes import Probes
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ class UiContext:
     service: Service | None = None
     throttle: Throttle = field(default_factory=Throttle)
     probes: Probes = field(default_factory=Probes)
+    email_test: EmailTest = field(default_factory=EmailTest)
     # One save at a time, since each reads both files, changes them and writes them
     # back; and at most two password checks, since each takes 16 MiB. Both belong to
     # this start's event loop, which a restart replaces.

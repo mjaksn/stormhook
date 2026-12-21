@@ -147,6 +147,7 @@ def create_app(
                     # Before the service closes its history, so a test stopped here
                     # still has its entry saved.
                     await ui.probes.aclose()
+                    await ui.email_test.aclose()
                     if service is None:
                         await ui.history.aclose()
 

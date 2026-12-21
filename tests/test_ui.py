@@ -4,11 +4,14 @@ import asyncio
 import json
 import os
 import re
+import smtplib
 import stat
 import sys
+import threading
 import tomllib
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +20,14 @@ import pytest
 
 from stormhook import config
 from stormhook.app import create_app
+from stormhook.config import EmailAccount, SmtpServer
 from stormhook.delivery import _matches
 from stormhook.history import FILE as HISTORY_FILE
 from stormhook.history import LIMIT, Entry, History
 from stormhook.samples import item_for, sample_payload
 from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.ui import SetupState, UiContext, auth, forms
+from stormhook.ui.email_test import EmailTest
 from stormhook.ui.probes import Probes
 
 CODE = "12345-67890"
@@ -723,6 +728,95 @@ async def test_editing_turning_off_and_removing_a_trigger(
     await client.post("/triggers/enhanced/delete", data={"csrf": token})
     assert [t["id"] for t in saved(data_dir)[0]["triggers"]] == ["tornado"]
     assert len(await restarted(ui)) == 3
+
+
+# Testing the email
+
+# Invented, like every address here.
+MAIL_FROM = "stormhook@mail.example.com"
+MAIL_TO = "owner@example.com"
+
+
+def smtp_server(host: str = "smtp.example.com") -> SmtpServer:
+    return SmtpServer.model_validate({"smtp_host": host, "smtp_port": 587})
+
+
+def email_account() -> EmailAccount:
+    return EmailAccount.model_validate({"to": MAIL_TO, "from": MAIL_FROM})
+
+
+class Outbox:
+    """A send that records each message and its server, or raises ``error``."""
+
+    def __init__(self, error: Exception | None = None, hold: threading.Event | None = None):
+        """Record, or raise ``error``; wait for ``hold`` first if given."""
+        self.error = error
+        self.hold = hold
+        self.sent: list[tuple[EmailMessage, SmtpServer]] = []
+
+    def __call__(self, message: EmailMessage, server: SmtpServer, account: EmailAccount) -> None:
+        if self.hold is not None:
+            self.hold.wait(5)
+        if self.error is not None:
+            raise self.error
+        self.sent.append((message, server))
+
+
+@pytest.mark.anyio
+async def test_an_email_test_sends_once_and_says_so() -> None:
+    outbox = Outbox()
+    test = EmailTest(send=outbox)
+    assert test.state is None
+    assert test.start(smtp_server(), email_account())
+    assert test.state == "sending"
+    await test.wait()
+    assert test.state == "sent"
+    assert test.message == "Sent. Check the inbox of the To address."
+    ((message, _),) = outbox.sent
+    assert message["Subject"] == "stormhook: test email"
+
+
+@pytest.mark.anyio
+async def test_a_second_email_test_waits_for_the_first() -> None:
+    hold = threading.Event()
+    outbox = Outbox(hold=hold)
+    test = EmailTest(send=outbox)
+    assert test.start(smtp_server(), email_account())
+    assert not test.start(smtp_server(), email_account())
+    hold.set()
+    await test.wait()
+    assert len(outbox.sent) == 1
+
+
+@pytest.mark.anyio
+async def test_a_failed_email_test_names_the_error_and_what_to_check() -> None:
+    test = EmailTest(send=Outbox(smtplib.SMTPAuthenticationError(535, b"x")))
+    test.start(smtp_server(), email_account())
+    await test.wait()
+    assert test.state == "failed"
+    assert test.message == (
+        "Not sent (SMTPAuthenticationError): the server refused the username or password."
+    )
+
+
+def test_closing_does_not_wait_for_a_stalled_send() -> None:
+    # A whole event loop, closed as a restart closes it: a send on the default
+    # executor would hold that up until the send ended.
+    hold = threading.Event()
+
+    async def run() -> None:
+        test = EmailTest(send=Outbox(hold=hold))
+        test.start(smtp_server(), email_account())
+        await asyncio.sleep(0.05)
+        await test.aclose()
+
+    loop = threading.Thread(target=lambda: asyncio.run(run()), daemon=True)
+    loop.start()
+    loop.join(2)
+    try:
+        assert not loop.is_alive()
+    finally:
+        hold.set()
 
 
 # Testing a target
