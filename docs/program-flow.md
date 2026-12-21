@@ -9,41 +9,23 @@ fetches into trigger transitions is drawn in [sources.md](sources.md), and how a
 transition reaches its receiver, with callbacks, the failure email and the settings
 UI, in [deliveries.md](deliveries.md).
 
-The charts draw the complete, as-planned stormhook. They were checked against `main` at
-commit `b414e49` with pull requests #24 (at `71ed6c0`) and #25 (at `ce82931`) merged
-in, and against the versions of uvicorn, Starlette and FastAPI that `requirements.lock`
-pins, so library behaviour such as signal handling and uvicorn's exit code 3 is as
-those versions do it. A change to the lifecycle should change the chart that draws it
-in the same commit.
+The charts draw stormhook as it is in `main`. They were checked against `main` at
+commit `4a7d795`, and against the versions of uvicorn, Starlette and FastAPI that
+`requirements.lock` pins, so library behaviour such as signal handling and uvicorn's
+exit code 3 is as those versions do it. A change to the lifecycle should change the
+chart that draws it in the same commit.
 
-Not everything drawn is in `main` yet:
-
-- **The settings UI (PR #25).** The restart in place after a settings save (the loop in
-  `main()` and `serve()`, `restart()`, `/ui/boot` and the saved page's wait), reading
-  `callback.key` in `main()` before the first serve, the setup code and the password login, the settings pages mounted on the app, **Send a test**,
-  the delivery history kept in `history.json`, and the API documentation pages being
-  turned off. These are in charts 1, 2, 3, 7 and 8.
-- **The source and staleness fixes (PR #24).** A polled source's staleness naming the
-  part that went unread, saying so again when more goes unread, and its all-clear
-  wording; unreadable discussion texts counting towards staleness, timed from when
-  they first failed to fetch if they had; the forecast's point file keeping the grid
-  cell on a second line and a random mark for it on a third, and its state file keeping
-  the newest forecast time with the mark of the cell it is from, so a restart between
-  the two writes can tell which cell the time belongs to; and the
-  clock's log lines naming any source's server rather than the NWS API. These are in
-  charts 2, 4, 5 and 6.
-- **The first release.** The version is still 0.0.0, so `--version` and `/health` say
-  so, and no image is published yet: the image in chart 1 is one built locally with
-  `docker build`.
+There has been no release yet. The version is still 0.0.0, so `--version` and
+`/health` say so, and no image is published: the image in chart 1 is one built locally
+with `docker build`.
 
 ## 1. From process start to exit
 
 The whole life of the process: the arguments, the configuration and the callback key,
 each serve with uvicorn, what ends a serve, the exit codes, and how Docker brings it
-back. The loop that serves again after a settings save, reading `callback.key` before
-the first serve, and the setup code and login throttle kept across serves, come with
-PR #25; in `main` a process serves once, and reads the key only when it builds the
-service (chart 2).
+back. `callback.key` is read once, before the first serve, and the setup code and login
+throttle are kept across every serve, so a save in the settings UI changes none of
+them.
 
 ```mermaid
 flowchart TD
@@ -57,9 +39,9 @@ flowchart TD
   T -->|yes| TE["send_test_email(): compose a test failure email<br/>and send it once with the saved settings"]
   TE -->|sent| TE0(["print 'Sent a test email to the address in secrets.toml.', exit 0"])
   TE -->|"email not set up, or the send failed"| TE1(["exit 1 with 'stormhook: email is not set up ...',<br/>or the error's type and a hint,<br/>such as 'the server refused the username or password'"])
-  T -->|no| K["load_key(): read callback.key, or make a 32-byte key and write it<br/>owner-only. A write that fails is a warning, and the key lasts this run only (PR #25)"]
+  T -->|no| K["load_key(): read callback.key, or make a 32-byte key and write it<br/>owner-only. A write that fails is a warning, and the key lasts this run only"]
   K -->|"CallbackKeyError: the file exists but cannot be read,<br/>or does not hold a 32-byte key in hex"| CK(["exit 1 with 'stormhook: callback.key ...'"])
-  K --> ST["SetupState and the login Throttle, made once<br/>and kept for the life of the process (PR #25)"]
+  K --> ST["SetupState and the login Throttle, made once<br/>and kept for the life of the process"]
   ST --> S[["serve(): build the service, the settings pages and the app, chart 2"]]
   S --> U["uvicorn.Server(app, host, port).run():<br/>installs its own SIGINT and SIGTERM handlers<br/>for as long as it runs"]
   U --> LS[["lifespan startup: polling starts, chart 3"]]
@@ -70,14 +52,14 @@ flowchart TD
   U -.->|"Server.run returns without having served:<br/>a backstop, since uvicorn exits 3 itself for the failures known"| XN(["exit 1 with 'stormhook: the server did not start'"])
   RUN --> W{"what ends the serve?"}
   W -->|"SIGINT or SIGTERM"| G
-  W -->|"a save in the settings UI calls restart(),<br/>1 s after answering (PR #25)"| G
+  W -->|"a save in the settings UI calls restart(),<br/>1 s after answering"| G
   W -->|"polling ended on its own: on_stop() calls stop() (chart 3)"| G
   G["server.should_exit: uvicorn stops accepting connections<br/>and waits for open requests to finish.<br/>No graceful timeout is set, so a request that never ends holds this<br/>until, under docker stop, Docker's stop timeout (10 s) sends SIGKILL, which skips chart 8"]
   G -->|"a Ctrl+C once should_exit is set: a second one,<br/>or the first after stop() or restart()"| FX["force exit: uvicorn skips its own lifespan shutdown,<br/>but asyncio's teardown cancels the lifespan task,<br/>so its finally blocks (chart 8) still run"]
   G --> SD[["lifespan shutdown: chart 8"]]
   SD --> R{"why did it stop?"}
   R -->|"stop() was called: polling stopped"| XP(["exit 1 with 'stormhook: polling stopped;<br/>exiting so it can be restarted'"])
-  R -->|"restart() was called (PR #25)"| RS["main(): log 'Starting again with the saved settings';<br/>load_settings() again. Same callback.key, setup code and throttle"]
+  R -->|"restart() was called"| RS["main(): log 'Starting again with the saved settings';<br/>load_settings() again. Same callback.key, setup code and throttle"]
   RS -->|"ConfigError"| CE
   RS --> S
   R -->|"SIGINT (Ctrl+C)"| PI(["uvicorn re-raises it after the shutdown, so Server.run ends<br/>with KeyboardInterrupt, which serve() suppresses; main() returns, exit 0"])
@@ -92,17 +74,14 @@ flowchart TD
   XN -.-> A
   PD -.-> A
   HC["Docker's HEALTHCHECK: every 30 s, 5 s timeout, 10 s start period, 3 retries,<br/>GET http://127.0.0.1:5002/health (the port is fixed there).<br/>A 503 marks the container unhealthy, which restarts nothing"]
-  NB["Between two serves uvicorn's handlers are not installed. And a SIGTERM<br/>that arrives during a restart's shutdown is re-raised after it,<br/>which PID 1 ignores, so the restart goes ahead and docker stop<br/>waits out its 10 s before SIGKILL (PR #25)"]
+  NB["Between two serves uvicorn's handlers are not installed. And a SIGTERM<br/>that arrives during a restart's shutdown is re-raised after it,<br/>which PID 1 ignores, so the restart goes ahead and docker stop<br/>waits out its 10 s before SIGKILL"]
 ```
 
 ## 2. Building the service for one serve
 
 What `serve()` does before uvicorn starts: decide whether anything can be polled,
 build the service and its pollers, each loading its own state, then the settings pages
-and the app. It runs again after every settings save. The setup code, `UiContext`,
-`history.json` and the settings pages come with PR #25, and the forecast's grid cell and
-its mark in its point file, and its newest forecast time and that mark in its state file,
-with PR #24.
+and the app. It runs again after every settings save.
 
 ```mermaid
 flowchart TD
@@ -110,7 +89,7 @@ flowchart TD
   N1 --> M0{"make_service():<br/>a location and a contact address<br/>both set in secrets.toml?"}
   M0 -->|no| M1["warn 'Not polling any source until a location<br/>and a contact address are set'; service is None"]
   M0 -->|yes| M2["make_mailer(): a Mailer only if [email]<br/>is in both config.toml and secrets.toml"]
-  M2 --> M3["Service(): a TrustedClock that starts from the system clock (chart 6);<br/>Callbacks: load_key (again, after main()'s with PR #25), read callbacks.json<br/>(unreadable or invalid: warn, start with no callbacks due);<br/>History: read history.json, the newest 200 (unreadable: warn, start it again) (PR #25)"]
+  M2 --> M3["Service(): a TrustedClock that starts from the system clock (chart 6);<br/>Callbacks: load_key (again, after main()'s), read callbacks.json<br/>(unreadable or invalid: warn, start with no callbacks due);<br/>History: read history.json, the newest 200 (unreadable: warn, start it again)"]
   M3 -->|"CallbackKeyError"| MX(["exit 1 (chart 1)"])
   M3 --> P1["AlertsPoller: always, whatever the triggers"]
   P1 --> P2{"an enabled forecast trigger, or<br/>has_unfinished(nws-forecast.json)?"}
@@ -131,7 +110,7 @@ flowchart TD
     L0 -->|"cannot be read (OSError, not UTF-8)"| L1["warn 'Could not read X.point (Error); keeping the NAME state';<br/>the point file is written again at a poll once the state is saved"]
     L1 --> L3
     L0 -->|"names another point, or does not exist"| L2["if the state file exists: warn that it was kept for another location<br/>or has no recorded location, and write it empty;<br/>then write the point file. Start from nothing, outbox included"]
-    L3["read its state file: items, ended, outbox, sent<br/>(the forecast also its newest forecast time and its cell's mark (PR #24),<br/>the discussions the newest product per discussion)"]
+    L3["read its state file: items, ended, outbox, sent<br/>(the forecast also its newest forecast time and its cell's mark,<br/>the discussions the newest product per discussion)"]
     L3 -->|"missing"| L4["start from nothing"]
     L3 -->|"unreadable, wrong version or invalid"| L5["warn 'Could not read X.json (Error); tracking ... from nothing'"]
     L3 -->|read| L6["the outbox is staged in the sender:<br/>nothing in it goes before the first good poll (chart 4)"]
@@ -141,10 +120,10 @@ flowchart TD
     L6 --> L7
   end
   P1 -.- L0
-  DATA["The data directory (--data-dir, /data in the container):<br/>config.toml, secrets.toml, callback.key, callbacks.json, history.json (PR #25),<br/>nws-alerts.json and .point, nws-forecast.json and .point,<br/>spc-outlook.json and .point, spc-md.json and .point.<br/>Every write is atomic, and every file but config.toml is owner-only.<br/>The forecast's point file names its grid cell on a second line,<br/>with a random mark for it on a third (PR #24)"]
+  DATA["The data directory (--data-dir, /data in the container):<br/>config.toml, secrets.toml, callback.key, callbacks.json, history.json,<br/>nws-alerts.json and .point, nws-forecast.json and .point,<br/>spc-outlook.json and .point, spc-md.json and .point.<br/>Every write is atomic, and every file but config.toml is owner-only.<br/>The forecast's point file names its grid cell on a second line,<br/>with a random mark for it on a third"]
   PL --> UI1
   M1 --> UI1
-  UI1{"a UI password set in secrets.toml? (PR #25)"}
+  UI1{"a UI password set in secrets.toml?"}
   UI1 -->|no| UI2["keep the setup code, or make one at the first serve;<br/>warn 'No password is set for the settings page.<br/>Open /setup on port N and enter the setup code ...'"]
   UI1 -->|yes| UI3["clear the setup code"]
   UI2 --> UI4
@@ -159,8 +138,8 @@ flowchart TD
 The lifespan starts one task, `polling`, and everything stormhook does on its own runs
 under it: each source's polls and deliveries, the staleness timers, the failure email
 and the callback deadlines. Any one of them ending stops them all, and the process
-then exits so that Docker starts it again. The history's delayed save comes with
-PR #25.
+then exits so that Docker starts it again. The history's delayed save runs under it
+too.
 
 ```mermaid
 flowchart TD
@@ -187,7 +166,7 @@ flowchart TD
   end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]
     C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email.<br/>A late callback is still taken for 24 h after the deadline"]
-    C2["callbacks.json saved at each change, some before the step goes on;<br/>history.json saved 1 s after an outcome,<br/>so a burst of outcomes is one write (PR #25)"]
+    C2["callbacks.json saved at each change, some before the step goes on;<br/>history.json saved 1 s after an outcome,<br/>so a burst of outcomes is one write"]
   end
   SRC --> X
   EM --> X
@@ -203,8 +182,7 @@ flowchart TD
 discussions. The alerts poller takes the same steps in its own code, with three
 differences: its comparison is `nws_alerts.parse` and `tracking.diff`, where an alert
 ends only after good responses leave it out, an alert it could not read is logged once
-per new pattern, and it never retires. Writing the forecast's grid cell into its point
-file comes with PR #24.
+per new pattern, and it never retires.
 
 ```mermaid
 flowchart TD
@@ -228,7 +206,7 @@ flowchart TD
   SVF --> WK
   SVO --> WK["sender.wake(): release what is staged and not held;<br/>the lanes start sending (chart 3)"]
   WK --> PTF{"the point file still to write,<br/>and the state saved?"}
-  PTF -->|yes| PW["write the .point file: the point, and for the forecast<br/>its grid cell on a second line and the cell's mark on a third,<br/>the same mark the state was saved with (PR #24).<br/>OSError: warn once"]
+  PTF -->|yes| PW["write the .point file: the point, and for the forecast<br/>its grid cell on a second line and the cell's mark on a third,<br/>the same mark the state was saved with.<br/>OSError: warn once"]
   PTF -->|no| OK
   PW --> OK["_succeeded(): after failures, log<br/>'Polling X works again after N failed attempts'"]
   OK --> SC[["staleness check: chart 5"]]
@@ -245,9 +223,8 @@ an NWS alert the response holds but stormhook cannot read is left out and logged
 does not make the alerts stale. Only the SPC outlook and the discussions also count a
 part the poll could not read, a hazard's probabilities or a discussion's text, against
 the limit. The alerts poller's own check says only when it turns stale and when it turns
-current again. In `main`, the other sources do the same; naming the part that went
-unread, saying so again when more goes unread, the all-clear's wording, and counting
-unreadable discussion texts come with PR #24.
+current again. The other sources' check also names the part that went unread, says so
+again when more goes unread, and words its all-clear to match.
 
 ```mermaid
 flowchart TD
@@ -275,8 +252,8 @@ flowchart TD
 A Raspberry Pi has no clock of its own to start from, so until NTP first syncs its
 system clock can be far off. `TrustedClock.judge()` checks it against the time each
 source's server sends with a good answer, its `Date` plus any `Age`, the NWS API's or the SPC's, and gives the
-poll the time to judge its items by. The behaviour is in `main`; with PR #24 the two
-log lines name any source's server rather than the NWS API.
+poll the time to judge its items by. Its two log lines speak of the sources' servers,
+since the time can come from any of them.
 
 ```mermaid
 flowchart TD
@@ -307,8 +284,7 @@ flowchart TD
 
 No login is needed. The status says whether stormhook is doing its job; the counters
 say how deliveries, callbacks and emails have gone since this start, and never change
-the status. The endpoint itself is in `main`; a restart in place, which sets the
-counters back to 0 as any start does, comes with PR #25.
+the status. A restart in place sets the counters back to 0, as any start does.
 
 ```mermaid
 flowchart TD
@@ -336,12 +312,11 @@ flowchart TD
 Runs once uvicorn has stopped accepting connections and the open requests have
 finished, whether the serve ended by a signal, by polling stopping, or by a save in the
 settings UI. Apart from the history's delayed save, nothing needs writing at the end,
-since every change was saved when it happened. Closing the **Send a test** probes and saving `history.json`, and the restart
-in place itself, come with PR #25.
+since every change was saved when it happened.
 
 ```mermaid
 flowchart TD
-  D0(["the lifespan shutdown begins (the finally blocks after yield)"]) --> D1{"settings pages mounted? (PR #25)"}
+  D0(["the lifespan shutdown begins (the finally blocks after yield)"]) --> D1{"settings pages mounted?"}
   D1 -->|yes| D2["probes.aclose(): cancel every Send a test still under way;<br/>each records in the history how it ended"]
   D2 --> D3{"service?"}
   D3 -->|"None"| D4["save the history the pages kept while nothing polled"]
@@ -356,10 +331,10 @@ flowchart TD
   D8 --> D10["service.aclose(): each source closes its fetch client,<br/>then its delivery client. Every source is closed even if one fails;<br/>the first failure is raised after"]
   D9 --> D10
   D10 --> D11["callbacks.aclose(): the timers stopped,<br/>the callbacks.json saves under way finished"]
-  D11 --> D12["history.aclose(): the delayed save cancelled,<br/>history.json written now if anything is unsaved (PR #25)"]
+  D11 --> D12["history.aclose(): the delayed save cancelled,<br/>history.json written now if anything is unsaved"]
   D12 --> DX["the lifespan shutdown ends; Server.run() returns to serve() (chart 1)"]
   DX --> KEEP["Kept for the next start: each state file as its last poll or delivery saved it.<br/>A delivery cut off mid-request is still in its outbox and goes again,<br/>with the same delivery ID, after the next first good poll.<br/>Callbacks waited for stay in callbacks.json and are timed again then"]
-  DX --> WHY{"did restart() ask for it? (PR #25)"}
+  DX --> WHY{"did restart() ask for it?"}
   WHY -->|"no: a signal, or polling stopped"| STOP(["the process exits as chart 1 says"])
   WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key, the setup code, the login throttle.<br/>New: the boot token, the trusted clock, the counters in /health,<br/>every source's state, read back from disk. Unsent emails are gone"]
   RS --> PAGE(["the saved page's restart.js asks /ui/boot after 0.5 s, then 0.7 s after each answer,<br/>and goes back once the boot token changes,<br/>or says after 30 s that stormhook has not come back"])

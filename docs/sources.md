@@ -8,35 +8,10 @@ what happens to a delivery after that, the outbox, retries, callbacks and the fa
 email, is drawn in [deliveries.md](deliveries.md). Where one chart hands over to
 another, it names it by number.
 
-They draw stormhook as planned: `main` together with two open pull requests, #24
-(review fixes to the forecast, SPC outlook and discussion sources) and #25 (the settings
-UI). They were checked against `main` at commit `b414e49` with #24 at `71ed6c0` and
-#25 at `ce82931` merged in. The process around the pollers, from startup to shutdown, is
-drawn in [program-flow.md](program-flow.md). A change to how a source reads its data, or to how a trigger decides, should change
-the chart that draws it in the same commit.
-
-These parts of the charts are not in `main` yet:
-
-- From #24, in the forecast (charts 3a and 3b): a failed daily `/points` lookup keeps
-  the gridpoint already known; a forecast from another grid cell is read even when it
-  is older than the one held, also after a restart, from the cell kept on the point
-  file's second line and the newest forecast time kept in the state file, each with the
-  same random mark for the cell; a forecast
-  with no low, or no high, that an enabled trigger reads fails the poll; and a
-  `started` whose retry comes after its range has ended is still sent where the trigger
-  reports `ended`, so that its `ended` follows.
-- From #24, in the SPC outlook (charts 4 and 5): a risk area whose shape is empty,
-  has lost a part, or has a ring shorter than 4 positions or not closed fails the read (the whole poll, for the categorical files), and so
-  does a feature naming no category at all; and the staleness log line and email name
-  the hazards whose probabilities went unread, are said again when more goes unread,
-  and give an all-clear that says no hazard is overdue any more.
-- From #24, in the discussions (charts 6a and 6b): a product id is used only when the
-  whole id is safe in a URL; "recent" is counted back from the server's time; a text
-  that cannot be read counts towards staleness until it is 12 hours old; the staleness
-  log line and email say that a text could not be fetched or read; and an `ended`
-  carries the window a correction closed.
-- From #25, in chart 7: a save in the settings UI starts the service again in the
-  same process, which is when a changed trigger takes effect.
+They draw stormhook as it is in `main`, checked against commit `4a7d795`. The process
+around the pollers, from startup to shutdown, is drawn in
+[program-flow.md](program-flow.md). A change to how a source reads its data, or to how
+a trigger decides, should change the chart that draws it in the same commit.
 
 ## 1. The big picture
 
@@ -103,8 +78,7 @@ point file that cannot be read is not taken for a move: the state is kept.
 
 The alerts poller has its own loop rather than the shared one in `polled.py`, because
 an alert's ending needs more than one response to judge. A failed fetch changes
-nothing; only a good response counts towards an alert ending. All of this chart is in
-`main`.
+nothing; only a good response counts towards an alert ending.
 
 ```mermaid
 flowchart TD
@@ -140,7 +114,7 @@ flowchart TD
 `nws_alerts.parse` reads each feature on its own, so one malformed alert cannot hide
 the others. An alert's identity is its VTEC event, office, phenomena, significance and
 number, plus the year the event was first issued, which stays the same across the
-messages that update it. All of this chart is in `main`.
+messages that update it.
 
 ```mermaid
 flowchart TD
@@ -184,7 +158,7 @@ flowchart TD
 `tracking.diff` compares the alerts found with those tracked. Several of its rules guard
 against a response that is briefly behind, such as an older cached copy: an older
 message never rolls an alert back, and an alert that has ended and is listed again with
-the same or an older message starts only once two good responses in a row list it. All of this chart is in `main`.
+the same or an older message starts only once two good responses in a row list it.
 
 ```mermaid
 flowchart TD
@@ -215,7 +189,7 @@ flowchart TD
 An alert the response does not list ends as `expired` once its own end has passed, or
 as `gone` once two good responses in a row have left it out. A response holding an
 alert that cannot be read ends a VTEC event in neither way until ten responses have
-counted against it. All of this chart is in `main`.
+counted against it.
 
 ```mermaid
 flowchart TD
@@ -246,25 +220,25 @@ flowchart TD
 The forecast poller and the two SPC pollers share their loop, state file and staleness
 check in `polled.py`; this chart draws the forecast's own fetch. The point is looked up
 in `/points` at the first poll, again daily, and again when the gridpoint answers that
-the point has moved. Not in `main` yet, from #24: keeping the known gridpoint when the
-daily lookup fails, reading another cell's forecast though it is older (with the cell
-kept on the point file's second line and the newest forecast time in the state file,
-tied together by a random mark for the cell that both files carry),
-and failing the poll for a forecast with no low or no high.
+the point has moved. A failed daily lookup keeps the gridpoint already known. A
+forecast from another cell is read though it is older, with the cell kept on the point
+file's second line and the newest forecast time in the state file, tied together by a
+random mark for the cell that both files carry. A forecast with no low, or no high,
+fails the poll.
 
 ```mermaid
 flowchart TD
     H0(["ForecastPoller exists while an enabled forecast trigger reads it,<br/>or nws-forecast.json holds deliveries or started items to finish"]) --> H1{"gridpoint known,<br/>and looked up within 24 h?"}
     H1 -->|no| H2["nws_forecast.fetch_point: GET /points/lat,lon<br/>to 4 decimal places, with the contact address"]
     H2 -.->|"fails: not 200, no forecastGridData on api.weather.gov,<br/>no time zone, or one this host does not know"| H3{"a gridpoint already known?"}
-    H3 -->|yes| H4["keep it, warn once, look up again next poll<br/>(not in main yet)"]
+    H3 -->|yes| H4["keep it, warn once, look up again next poll"]
     H3 -->|no| HF(["FetchError: the poll fails, nothing changes"])
     H2 --> H5["forget If-Modified-Since:<br/>a new cell's forecast is a new document"]
     H5 --> H6a{"the state file's mark differs from the point<br/>file's? (newest_ahead, worked out at load:<br/>the state was saved for a new cell<br/>before the point file could name it)"}
-    H6a -->|"yes, and this lookup gives<br/>the cell the point file names"| H7a["forget the newest forecast time held:<br/>it is the other cell's (not in main yet)"]
-    H6a -->|"yes, another cell"| H6b["take this cell for the state's: it goes on the<br/>point file's second line under the state's own<br/>mark once the state is saved, so the two files<br/>agree again (not in main yet)"]
+    H6a -->|"yes, and this lookup gives<br/>the cell the point file names"| H7a["forget the newest forecast time held:<br/>it is the other cell's"]
+    H6a -->|"yes, another cell"| H6b["take this cell for the state's: it goes on the<br/>point file's second line under the state's own<br/>mark once the state is saved, so the two files<br/>agree again"]
     H6a -->|no| H6{"the point file's second line<br/>names another cell?"}
-    H6 -->|yes| H7["forget the newest forecast time held,<br/>so another office's older forecast is read,<br/>also when the cell moved while stopped (not in main yet)"]
+    H6 -->|yes| H7["forget the newest forecast time held,<br/>so another office's older forecast is read,<br/>also when the cell moved while stopped"]
     H6 -->|no| H8
     H7a --> H8
     H6b --> H8
@@ -277,15 +251,15 @@ flowchart TD
     H8 -.->|"any other status, not JSON, no properties"| HF
     H8 -->|"200"| H11["nws_forecast.parse: each value in minTemperature<br/>and maxTemperature is one item, degC or degF;<br/>id metric/local date of the middle of its range,<br/>in the point's time zone; of two on one date, the more extreme.<br/>Values that cannot be read are left out"]
     H11 --> H13{"a metric an enabled trigger reads<br/>has no item at all?"}
-    H13 -->|yes| H14(["FetchError: an empty forecast would look like mild weather.<br/>Counts towards staleness (not in main yet)"])
+    H13 -->|yes| H14(["FetchError: an empty forecast would look like mild weather.<br/>Counts towards staleness"])
     H13 -->|no| H15{"updateTime older than the newest held?"}
     H15 -->|yes| H16["a cache that is behind: ignored as no news, logged"]
     H15 -->|no| H12["values left out logged once per new pattern"]
-    H12 --> H17["taken: newest time recorded, Last-Modified kept;<br/>the gridpoint URL goes on the point file's<br/>second line after the next save, and nowhere else.<br/>A new cell gets a new random mark: the state file<br/>is saved with it first, then the point file with it<br/>on a third line (not in main yet)"]
+    H12 --> H17["taken: newest time recorded, Last-Modified kept;<br/>the gridpoint URL goes on the point file's<br/>second line after the next save, and nowhere else.<br/>A new cell gets a new random mark: the state file<br/>is saved with it first, then the point file with it<br/>on a third line"]
     H9 --> CMP
     H16 --> CMP
     H17 --> CMP[["compare: chart 3b, then delivery.plan: chart 7"]]
-    CMP --> H18["save nws-forecast.json if anything changed: items, ended,<br/>outbox, sent, and the newest forecast time with<br/>its cell's mark (those two not in main yet)"]
+    CMP --> H18["save nws-forecast.json if anything changed: items, ended,<br/>outbox, sent, and the newest forecast time with<br/>its cell's mark"]
     H18 --> H21["staleness: no good poll for over<br/>nws_forecast_minutes (180 by default)"]
     HF --> H21
     H14 --> H21
@@ -299,8 +273,8 @@ flowchart TD
 
 `nws_forecast.diff` tracks each low or high over its range, and a trigger matches one
 while its whole-degree value is strictly past the threshold and its range overlaps the
-next `within_hours`. Not in `main` yet, from #24: a `started` whose retry comes after
-its range has ended still goes where the trigger reports `ended`, so its `ended` follows.
+next `within_hours`. A `started` whose retry comes after its range has ended still goes
+where the trigger reports `ended`, so its `ended` follows.
 
 ```mermaid
 flowchart TD
@@ -326,7 +300,7 @@ flowchart TD
     M1 -->|"no longer matches because the trigger changed:<br/>threshold, metric or window"| M8["ended, trigger_changed"]
     M1 -->|"another unit"| M9["ended, trigger_changed, in the old unit,<br/>then started again in the new one if it still matches"]
     M2 -.->|"a try failed, and the retry comes<br/>after its range has ended"| M10{"trigger reports ended?"}
-    M10 -->|yes| M11["still sent (not in main yet), and the ended<br/>the next poll queues follows it; but once that ended<br/>is queued, a start known not to have arrived<br/>is dropped with it"]
+    M10 -->|yes| M11["still sent, and the ended<br/>the next poll queues follows it; but once that ended<br/>is queued, a start known not to have arrived<br/>is dropped with it"]
     M10 -->|no| M12["dropped: alone it would be<br/>an alarm for a night that is over"]
 ```
 
@@ -339,9 +313,9 @@ Every 5 minutes the Day 1, 2 and 3 categorical files are fetched, each asking on
 copy newer than the last one seen. A forecast period is the SPC's own day, 12Z to 12Z,
 and keeps one identity as it moves from the Day 3 file through Day 2 to Day 1's updates.
 Which period is today's depends on the local date at the point, so its time zone is
-looked up in `/points` once a day. Not in `main` yet, from #24: a risk area whose shape
-is empty, has lost a part or has a ring that is shorter than 4 positions or does not end
-where it starts, and a feature naming no category, fail the poll.
+looked up in `/points` once a day. A risk area whose shape is empty, has lost a part or
+has a ring that is shorter than 4 positions or does not end where it starts, and a
+feature naming no category, fail the poll.
 
 ```mermaid
 flowchart TD
@@ -356,10 +330,10 @@ flowchart TD
     K4 -.->|"not 200, not JSON, not a FeatureCollection<br/>with at least one feature"| KF
     K4 -->|"200"| K6["spc_outlook.parse, each feature:<br/>ISSUE and EXPIRE, category from LABEL, or DN<br/>(TSTM 2, MRGL 3, SLGT 4, ENH 5, MDT 6, HIGH 8)"]
     K6 --> K7{"category named?"}
-    K7 -->|"neither label nor number"| KX["ValueError (not in main yet)"]
+    K7 -->|"neither label nor number"| KX["ValueError"]
     K7 -->|"named but not known"| K8["left out: never higher than those known"]
     K7 -->|known| K9{"geometry.is_area: a polygon, multipolygon<br/>or collection, every ring closed (ending where it starts)<br/>and at least 4 positions long?"}
-    K9 -->|"no, missing, empty, partly lost or not closed<br/>(all but missing not in main yet)"| KX
+    K9 -->|"no, missing, empty, partly lost or not closed"| KX
     K9 -->|yes| K10["geometry.contains: even-odd test of the point;<br/>keep the highest category whose area holds it"]
     K10 --> K11{"all features read:<br/>every one on the same issue and expiry?"}
     K11 -->|no| KX
@@ -395,10 +369,10 @@ day.
 
 Days 1 and 2 also have a probability file and a conditional intensity file for each of
 tornado, wind and hail. They are fetched only for the hazards a trigger reads, and a
-hazard that fails holds up neither the categorical outlook nor the other hazards. Not in
-`main` yet, from #24: an empty or partly lost risk area failing the read (the same test
-as chart 4), and the staleness log line and email naming the hazards that went unread,
-said again when more goes unread, with an all-clear of their own.
+hazard that fails holds up neither the categorical outlook nor the other hazards. An
+empty or partly lost risk area fails the read, by the same test as chart 4. The
+staleness log line and email name the hazards that went unread, say so again when more
+goes unread, and have an all-clear of their own.
 
 ```mermaid
 flowchart TD
@@ -426,7 +400,7 @@ flowchart TD
     QM -->|"period over, moved to another day,<br/>or pointed at another target"| QO["as for a categorical trigger in chart 4"]
     QM -->|"tomorrow is only in the Day 3 file,<br/>about an hour after local midnight"| QW["no hazard item for tomorrow yet:<br/>nothing starts or ends until Day 2 is issued"]
     QH --> QST{"hazard unread for over<br/>spc_outlook_minutes (120 by default)?"}
-    QST -->|yes| QSE["source stale. Not in main yet: the log line and email<br/>name the hazards' probabilities as unread,<br/>and are said again when more goes unread;<br/>the all-clear says no hazard's probabilities are overdue any more"]
+    QST -->|yes| QSE["source stale: the log line and email<br/>name the hazards' probabilities as unread,<br/>and are said again when more goes unread;<br/>the all-clear says no hazard's probabilities are overdue any more"]
 ```
 
 `day_after_tomorrow` is refused for a probability trigger when the configuration is
@@ -443,22 +417,22 @@ relied on.
 ### 6a. One poll: the list and the texts
 
 Every 2 minutes the list is fetched, and each recent discussion's text is fetched once.
-Not in `main` yet, from #24: product ids used only when the whole id is URL-safe,
-"recent" counted back from the server's time, an unreadable text counting towards
-staleness until it is 12 hours old, and the staleness log line and email naming the
-texts as what went unread.
+A product id is used only when the whole id is safe in a URL, and "recent" is counted
+back from the server's time. A text that cannot be read counts towards staleness until
+it is 12 hours old, and the staleness log line and email name the texts as what went
+unread.
 
 ```mermaid
 flowchart TD
     L0(["SpcMdPoller exists while an enabled discussion trigger reads it,<br/>or spc-md.json holds something to finish"]) --> L1["spc_md.fetch_list: GET /products/types/SWO/locations/MCD<br/>with the contact address, within 25 s"]
     L1 -.->|"not 200, not JSON, no @graph"| LF(["FetchError: the poll fails, nothing changes"])
-    L1 --> L2["each entry: its id, only if it is letters, digits<br/>and hyphens, 1 to 80 of them, with nothing after<br/>(nothing after not in main yet),<br/>and its issuanceTime; any other entry left out"]
-    L2 --> L3["cutoff: 12 h back from the later of the server's time<br/>(the trusted clock without one) and the newest product listed<br/>(the server's time not in main yet)"]
+    L1 --> L2["each entry: its id, only if it is letters, digits<br/>and hyphens, 1 to 80 of them, with nothing after,<br/>and its issuanceTime; any other entry left out"]
+    L2 --> L3["cutoff: 12 h back from the later of the server's time<br/>(the trusted clock without one) and the newest product listed"]
     L3 --> L4["wanted: products issued at or after the cutoff,<br/>not read this run, not found unreadable"]
     L4 --> L5["fetch their texts 4 at a time: GET /products/id, productText"]
     L5 -.->|"fails"| L6["logged once; tried again next poll;<br/>failing since its first failure"]
     L5 --> L7["spc_md.read: Mesoscale Discussion NNNN,<br/>Valid DDHHMMZ - DDHHMMZ, LAT...LON block"]
-    L7 -.->|"no number, window or area,<br/>or fewer than 3 points"| L8["logged once, not fetched again this run;<br/>counts towards staleness while issued after the cutoff,<br/>from when it first failed to fetch if it had (not in main yet)"]
+    L7 -.->|"no number, window or area,<br/>or fewer than 3 points"| L8["logged once, not fetched again this run;<br/>counts towards staleness while issued after the cutoff,<br/>from when it first failed to fetch if it had"]
     L7 --> L9["each point LLLLOOOO: latitude LLLL/100;<br/>longitude west OOOO/100, plus 100 degrees<br/>when OOOO is under 5000"]
     L9 --> L10["window: each DDHHMM in the month issued or either side,<br/>whichever is nearest; an end at or before its start is a day later"]
     L10 --> L11["key YYYY-NNNN, the year the window starts"]
@@ -470,10 +444,10 @@ flowchart TD
     L6 --> L15
     L8 --> L15
     L15 --> L16[["compare and diff: chart 6b"]]
-    L16 --> L17{"list unfetched, or a text failing or unreadable<br/>(unreadable not in main yet),<br/>for over spc_md_minutes (30 by default)?"}
+    L16 --> L17{"list unfetched, or a text failing or unreadable,<br/>for over spc_md_minutes (30 by default)?"}
     LF --> L17
     L17 -->|"yes, the list"| L18["stale: no successful fetch"]
-    L17 -->|"yes, only texts"| L19["stale: the text of one or more discussions<br/>could not be fetched, or read (not in main yet)"]
+    L17 -->|"yes, only texts"| L19["stale: the text of one or more discussions<br/>could not be fetched, or read"]
     L17 -->|no| L20["wait 2 min from the end of the last request"]
     L18 --> L20
     L19 --> L20
@@ -485,8 +459,8 @@ flowchart TD
 A corrected discussion is a new product under the same number, and the newest one
 decides. The state file keeps when the newest product read for each discussion was
 issued, so after a restart an older product does not decide before the newest one's
-text is read again. Not in `main` yet, from #24: an `ended` carries the window a
-correction closed, rather than the one first given.
+text is read again. An `ended` carries the window a correction closed, rather than the
+one first given.
 
 ```mermaid
 flowchart TD
@@ -501,7 +475,7 @@ flowchart TD
     R8 --> R9{"withdrawn?"}
     R9 -->|yes| R10["ended, gone; not remembered,<br/>so a later issue can cover the point again"]
     R9 -->|no| R11{"the newest version's window has closed?"}
-    R11 -->|yes| R12["ended, expired, carrying the newest version,<br/>so it names the window that closed (not in main yet);<br/>remembered a day after the later window end"]
+    R11 -->|yes| R12["ended, expired, carrying the newest version,<br/>so it names the window that closed;<br/>remembered a day after the later window end"]
     R11 -->|no| R13{"newest version differs from the one held?"}
     R13 -->|yes| R14["updated: a correction can change the window,<br/>what it concerns or the watch probability"]
     R13 -->|no| R15["kept"]
@@ -527,7 +501,7 @@ file). Every trigger on the source takes part: a trigger starts for an item when
 item first matches it, ends it at the target it started it at, and tells that target to
 stand down when the trigger itself stops reporting an item still in force. Triggers are
 read when the service starts; a save in the settings UI starts it again in the same
-process, from #25, which is not in `main` yet.
+process.
 
 ```mermaid
 flowchart TD
