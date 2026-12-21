@@ -21,25 +21,8 @@ until the two agree within a minute.
 How each source plans its deliveries is drawn in [sources.md](sources.md), and the
 process they all run in, from startup to shutdown, in [program-flow.md](program-flow.md).
 
-**Not in main yet.** The charts draw stormhook as planned: main with two open pull
-requests merged in, before the first release (version 0.0.0). They were checked against
-`main` at commit `b414e49` with #24 at `71ed6c0` and #25 at `ce82931` merged in.
-
-- Pull request #25, the settings UI: everything in sections 5, 6 and 7 (the setup code,
-  the password, the login and its throttle, the session and CSRF cookies, the
-  settings, targets and triggers forms, the restart in the same process, Send a test
-  and the history page), which is `history.py`, `samples.py` and `stormhook/ui/`, with
-  the restart loop in `__main__.py`. Also the history entries that sections 1 and 2
-  show a delivery's outcome writing, the status page's counts in section 1, and the
-  check for a test's token that `POST /callbacks/{token}` makes in section 3, with the
-  callback's outcome written onto the delivery's history entry.
-- Pull request #24, the review fixes: the stale email that names the part of a source
-  that went unread while the rest was fetched, the further email when more goes
-  unread, and the all-clear that then says when everything was last read (section 4).
-  In main a stale email says only that the source has had no successful fetch, and a
-  discussion's text that was fetched but cannot be read does not count towards
-  staleness. Also a forecast start or update, tried again after its range has passed,
-  that still goes when its trigger reports `ended` (section 1).
+The charts draw stormhook as it is in `main`, checked against commit `4a7d795`. There
+has been no release yet, so the version is still 0.0.0.
 
 ## 1. The payload and the delivery
 
@@ -54,7 +37,7 @@ receiver hears every step: a trigger reports only the transitions it chose, a `s
 that fails does not hold back what follows it, and an item can start again after it
 ended, as an outlook that crosses its threshold again or a corrected discussion can,
 which begins a new run. Lanes run side by side, so one target that does not answer holds
-up no other. All of this is in main.
+up no other.
 
 ```mermaid
 flowchart TD
@@ -85,10 +68,8 @@ and `expires_at` or null), `trigger` (`id` and `name`), `transition` and `item`,
 carries `end_reason` on an `ended`. Every time is UTC to the second with a `Z`, and the
 configured location is never in it. There are three attempts, at once, then after 30
 seconds and after 90 more, and only for a failure another try could fix; a 2xx means
-only that the receiver answered. The
-history entries are from pull request #25, and the rule that time passing alone does not
-make a forecast start or update obsolete when its trigger reports `ended` is from pull
-request #24; the rest is in main.
+only that the receiver answered. Time passing alone does not make a forecast start or
+update obsolete when its trigger reports `ended`.
 
 ```mermaid
 flowchart TD
@@ -127,7 +108,7 @@ flowchart TD
     SKIP & SKIP2 & GONE & SENT --> OUT(["Leaves the outbox, the state file is saved,<br/>and the lane takes its next"])
 ```
 
-`failed_deliveries` is the count `/health` and the status page (pull request #25) show,
+`failed_deliveries` is the count `/health` and the status page show,
 over every source, since the service started. A delivery that is skipped is not counted:
 it was rightly not sent.
 
@@ -145,8 +126,7 @@ stormhook was down. A later `started` queued after that `ended` begins a new run
 decided on its own. The same hold covers a `started` a trigger sends to catch up,
 restart or not. If the save before a request fails, the file still says the delivery was
 never tried, and a restart may then drop a `started` that did arrive. Every save on the
-settings page is such a restart (pull request #25), and the history entry for a dropped
-delivery is from that pull request too; the rest is in main.
+settings page is such a restart.
 
 ```mermaid
 flowchart TD
@@ -189,8 +169,7 @@ HMAC-SHA256 of `delivery.id` under the key in `callback.key`, in URL-safe base64
 every try of one delivery carries the same token and a callback for a try whose answer
 was lost still counts. The automation's last action posts to it. What is awaited is kept
 in `callbacks.json`, owner-only, so a restart neither forgets a wait nor turns away its
-callback. The check for a test's token, and a callback's outcome written onto the
-delivery's history entry, are from pull request #25; the rest is in main.
+callback.
 
 **A callback arrives: `POST /callbacks/{token}`**
 
@@ -216,7 +195,7 @@ flowchart TD
     SAID -->|"succeeded, in time"| SV
     FE --> SV
     LE --> SV
-    SV["Logged without the token or the reason; its<br/>history entry says how it ended, or the entry made<br/>when the receiver answers does (pull request #25);<br/>callbacks.json saved"] --> E204["204"]
+    SV["Logged without the token or the reason; its<br/>history entry says how it ended, or the entry made<br/>when the receiver answers does;<br/>callbacks.json saved"] --> E204["204"]
 ```
 
 **A record's life within one run**
@@ -234,7 +213,7 @@ flowchart TD
     ANS -->|"the delivery was dropped, or its trigger<br/>no longer expects a callback"| FORGET(["Record forgotten"])
     WAIT --> CB{"Callback before<br/>the timer?"}
     CB -->|"yes"| GONE(["Record removed, token used up"])
-    CB -->|"no"| MISS["missed: missed_callbacks plus 1,<br/>warning logged, failure email saying<br/>no callback came in time; the history<br/>entry says so (pull request #25)"]
+    CB -->|"no"| MISS["missed: missed_callbacks plus 1,<br/>warning logged, failure email saying<br/>no callback came in time; the history<br/>entry says so"]
     MISS --> LATEW{"A callback within 24 h<br/>of the deadline?"}
     FAILED --> LATEW
     LATEW -->|"yes"| LATE["Taken late, 204, and emailed: the automation<br/>ran after all, or failed, with its reason"] --> GONE
@@ -276,10 +255,7 @@ stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. An email never carries weather data,
 the location, a target URL, a callback token or the contact address, and no trigger can
 choose it. Reports wait in memory, so a stop drops those not yet sent, with a log line;
-every save on the settings page is such a stop. The stale email naming a part of a
-source, saying so again when more goes unread, and the all-clear that says when
-everything was last read are from pull request #24. The rest is in main, where a stale
-email says only that there was no successful fetch.
+every save on the settings page is such a stop.
 
 **What raises an event, and how it is sent**
 
@@ -313,8 +289,8 @@ A source is stale when it has had no good poll for longer than its `[staleness]`
 SPC outlooks and 30 for SPC discussions, measured on the monotonic clock. `/health`
 answers 503 while any polled source is. Only SPC outlooks and SPC discussions can name a
 part, such as one hazard's probabilities or a discussion's text, while the rest is
-fetched. A discussion's text that was fetched but cannot be read counts as unread from
-pull request #24 on; in main only one that cannot be fetched does.
+fetched. A discussion's text that was fetched but cannot be read counts as unread, as
+one that cannot be fetched does.
 
 ```mermaid
 flowchart TD
@@ -335,7 +311,7 @@ flowchart TD
 **`stormhook --test-email`**
 
 It sends one email with the saved settings, says whether it worked, and exits, without
-starting the server. It prints neither address. This is in main.
+starting the server. It prints neither address.
 
 ```mermaid
 flowchart TD
@@ -355,8 +331,7 @@ One local user signs in with a password. Until one is set, the pages lead only t
 whoever reaches the port first on the network cannot claim it. Every page is read from
 the files on disk at each request and carries a strict Content Security Policy,
 `no-store` and a refusal to be framed. An error shows as a page to a browser and as JSON
-to anything else. All of this section is from pull request #25 and none of it is in main
-yet.
+to anything else.
 
 **At each start, and on every page**
 
@@ -471,7 +446,6 @@ callbacks, the units and the staleness limits; the targets page adds, renames an
 removes webhooks; the triggers page adds, edits, turns on and off and removes triggers.
 Every form is checked by the same models that load the files, so the page cannot save
 what the loader would refuse, and a save starts everything again in the same process.
-All of this section is from pull request #25 and none of it is in main yet.
 
 **A save from any of these forms**
 
@@ -558,8 +532,7 @@ a callback, a pass means only that the receiver answered: Home Assistant answers
 whether or not an automation ran. With one, the test waits for the automation to call
 back on a token of its own, held in memory only, so a test never touches the outbox,
 `callbacks.json`, the failure email or `failed_deliveries`. Its times come from the
-system clock. All of this section is from pull request #25 and none of it is in main
-yet.
+system clock.
 
 **One test**
 
@@ -597,8 +570,9 @@ flowchart TD
 **The history**
 
 The history page lists the newest deliveries and tests and how each ended. An entry is
-written when a delivery ends, not at each try, and a delivery sent again after a
-restart updates its entry rather than adding a second.
+written when a delivery ends, not at each try. A delivery sent again after a restart
+moves its entry to the front with the new time and outcome, rather than adding a
+second.
 
 ```mermaid
 flowchart TD
@@ -606,7 +580,7 @@ flowchart TD
     EARLY -->|"yes"| EOUT["The outcome is the callback's"] --> AGAIN
     EARLY -->|"no"| AGAIN{"An entry for the delivery already?<br/>sent again after a restart"}
     AGAIN -->|"no"| E["An entry: when, the trigger and its name,<br/>the target's id, the transition, the item<br/>named, the outcome in words, and sent,<br/>failed or skipped"]
-    AGAIN -->|"yes"| UPD["That entry takes the new time and outcome,<br/>unless its callback already said how it ended"] --> NEWEST
+    AGAIN -->|"yes"| UPD["That entry moves to the front with the new<br/>time and outcome; one whose callback already<br/>said how it ended stays as it is"] --> NEWEST
     T(["A test ends"]) --> E2["The same, marked as a test"]
     CB(["The delivery's callback wait ends (section 3)"]) --> SETL{"An entry for the delivery yet?"}
     SETL -->|"yes"| SETY["It now says how: called back, called<br/>back late, called back to say it failed,<br/>or no callback in time"] --> NEWEST
