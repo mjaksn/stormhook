@@ -440,19 +440,30 @@ answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and alert state in the current directory; `--data-dir` names another |
 | Test email | `stormhook --test-email`, or `docker run --rm --volume stormhook-data:/data stormhook --test-email` | on 2026-12-18, both with `security = "none"` against a stand-in SMTP server (the image's on a Docker network, with the data directory bound to `/data`): sent, exit 0, no address printed |
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
+| Distributions | `python scripts/build_dists.py`, after installing `requirements-build.lock` | on 2026-12-21, the sdist and the wheel built from it; the wheel installed with `requirements.lock` in a fresh environment ran `stormhook --version` from outside the checkout, with its templates and static files |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
 CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lint, the
-test matrix on Ubuntu and Windows and the image probe, all summarised by one job named
-`gate`, which is the only check the ruleset on `main` should require.
+test matrix on Ubuntu and Windows, the image probe, a build and install of the wheel,
+and a rehearsal of the release's image build with nothing pushed, all summarised by one
+job named `gate`, which is the only check the ruleset on `main` should require.
 
 A release is cut by bumping the version in `pyproject.toml` and
-`stormhook/__init__.py` together, adding its entry to `CHANGELOG.md`, merging that,
-and then publishing a GitHub release tagged `v` and the version. Publishing it runs
-`.github/workflows/release.yml`, which refuses a tag that does not match
-`pyproject.toml`, builds the image for amd64, arm64 and arm/v7 under QEMU, pushes it
-to `ghcr.io/mjaksn/stormhook` as the version and as `latest`, and checks that the
-pushed image starts and reports that version.
+`stormhook/__init__.py` together, adding its entry to `CHANGELOG.md` as
+`## VERSION - DATE`, merging that, and then tagging the commit that landed on main
+`v` and the version and pushing the tag (`git tag v0.2.0 <sha>`, then
+`git push origin v0.2.0`). Tag with git, not from the releases page: the workflow
+creates the GitHub release itself and fails if one already exists. The tag runs
+`.github/workflows/release.yml`, which refuses a tag that is not on main or does not
+match both version strings, builds the sdist and the wheel with
+`scripts/build_dists.py` and publishes them to PyPI through a trusted publisher (the
+`pypi` environment), builds the image for amd64, arm64 and arm/v7 through
+`mjaksn/workflows` and pushes it to `ghcr.io/mjaksn/stormhook` and Docker Hub as the
+version, as MAJOR.MINOR and as `latest`, checks that the pushed image starts and
+reports that version, and then creates the GitHub release with that version's
+`CHANGELOG.md` section as its notes. CI builds and installs the wheel and rehearses
+the image build on every pull request, so the release path is exercised before a tag
+needs it.
 
 Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
 the six direct runtime dependencies only; its first run here, in December 2026, did
