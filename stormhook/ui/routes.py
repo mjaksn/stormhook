@@ -41,13 +41,16 @@ RESTART_DELAY_SECONDS = 1.0
 FORM_LIMIT = 64 * 1024
 FORM_FIELDS = 200
 
+# Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser posts
+# every form with Origin: null, even to the page's own site, and _same_origin refuses
+# that. same-origin still keeps the UI's addresses from every other site.
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
         "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "X-Frame-Options": "DENY",
     "Cache-Control": "no-store",
 }
