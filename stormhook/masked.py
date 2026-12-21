@@ -12,6 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 MASK = "[point]"
 
@@ -34,27 +35,19 @@ def as_text(body: object) -> str:
     return json.dumps(body, indent=2, ensure_ascii=False)
 
 
-def _forms(value: float) -> set[str]:
-    """List the ways a coordinate is written.
+# A decimal number with at least 2 decimals, not inside a longer run of digits or points.
+_NUMBER = re.compile(r"(?<![\d.])-?\d+\.\d{2,}(?!\d|\.\d)")
 
-    Signed and absolute, 2 to 4 decimals, with and without trailing zeros.
+
+def _near(value: float, decimals: int, targets: tuple[float, float]) -> bool:
+    """Say whether a number written with this many decimals names a coordinate.
+
+    It does when it is within the precision it was written to (at most 4 decimals) of
+    either coordinate's absolute value. A number with fewer than 2 decimals must equal
+    one exactly, so an integer or a hail size is not taken for a coordinate.
     """
-    forms: set[str] = set()
-    for number in (value, abs(value)):
-        for decimals in (2, 3, 4):
-            text = f"{number:.{decimals}f}"
-            forms.add(text)
-            stripped = text.rstrip("0")
-            if "." in stripped and not stripped.endswith("."):
-                forms.add(stripped)
-    return forms
-
-
-def _pattern(latitude: float, longitude: float) -> re.Pattern[str]:
-    forms = sorted(_forms(latitude) | _forms(longitude), key=lambda f: (-len(f), f))
-    alternatives = "|".join(re.escape(form) for form in forms)
-    # Not inside a longer number: 131.5123 and 31.51234 are other values.
-    return re.compile(rf"(?<!\d)(?:{alternatives})(?!\d)")
+    tolerance = 10.0 ** -min(decimals, 4) if decimals >= 2 else 0.0
+    return any(abs(abs(value) - target) <= tolerance + 1e-9 for target in targets)
 
 
 def mask(
@@ -65,18 +58,23 @@ def mask(
     grid_path: str | None = None,
 ) -> object:
     """Return a masked copy of the body, which is left as it was."""
-    pattern = _pattern(latitude, longitude)
-    targets = {round(abs(latitude), 4), round(abs(longitude), 4)}
+    targets = (abs(latitude), abs(longitude))
+
+    def replace(found: re.Match[str]) -> str:
+        token = found.group()
+        decimals = len(token.rsplit(".", 1)[1])
+        return MASK if _near(float(token), decimals, targets) else token
 
     def walk(node: object) -> object:
         if isinstance(node, str):
             if grid_path is not None and grid_path in node:
                 return MASK
-            return pattern.sub(MASK, node)
+            return _NUMBER.sub(replace, node)
         if isinstance(node, bool):
             return node
         if isinstance(node, int | float):
-            return MASK if round(abs(node), 4) in targets else node
+            decimals = max(0, -int(Decimal(repr(node)).as_tuple().exponent))
+            return MASK if _near(node, decimals, targets) else node
         if isinstance(node, dict):
             result: dict[object, object] = {}
             for key, value in node.items():

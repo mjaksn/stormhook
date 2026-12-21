@@ -35,15 +35,38 @@ def test_coordinates_in_any_written_form_are_masked() -> None:
 
 
 def test_trailing_zeros_are_stripped_forms() -> None:
-    assert mask("31.5 N", latitude=31.5, longitude=-93.25) == "[point] N"
+    assert mask("31.50 N", latitude=31.5, longitude=-93.25) == "[point] N"
     assert mask("93.25 W", latitude=31.5, longitude=-93.25) == "[point] W"
+
+
+def test_more_decimals_and_trailing_zeros_are_masked() -> None:
+    assert _mask("31.512300 N") == "[point] N"
+    assert _mask("31.51230") == "[point]"
+    assert _mask("93.24560 W") == "[point] W"
+    assert _mask("-93.245600") == "[point]"
+    assert _mask(31.51230) == "[point]"
+
+
+def test_a_map_paste_and_rounding_differences_are_masked() -> None:
+    assert (
+        mask("31.512345 N, 93.245678 W", latitude=31.512345, longitude=-93.245678)
+        == "[point] N, [point] W"
+    )
+    assert (
+        mask("31.5123 N, 93.2457 W", latitude=31.512345, longitude=-93.245678)
+        == "[point] N, [point] W"
+    )
+    assert mask("Point 31.5124.", latitude=31.51235, longitude=-93.2456) == "Point [point]."
 
 
 def test_other_numbers_and_longer_numbers_are_left() -> None:
     assert _mask("12.5") == "12.5"
     assert _mask(72) == 72
-    assert _mask("131.5123 and 31.51234") == "131.5123 and 31.51234"
+    assert _mask("131.5123 and 41.51234") == "131.5123 and 41.51234"
     assert _mask("hail 1.75 in, high 31") == "hail 1.75 in, high 31"
+    assert _mask("131.51234") == "131.51234"
+    assert _mask("1.5123") == "1.5123"
+    assert _mask("hail 1.75") == "hail 1.75"
     assert _mask(True) is True
 
 
