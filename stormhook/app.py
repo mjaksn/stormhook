@@ -116,7 +116,7 @@ def create_app(
     """Build the application, running ``service`` in the background while it serves.
 
     If polling ends other than at shutdown, the end is logged, ``/health`` answers
-    503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.main`
+    503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.serve`
     passes one that stops the server and exits with an error, which is what a
     container's restart policy acts on; a failing health check alone restarts
     nothing. ``needs_polling`` says an enabled trigger reads a source, so that running
