@@ -1,25 +1,23 @@
 # Payload and configuration
 
-Status: **design, decided 2026-12-04; partly built.** Built: the configuration model in
-Configuration, whose two files are loaded and checked at start (`stormhook/config.py`),
-though of its settings only the location, the contact address, the targets, the
-`nws.alerts`, `nws.forecast`, `spc.outlook` and `spc.md` triggers, `[units]` for
-temperature, the staleness limits for NWS alerts and forecasts, SPC outlooks and SPC
-mesoscale discussions, the email settings and `[callbacks]` are acted on yet; the `item`
-for `nws.alerts`, with its identity and ending rules and the alert state files
-(`stormhook/sources/nws_alerts.py`,
-`stormhook/tracking.py`, `stormhook/poller.py`); the payload around it with the delivery
-rules (`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); and the
-failure email (`stormhook/mail.py`); and the `item` for `nws.forecast`, with its
-gridpoint reader and state file (`stormhook/sources/nws_forecast.py`,
-`stormhook/forecast_poller.py`); and the `item` for `spc.outlook`, categorical and
-probabilistic (`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`); and the
-`item` for `spc.md` (`stormhook/sources/spc_md.py`, `stormhook/md_poller.py`). Every
-source is built.
+Status: **built, and released in 0.1.0.** The design was decided on 2026-12-04 and the
+days listed at the end. Built: the configuration model in Configuration, whose two files
+are loaded and checked at start (`stormhook/config.py`) and written by the settings UI
+(`stormhook/ui/`); the `item` for `nws.alerts`, with its identity and ending rules and
+the alert state files (`stormhook/sources/nws_alerts.py`, `stormhook/tracking.py`,
+`stormhook/poller.py`); the payload around it with the delivery rules
+(`stormhook/delivery.py`); the callback (`stormhook/callbacks.py`); the failure email
+(`stormhook/mail.py`); the `item` for `nws.forecast`, with its gridpoint reader and
+state file (`stormhook/sources/nws_forecast.py`, `stormhook/forecast_poller.py`); the
+`item` for `spc.outlook`, categorical and probabilistic
+(`stormhook/sources/spc_outlook.py`, `stormhook/spc_poller.py`); and the `item` for
+`spc.md` (`stormhook/sources/spc_md.py`, `stormhook/md_poller.py`). Of the settings,
+only `speed` and `length` in `[units]` are not acted on yet.
+
 This document turns the decisions in `AGENTS.md` and the findings in `docs/research/`
 into a concrete payload schema and configuration model. The decisions it rests on are
-listed at the end. Field names and examples are still open to change until the code that
-produces them lands.
+listed at the end. Before 1.0 a minor version may still change the configuration or the
+payload, and `CHANGELOG.md` says how.
 
 ## The model in one paragraph
 
@@ -534,13 +532,13 @@ still fails is logged by its error's type and counted in `/health` as `failed_em
 The all-clear says when the last good fetch before the source went stale was, since an
 outage that took the source out of reach may have kept the stale email from going.
 Reports wait in memory, so a restart drops those not yet sent, with a log line.
-Staleness is checked after each poll and every 30 seconds besides, so a poll that hangs
-is still reported. `stormhook --test-email` sends one test email with the saved
-settings, says whether it worked, and exits; **Send a test email** on the settings page
-does the same in the background. With `security = "none"` and a login,
-stormhook warns at start that the password would be sent unencrypted. `username` and
-`password` are set together or not at all; one alone is refused at start, since it would
-skip the login without saying so.
+Staleness is checked after each poll, and besides that every 30 seconds for NWS alerts
+and every 60 for the other sources, so a poll that hangs is still reported.
+`stormhook --test-email` sends one test email with the saved settings, says whether it
+worked, and exits; **Send a test email** on the settings page does the same in the
+background. With `security = "none"` and a login, stormhook warns at start that the
+password would be sent unencrypted. `username` and `password` are set together or not at
+all; one alone is refused at start, since it would skip the login without saying so.
 
 ## Delivery rules
 
@@ -590,11 +588,10 @@ skip the login without saying so.
   reports no `ended`, with what follows it if the alert is over by then. If the save
   before a request fails as well, the file still says it was never tried, and a restart
   may then drop a `started` that arrived.
-- **`/health`** names the sources that are stale in `stale_sources`, as items name
-  their source, and answers 503 while any is. It counts the deliveries that failed
-  since the start, in
-  `failed_deliveries`, and the callbacks that did not come within the timeout, in
-  `missed_callbacks`; a callback that reports a failure is emailed but not counted
+- **`/health`** names the sources that are stale in `stale_sources`, as items name their
+  source, and answers 503 while any is. It counts the deliveries that failed since the
+  start, in `failed_deliveries`, and the callbacks that did not come within the timeout,
+  in `missed_callbacks`; a callback that reports a failure is emailed but not counted
   there. Neither changes its status: the service itself is still working. If email is
   set up it also counts, in `failed_emails`, the failure emails that could not be sent
   after their retries, which does not change the status either.
@@ -774,10 +771,11 @@ rather than a minimum group, because only CIG1 has been seen in live data so far
 single-hazard probability for Day 3, and there is no trigger on Day 3's combined
 probability: the categorical trigger already covers that day.
 
-A mesoscale discussion trigger starts when a discussion's area covers the point and
-ends when the discussion expires, or when a correction moves its area off the point. `min_watch_probability_percent` is optional; with
-it, a discussion matches only if it states a watch probability at least that high, so
-one that states none, such as one about a watch already in force, does not match.
+A mesoscale discussion trigger starts when a discussion's area covers the point and ends
+when the discussion expires, or when a correction moves its area off the point.
+`min_watch_probability_percent` is optional; with it, a discussion matches only if it
+states a watch probability at least that high, so one that states none, such as one
+about a watch already in force, does not match.
 
 The settings UI's password is kept in `secrets.toml` as its scrypt hash, written by
 the UI and never by hand:
@@ -792,8 +790,8 @@ forecast metrics other than the minimum and maximum temperature.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18 and 2026-12-19, and recorded in
-`AGENTS.md`:
+Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18 and 2026-12-19, and recorded
+in `AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
    trigger choosing which it reports, in place of two kinds of trigger.
