@@ -24,6 +24,7 @@ from stormhook.delivery import (
     Sent,
     Started,
     body,
+    dropped_why,
     plan,
 )
 from stormhook.poller import STATE_FILE, AlertsPoller
@@ -380,6 +381,16 @@ def test_events_edited_while_the_alert_updates_still_end_it(data_dir: Path) -> N
     assert kinds(deliveries) == [("tornado-warning", "ha-tornado", "ended", item.id)]
     assert deliveries[0].end_reason == "trigger_changed"
     assert sent == {}
+
+
+def test_a_dropped_lane_says_whether_its_item_ended_or_its_trigger_left() -> None:
+    start = delivery()
+    expired = delivery(transition="ended", end_reason="expired")
+    left = delivery(transition="ended", end_reason="trigger_changed")
+    # No end queued: the item is no longer tracked, so it is over.
+    assert dropped_why([start]) == "it ended"
+    assert dropped_why([start, expired]) == "it ended"
+    assert dropped_why([start, left]) == "the trigger stopped reporting it there"
 
 
 def test_memory_of_an_item_no_longer_tracked_is_dropped(data_dir: Path) -> None:
