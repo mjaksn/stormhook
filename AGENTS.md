@@ -437,14 +437,13 @@ python -m venv .venv
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
 check were last run on 2026-12-21 on Python 3.14.5. The same four were also run on Linux
-in the 3.15.2 image on 2026-12-20, before the test email button, the status page's
-latest line and its most recent data dialog. Both images were last rebuilt on 3.15.2 on
-2026-12-19 and answered `/health`. The rest was last run on 2026-12-05, then on Python
-3.12.10 and 3.14.0 (Run on 3.14.0 only).
+in the 3.15.2 image on 2026-12-22. Both images were last rebuilt on 3.15.2 on 2026-12-19
+and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
+3.14.0 (Run on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 883 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); on Linux in the 3.15.2 image, 750 passed and none skipped, before the settings page's test email button, the status page's latest line, its most recent data dialog and the favicon |
+| Test | `pytest` | 883 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 893 passed and none skipped on Linux in the 3.15.2 image |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
