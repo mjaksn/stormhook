@@ -3,7 +3,16 @@
 import contextlib
 import os
 import secrets
+import time
 from pathlib import Path
+
+# Windows refuses to rename onto a file while anything else has it open: a virus
+# scanner reading what was just written, or a reader of stormhook's own. That lasts
+# milliseconds, so there the rename is tried again for a short while. POSIX renames
+# whatever is open, so a refusal there is a real one and is raised at once.
+RETRY_REPLACE = os.name == "nt"
+REPLACE_WAIT_SECONDS = 0.5
+_REPLACE_PAUSE_SECONDS = 0.005
 
 
 def write_atomic(path: Path, text: str, *, private: bool) -> None:
@@ -20,12 +29,27 @@ def write_atomic(path: Path, text: str, *, private: bool) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp, path)
+        _replace(temp, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             temp.unlink()
         raise
     _sync_directory(path.parent)
+
+
+def _replace(temp: Path, path: Path) -> None:
+    if not RETRY_REPLACE:
+        os.replace(temp, path)
+        return
+    deadline = time.monotonic() + REPLACE_WAIT_SECONDS
+    while True:
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(_REPLACE_PAUSE_SECONDS)
 
 
 def _sync_directory(directory: Path) -> None:
