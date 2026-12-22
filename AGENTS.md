@@ -445,7 +445,7 @@ and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 888 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 897 passed and 1 skipped on Linux in the 3.15.2 image (the check that Windows retries a refused rename) |
+| Test | `pytest` | 892 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 900 passed and 2 skipped on Linux in the 3.15.2 image (the checks that Windows retries a refused rename and a refused read) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -533,11 +533,12 @@ button and the delivery history; `tests/test_latest.py` covers the status page's
 line, and `tests/test_masked.py` checks that no trace of the configured point survives
 masking. The storage tests (`tests/test_storage.py`) hold a file open through a second
 handle, on Windows only, to check that a rename refused for a moment is tried again;
-with a stand-in for the rename they check that one refused for good is given up on, that
-nothing is tried again on POSIX, and that another error is never tried again. Async
-tests use anyio's pytest plugin, which comes with anyio; they check that the
-coordinates, the contact address and the API's URL never reach the log, on success or
-failure.
+with stand-ins for the rename and the read they check that one refused for good is given
+up on, that nothing is tried again on POSIX, and that another error is never tried
+again. One configuration test, on Windows only, opens `secrets.toml` with no sharing, to
+check that a load waits out a refused read. Async tests use anyio's pytest plugin, which
+comes with anyio; they check that the coordinates, the contact address and the API's URL
+never reach the log, on success or failure.
 
 ## Secrets in code
 
