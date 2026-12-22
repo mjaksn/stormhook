@@ -68,10 +68,10 @@ Assistant automation, which is where that complexity belongs.
 **One exception, and it is narrow: email about stormhook's own health.** stormhook
 sends email through a user-provided SMTP connection only to report that stormhook
 itself is failing: a callback that did not arrive or reported a failure, a delivery
-that could not be made, a source that has gone stale, and the follow-up when a late
-callback does arrive. Email is never a target, no trigger can choose it, and no
-weather data is ever reported by it. A request to let a trigger send email is a
-request to break this rule; say so.
+that could not be made for a trigger that expects a callback, a source that has gone
+stale, and the follow-up when a late callback does arrive. Email is never a target, no
+trigger can choose it, and no weather data is ever reported by it. A request to let a
+trigger send email is a request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.

@@ -50,6 +50,6 @@ webhook, usually a Home Assistant automation, when a trigger fires.
 
 ### Known limits
 
-- The settings page and the callback endpoint are plain HTTP, for a trusted home
+- The settings UI and the callback endpoint are plain HTTP, for a trusted home
   network; see `SECURITY.md`.
 - stormhook is not an official warning system. Keep an official way to get warnings.

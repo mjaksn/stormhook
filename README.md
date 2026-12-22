@@ -97,8 +97,8 @@ serves plain HTTP, so keep it on a trusted network or behind a TLS proxy.
 
 The configuration is two files in the data directory: `config.toml`, which holds nothing
 secret, and `secrets.toml`, which holds the location, webhook URLs, email credentials
-and the settings page's password hash. Neither has to exist for a first run, and the
-settings page writes both. The newest delivery outcomes are kept in `history.json` for
+and the settings UI's password hash. Neither has to exist for a first run, and the
+settings UI writes both. The newest delivery outcomes are kept in `history.json` for
 its history page. The same directory holds `nws-alerts.json`, the alerts stormhook has
 already seen, so a restart does not report them again, and `nws-alerts.point`, the
 location it was kept for. Changing the location empties the alert state, and stormhook

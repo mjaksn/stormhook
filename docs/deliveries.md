@@ -126,12 +126,12 @@ after it in the lane, so the receiver does not get an alarm for weather that end
 stormhook was down. A later `started` queued after that `ended` begins a new run and is
 decided on its own. The same hold covers a `started` a trigger sends to catch up,
 restart or not. If the save before a request fails, the file still says the delivery was
-never tried, and a restart may then drop a `started` that did arrive. Every save on the
-settings page is such a restart.
+never tried, and a restart may then drop a `started` that did arrive. Every save in the
+settings UI is such a restart.
 
 ```mermaid
 flowchart TD
-    R(["stormhook starts, or starts again<br/>after a save on the settings page"]) --> LOAD["Each source loads its state file"]
+    R(["stormhook starts, or starts again<br/>after a save in the settings UI"]) --> LOAD["Each source loads its state file"]
     LOAD --> PT{"Kept for this point,<br/>and readable?"}
     PT -->|"another point, none recorded,<br/>or a file that cannot be read"| EMPTY(["Tracking from nothing: the outbox is lost,<br/>and items a trigger matches start again"])
     PT -->|"yes"| STAGE["The outbox is staged in order, with<br/>attempts and in_flight as saved"]
@@ -256,7 +256,7 @@ stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. An email never carries weather data,
 the location, a target URL, a callback token or the contact address, and no trigger can
 choose it. Reports wait in memory, so a stop drops those not yet sent, with a log line;
-every save on the settings page is such a stop.
+every save in the settings UI is such a stop.
 
 **What raises an event, and how it is sent**
 
@@ -333,7 +333,7 @@ is already going, and the page asks `GET /settings/email/test` each second until
 shows "Sent" or "Not sent" with the same type and hint as above. It is never batched,
 never counted in `failed_emails` and never in the delivery history.
 
-## 5. The settings page: first run and signing in
+## 5. The settings UI: first run and signing in
 
 One local user signs in with a password. Until one is set, the pages lead only to
 `/setup`, which also asks for a one-time code that stormhook writes to its log, so
