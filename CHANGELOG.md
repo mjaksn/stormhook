@@ -35,6 +35,10 @@ webhook, usually a Home Assistant automation, when a trigger fires.
 
 - A settings page behind a password: set the location, email, targets and triggers,
   send a test to a target and see the delivery history.
+- A status page: when each source was last read, a line saying what that read held
+  for the point, and the full text of it to view or copy. The point's coordinates and
+  forecast grid cell are masked there, but alerts still name the areas around it, so
+  check the text before sharing it.
 - Email about stormhook's own health: a source gone stale, a missed or failed
   callback, a delivery that could not be made.
 - `GET /health` for Docker's health check, naming any stale source.
