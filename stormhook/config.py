@@ -393,7 +393,8 @@ class Settings:
                 if trigger.enabled and getattr(trigger, "expect_callback", False):
                     found.append(
                         f"Trigger {trigger.id} expects a callback, but without email a "
-                        "missed one shows only as a count in /health."
+                        "missed one shows only in the log, the delivery history and the missed "
+                        "callbacks count on the status page and in /health."
                     )
         server, account = self.config.email, self.secrets.email
         if (

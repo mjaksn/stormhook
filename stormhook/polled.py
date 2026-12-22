@@ -28,7 +28,7 @@ from pydantic import AwareDatetime, BaseModel, TypeAdapter, ValidationError
 
 from stormhook import mail
 from stormhook.config import Settings, Trigger
-from stormhook.delivery import AnyChange, Delivery, Sender, Sent, plan
+from stormhook.delivery import AnyChange, Delivery, Sender, Sent, dropped_why, plan
 from stormhook.service import Service, run_together
 from stormhook.sources.nws_alerts import FetchError
 from stormhook.storage import write_atomic
@@ -390,12 +390,13 @@ class PolledSource(ABC):
         for trigger, item, target in sorted({d.lane for d in dropped}):
             lane = [d for d in dropped if d.lane == (trigger, item, target)]
             self.log.warning(
-                "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended before"
-                " its start could be sent",
+                "Dropped %d delivery(ies) for trigger %s, %s to target %s: %s before its"
+                " start could be sent",
                 len(lane),
                 trigger,
                 item,
                 target,
+                dropped_why(lane),
             )
 
     def _report(self, deliveries: list[Delivery]) -> None:

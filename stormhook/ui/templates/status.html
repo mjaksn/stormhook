@@ -29,6 +29,6 @@
 </dl>
 {% endif %}
 <h2>Configuration</h2>
-<p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on, reporting to {{ targets }} target{{ "s" if targets != 1 }}.
+<p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on; {{ targets }} target{{ "s" if targets != 1 }} set up.
 <a href="/triggers">Triggers</a> · <a href="/targets">Targets</a> · <a href="/history">Delivery history</a></p>
 {% endblock %}

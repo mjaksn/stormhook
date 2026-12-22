@@ -150,7 +150,7 @@ flowchart TD
     LS -->|"yes"| REL
     LS -->|"no: perhaps cancelled while stormhook was<br/>down, still tracked until a second<br/>response leaves it out"| HOLD["Held: the lane stays staged<br/>through the wake"]
     HOLD -.->|"the next good poll"| LN
-    DROP --> DREC["history: skipped, it ended before its start<br/>could be sent. Callback records forgotten.<br/>Logged as a warning"]
+    DROP --> DREC["history: skipped, it ended or its trigger stopped<br/>reporting it there before its start could be sent.<br/>Callback records forgotten. Logged as a warning"]
     DREC --> SV["Save the state file, then wake"]
     REL --> SV
     SV --> LANES[["The lanes: section 1"]]

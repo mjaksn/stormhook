@@ -125,7 +125,7 @@ flowchart TD
   PL --> UI1
   M1 --> UI1
   UI1{"a UI password set in secrets.toml?"}
-  UI1 -->|no| UI2["keep the setup code, or make one at the first serve;<br/>warn 'No password is set for the settings page.<br/>Open /setup on port N and enter the setup code ...'"]
+  UI1 -->|no| UI2["keep the setup code, or make one at the first serve;<br/>warn 'No password is set for the settings UI.<br/>Open /setup on port N and enter the setup code ...'"]
   UI1 -->|yes| UI3["clear the setup code"]
   UI2 --> UI4
   UI3 --> UI4["UiContext: a session key made from callback.key, restart(),<br/>the setup state, the throttle, a new boot token for /ui/boot, the service"]

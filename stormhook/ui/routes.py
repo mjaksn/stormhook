@@ -860,7 +860,10 @@ async def toggle_trigger(request: Request, trigger_id: str) -> Response:
 
 @router.post("/triggers/{trigger_id}/delete", response_class=HTMLResponse)
 async def delete_trigger(request: Request, trigger_id: str) -> Response:
-    """Remove a trigger. An item it started is still ended, as for any removed trigger."""
+    """Remove a trigger.
+
+    An item it started is still ended, where it reported both, as for any removed trigger.
+    """
 
     def change(form: dict[str, Any], data: dict[str, Any]) -> None:
         data["triggers"] = [t for t in data.get("triggers", []) if t["id"] != trigger_id]

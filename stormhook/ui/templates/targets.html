@@ -37,7 +37,7 @@
     <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ form.id if form is defined and form and not form.existing else '' }}" required></label>
     <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
     <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
-    <label>URL <input name="url" autocomplete="off" placeholder="http://homeassistant.local:8123/api/webhook/..." required></label>
+    <label>URL <input name="url" autocomplete="off" placeholder="http://192.0.2.20:8123/api/webhook/..." required></label>
     <button type="submit">Add the target</button>
   </form>
 </section>
