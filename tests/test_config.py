@@ -447,7 +447,9 @@ def test_spc_trigger_mistakes_are_refused(tmp_path: Path, old: str, new: str) ->
 
 def hold_exclusively(path: Path, seconds: float) -> threading.Timer:
     """Open ``path`` with no sharing, so nothing else can open it, and let go later."""
-    assert sys.platform == "win32"
+    # An if, not an assert: mypy skips the rest on Linux only for an if.
+    if sys.platform != "win32":
+        raise NotImplementedError
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.restype = wintypes.HANDLE
     kernel32.CreateFileW.argtypes = [
