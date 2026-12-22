@@ -1,6 +1,8 @@
 # The Dockerfile copies six things by name: the two lock files it installs,
 # pyproject.toml, the readme and licence the build reads, and the package.
-# Everything else is kept out of the build context.
+# Nothing else reaches the image. What is listed here is kept out of the build
+# context as well: local configuration and state above all, which hold the
+# location and the webhook URLs.
 
 .venv/
 .venv-*/

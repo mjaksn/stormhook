@@ -184,9 +184,9 @@ jobs:
     # release that cannot be installed or pulled.
     needs: [publish, image-check]
     runs-on: ubuntu-latest
-    # The only job that writes back to the repository, and the only one with no use
-    # for the OIDC token the publish job exchanges. Kept apart so that neither
-    # holds a permission the other needs.
+    # The only job that writes back to the repository, and it has no use for the
+    # OIDC token the publish job exchanges. Kept apart so that neither holds the
+    # permission the other needs.
     permissions:
       contents: write
     steps:
