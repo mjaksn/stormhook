@@ -4,11 +4,11 @@ Each transition a trigger reports becomes one delivery: a JSON `POST` to the tri
 target, saved before it is first sent, kept in order with the others for the same
 trigger, item and target, and tried up to three times. A trigger that expects a callback
 then waits for the receiving automation to say it ran, and the failure email tells the
-owner when it does not. The settings page sits beside all of this on the same port: it
-edits both configuration files, sends a made-up test to a target, and lists the newest
-outcomes. The first three sections follow a delivery from the poll that planned it to
-its outcome, through a restart and its callback. Then comes the failure email, and last
-the settings page: signing in, saving, and sending a test.
+owner when it does not. The settings UI sits beside all of this on the same port: its
+pages edit both configuration files, send a made-up test to a trigger's target, and list
+the newest outcomes. The first three sections follow a delivery from the poll that
+planned it to its outcome, through a restart and its callback. Then comes the failure
+email, and last the settings UI: signing in, saving, and sending a test.
 
 Two things hold throughout. A target URL is a secret, since a Home Assistant webhook id
 is the whole of its key, and so is a callback token: a delivery stores its target's id,
@@ -21,8 +21,9 @@ until the two agree within a minute.
 How each source plans its deliveries is drawn in [sources.md](sources.md), and the
 process they all run in, from startup to shutdown, in [program-flow.md](program-flow.md).
 
-The charts draw stormhook as it is in `main`, checked against commit `4a7d795`. The
-first release, 0.1.0, is the same code.
+The charts draw stormhook as it is in `main`. They were checked in full against commit
+`4a7d795`; a change made since is drawn with the commit that made it. The first release,
+0.1.0 (tag `v0.1.0`), is later than that commit and includes those changes.
 
 ## 1. The payload and the delivery
 
@@ -108,9 +109,9 @@ flowchart TD
     SKIP & SKIP2 & GONE & SENT --> OUT(["Leaves the outbox, the state file is saved,<br/>and the lane takes its next"])
 ```
 
-`failed_deliveries` is the count `/health` and the status page show,
-over every source, since the service started. A delivery that is skipped is not counted:
-it was rightly not sent.
+`failed_deliveries` is the count `/health` and the status page show, over every source,
+since the service started. A delivery that is skipped is not counted: it was rightly not
+sent.
 
 ## 2. After a restart
 
@@ -125,12 +126,12 @@ after it in the lane, so the receiver does not get an alarm for weather that end
 stormhook was down. A later `started` queued after that `ended` begins a new run and is
 decided on its own. The same hold covers a `started` a trigger sends to catch up,
 restart or not. If the save before a request fails, the file still says the delivery was
-never tried, and a restart may then drop a `started` that did arrive. Every save on the
-settings page is such a restart.
+never tried, and a restart may then drop a `started` that did arrive. Every save in the
+settings UI is such a restart.
 
 ```mermaid
 flowchart TD
-    R(["stormhook starts, or starts again<br/>after a save on the settings page"]) --> LOAD["Each source loads its state file"]
+    R(["stormhook starts, or starts again<br/>after a save in the settings UI"]) --> LOAD["Each source loads its state file"]
     LOAD --> PT{"Kept for this point,<br/>and readable?"}
     PT -->|"another point, none recorded,<br/>or a file that cannot be read"| EMPTY(["Tracking from nothing: the outbox is lost,<br/>and items a trigger matches start again"])
     PT -->|"yes"| STAGE["The outbox is staged in order, with<br/>attempts and in_flight as saved"]
@@ -149,7 +150,7 @@ flowchart TD
     LS -->|"yes"| REL
     LS -->|"no: perhaps cancelled while stormhook was<br/>down, still tracked until a second<br/>response leaves it out"| HOLD["Held: the lane stays staged<br/>through the wake"]
     HOLD -.->|"the next good poll"| LN
-    DROP --> DREC["history: skipped, it ended before its start<br/>could be sent. Callback records forgotten.<br/>Logged as a warning"]
+    DROP --> DREC["history: skipped, it ended or its trigger stopped<br/>reporting it there before its start could be sent.<br/>Callback records forgotten. Logged as a warning"]
     DREC --> SV["Save the state file, then wake"]
     REL --> SV
     SV --> LANES[["The lanes: section 1"]]
@@ -255,7 +256,7 @@ stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. An email never carries weather data,
 the location, a target URL, a callback token or the contact address, and no trigger can
 choose it. Reports wait in memory, so a stop drops those not yet sent, with a log line;
-every save on the settings page is such a stop.
+every save in the settings UI is such a stop.
 
 **What raises an event, and how it is sent**
 
@@ -285,12 +286,13 @@ flowchart TD
 **When a source goes stale, and comes back**
 
 A source is stale when it has had no good poll for longer than its `[staleness]` limit
-(an NWS alert that cannot be read is left out and logged, and does not count): by default 10 minutes for NWS alerts, 180 for the forecast, 120 for
-SPC outlooks and 30 for SPC discussions, measured on the monotonic clock. `/health`
-answers 503 while any polled source is. Only SPC outlooks and SPC discussions can name a
-part, such as one hazard's probabilities or a discussion's text, while the rest is
-fetched. A discussion's text that was fetched but cannot be read counts as unread, as
-one that cannot be fetched does.
+(an NWS alert that cannot be read is left out and logged, and does not count): by
+default 10 minutes for NWS alerts, 180 for the forecast, 120 for SPC outlooks and 30 for
+SPC discussions, measured on the monotonic clock. `/health` answers 503 while any polled
+source is. Only SPC outlooks and SPC discussions can name a part, such as one hazard's
+probabilities or a discussion's text, while the rest is fetched. A discussion's text
+that was fetched but cannot be read counts as unread, as one that cannot be fetched
+does.
 
 ```mermaid
 flowchart TD
@@ -331,7 +333,7 @@ is already going, and the page asks `GET /settings/email/test` each second until
 shows "Sent" or "Not sent" with the same type and hint as above. It is never batched,
 never counted in `failed_emails` and never in the delivery history.
 
-## 5. The settings page: first run and signing in
+## 5. The settings UI: first run and signing in
 
 One local user signs in with a password. Until one is set, the pages lead only to
 `/setup`, which also asks for a one-time code that stormhook writes to its log, so

@@ -18,7 +18,8 @@ webhook, usually a Home Assistant automation, when a trigger fires.
 - **SPC categorical outlook:** the risk at the point for today, tomorrow and the day
   after, for triggers on it reaching a level.
 - **SPC probabilities:** today's and tomorrow's tornado, wind and hail probability at
-  the point, optionally only inside a hatched (significant) area.
+  the point, optionally only inside a conditional intensity group (the hatched areas on
+  SPC's maps).
 - **SPC mesoscale discussions:** a discussion covering the point, optionally only one
   stating a watch probability at least as high as the one set.
 
@@ -33,14 +34,14 @@ webhook, usually a Home Assistant automation, when a trigger fires.
 
 ### Running it
 
-- A settings page behind a password: set the location, email, targets and triggers,
-  send a test to a target and see the delivery history.
+- A settings UI behind a password: set the location, email, targets and triggers, send
+  a test to a trigger's target and see the delivery history.
 - A status page: when each source was last read, a line saying what that read held
   for the point, and the full text of it to view or copy. The point's coordinates and
   forecast grid cell are masked there, but alerts still name the areas around it, so
   check the text before sharing it.
-- Email about stormhook's own health: a source gone stale, a missed or failed
-  callback, a delivery that could not be made.
+- Email about stormhook's own health: a source gone stale, a missed or failed callback,
+  or a delivery that could not be made for a trigger that expects a callback.
 - `GET /health` for Docker's health check, naming any stale source.
 - Images for arm/v7, arm64 and amd64 on the GitHub Container Registry, as
   `ghcr.io/mjaksn/stormhook:0.1.0`, and on Docker Hub, as `mjaksn/stormhook:0.1.0`.
@@ -49,6 +50,6 @@ webhook, usually a Home Assistant automation, when a trigger fires.
 
 ### Known limits
 
-- The settings page and the callback endpoint are plain HTTP, for a trusted home
+- The settings UI and the callback endpoint are plain HTTP, for a trusted home
   network; see `SECURITY.md`.
 - stormhook is not an official warning system. Keep an official way to get warnings.

@@ -98,7 +98,7 @@
 <form method="post" action="/triggers/{{ v.id }}/delete" class="danger-zone">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button type="submit" class="danger">Remove this trigger</button>
-  <span class="hint">Anything it started is still ended at its target.</span>
+  <span class="hint">Anything it started is still ended at its target, if it reported both started and ended.</span>
 </form>
 {% endif %}
 {% endblock %}

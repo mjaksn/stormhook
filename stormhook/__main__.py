@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=_directory,
         default=Path(),
         help=(
-            f"directory holding {config.CONFIG_FILE}, {config.SECRETS_FILE} and the alert "
+            f"directory holding {config.CONFIG_FILE}, {config.SECRETS_FILE} and stormhook's saved "
             "state, none of which need exist yet (default: the current directory; the "
             "container uses /data)"
         ),
@@ -160,7 +160,7 @@ def serve(
         # The code is what lets the first password be set: whoever can read this log
         # is trusted with the service already.
         log.warning(
-            "No password is set for the settings page. Open /setup on port %d and enter "
+            "No password is set for the settings UI. Open /setup on port %d and enter "
             "the setup code %s",
             args.port,
             setup.code,
@@ -196,12 +196,11 @@ def serve(
 def make_service(settings: config.Settings, directory: Path) -> Service | None:
     """Build the service with its pollers, or say why there is none.
 
-    NWS alerts are always polled, and the NWS forecast, SPC outlooks and SPC
-    mesoscale discussions while an
-    enabled trigger reads them, or while their saved state holds something to finish
-    for a trigger that no longer does. No source is polled without both a location and
-    a contact address. The service sends the failure email if email is set up. A
-    ``callback.key`` that cannot be used raises
+    NWS alerts are always polled, and the NWS forecast, SPC outlooks and SPC mesoscale
+    discussions while an enabled trigger reads them, or while their saved state holds
+    something to finish for a trigger that no longer does. No source is polled without
+    both a location and a contact address. The service sends the failure email if email
+    is set up. A ``callback.key`` that cannot be used raises
     :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:

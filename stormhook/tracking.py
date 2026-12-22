@@ -74,9 +74,8 @@ def diff(
     An item present only now has started; one present in both under a newer message
     (:func:`stormhook.sources.nws_alerts.newer`, which also prefers, of two segments
     sent together, the one that ends later) has been updated. One that has dropped
-    out has ended once its own end time has
-    passed ("expired"), or once it has been missing from two good responses in a
-    row ("gone").
+    out has ended once its own end time has passed ("expired"), or once it has been
+    missing from two good responses in a row ("gone").
 
     Several rules guard against a response that is briefly behind, such as an older
     cached copy:

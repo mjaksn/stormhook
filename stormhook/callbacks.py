@@ -128,7 +128,7 @@ class Record(BaseModel):
     trigger: str
     trigger_name: str
     transition: str
-    # The alert's event and id, as the failure email names it.
+    # The item as the failure email names it: an alert's event and id, say.
     item: str
     target: str
     state: State

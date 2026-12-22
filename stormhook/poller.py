@@ -25,7 +25,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from stormhook import mail
 from stormhook.config import Settings
-from stormhook.delivery import Delivery, Sender, Sent, plan
+from stormhook.delivery import Delivery, Sender, Sent, dropped_why, plan
 from stormhook.masked import Part, as_text, guarded, mask
 from stormhook.service import Service, run_together
 from stormhook.sources import nws_alerts
@@ -426,7 +426,6 @@ class AlertsPoller:
             self._unsaved = True
         for trigger, item, target in sorted({d.lane for d in dropped}):
             lane = [d for d in dropped if d.lane == (trigger, item, target)]
-            changed = any(d.end_reason == "trigger_changed" for d in lane)
             log.warning(
                 "Dropped %d delivery(ies) for trigger %s, %s to target %s: %s before its"
                 " start could be sent",
@@ -434,7 +433,7 @@ class AlertsPoller:
                 trigger,
                 item,
                 target,
-                "the trigger stopped reporting it there" if changed else "it ended",
+                dropped_why(lane),
             )
 
     def _report(self, deliveries: list[Delivery]) -> None:

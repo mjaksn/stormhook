@@ -203,7 +203,7 @@ class Probes:
                         trigger_name=trigger.name,
                         target=trigger.target,
                         transition="started",
-                        about="A test from the settings page",
+                        about="A test from the settings UI",
                         outcome=probe.recorded or probe.message,
                         result="sent" if probe.state == "succeeded" else "failed",
                         test=True,

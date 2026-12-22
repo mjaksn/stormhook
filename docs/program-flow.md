@@ -9,11 +9,12 @@ fetches into trigger transitions is drawn in [sources.md](sources.md), and how a
 transition reaches its receiver, with callbacks, the failure email and the settings
 UI, in [deliveries.md](deliveries.md).
 
-The charts draw stormhook as it is in `main`. They were checked against `main` at
-commit `4a7d795`, and against the versions of uvicorn, Starlette and FastAPI that
+The charts draw stormhook as it is in `main`. They were checked in full against `main`
+at commit `4a7d795`, and against the versions of uvicorn, Starlette and FastAPI that
 `requirements.lock` pins, so library behaviour such as signal handling and uvicorn's
-exit code 3 is as those versions do it. A change to the lifecycle should change the
-chart that draws it in the same commit.
+exit code 3 is as those versions do it. A change made since is drawn with the commit
+that made it: a change to the lifecycle should change the chart that draws it in the
+same commit.
 
 The image in chart 1 is either the one published for each release on the GitHub
 Container Registry or one built locally with `docker build`; both run the same way.
@@ -124,7 +125,7 @@ flowchart TD
   PL --> UI1
   M1 --> UI1
   UI1{"a UI password set in secrets.toml?"}
-  UI1 -->|no| UI2["keep the setup code, or make one at the first serve;<br/>warn 'No password is set for the settings page.<br/>Open /setup on port N and enter the setup code ...'"]
+  UI1 -->|no| UI2["keep the setup code, or make one at the first serve;<br/>warn 'No password is set for the settings UI.<br/>Open /setup on port N and enter the setup code ...'"]
   UI1 -->|yes| UI3["clear the setup code"]
   UI2 --> UI4
   UI3 --> UI4["UiContext: a session key made from callback.key, restart(),<br/>the setup state, the throttle, a new boot token for /ui/boot, the service"]
@@ -252,9 +253,9 @@ flowchart TD
 
 A Raspberry Pi has no clock of its own to start from, so until NTP first syncs its
 system clock can be far off. `TrustedClock.judge()` checks it against the time each
-source's server sends with a good answer, its `Date` plus any `Age`, the NWS API's or the SPC's, and gives the
-poll the time to judge its items by. Its two log lines speak of the sources' servers,
-since the time can come from any of them.
+source's server sends with a good answer, its `Date` plus any `Age`, the NWS API's or
+the SPC's, and gives the poll the time to judge its items by. Its two log lines speak of
+the sources' servers, since the time can come from any of them.
 
 ```mermaid
 flowchart TD

@@ -346,7 +346,8 @@ def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
     # And by name, for a trigger whose whole point is to hear about a miss.
     assert named == (
         "Trigger tornado-warning expects a callback, but without email a missed one shows"
-        " only as a count in /health."
+        " only in the log, the delivery history and the missed callbacks count on the"
+        " status page and in /health."
     )
 
 

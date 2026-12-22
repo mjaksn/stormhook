@@ -4,17 +4,20 @@ Terms: NWS data is public domain (weather.gov/disclaimer); the NWS name and logo
 trademarks and no endorsement may be implied. The API requires a User-Agent and asks
 that it carry a contact address, which goes in the User-Agent of these requests only.
 
-The point is looked up once in ``/points``, which names the forecast office's grid
-cell holding it and the time zone there. The raw gridpoint forecast for that cell
-gives ``minTemperature`` and ``maxTemperature`` as series of Celsius values, each over
-a time range: a night's low from evening to morning, a day's high from morning to
-evening. Each value in the series is one item, named by its metric and the local date
-of the middle of its range, so a night's low takes the date of the morning it ends on.
-``docs/research/nws-api.md`` holds what the endpoints were seen to return.
+The point is looked up in ``/points``, which names the forecast office's grid cell
+holding it and the time zone there; the poller does so at its first poll, again once a
+day, and again whenever the gridpoint answers that the point has moved. The raw
+gridpoint forecast for that cell gives ``minTemperature`` and ``maxTemperature`` as
+series of Celsius values, each over a time range: a night's low from evening to
+morning, a day's high from morning to evening. Each value in the series is one item,
+named by its metric and the local date of the middle of its range, so a night's low
+takes the date of the morning it ends on. ``docs/research/nws-api.md`` holds what the
+endpoints were seen to return.
 
 Both URLs place the home: the ``/points`` one holds its coordinates, and the gridpoint
-one names a cell about 2.5 km across. Neither is logged, quoted from an exception,
-written to disk or put in a payload.
+one names a cell about 2.5 km across. Neither is logged, quoted from an exception or put
+in a payload. Nothing in this module writes either to disk; the poller writes the
+gridpoint's to one place, the owner-only point file, which already holds the coordinates.
 """
 
 from __future__ import annotations

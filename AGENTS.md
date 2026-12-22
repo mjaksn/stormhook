@@ -11,25 +11,25 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early.** The service runs and answers `GET /health`, with a 503 while a source
-it polls is stale (named in `stale_sources`) or while an enabled trigger reads a source
-that cannot be polled; if polling or delivery ever stops, that answers 503 and the
-process exits with an error. It also counts the deliveries that have failed since the
-start, the callbacks that did not come in time and, if email is set up, the failure
-emails that could not be sent. At start it loads `config.toml` and `secrets.toml` from
-`--data-dir` (`stormhook/config.py`), refuses to run if either is invalid, and logs what
-is missing. Once a location and a contact address are set it polls NWS alerts for the
-point, waiting 30 seconds after each request (`stormhook/poller.py`), tracks each alert
-across its updates, and sends each transition an `nws.alerts` trigger reports to its
-target as the documented payload (`stormhook/delivery.py`). A trigger that expects a
-callback has its deliveries carry a callback URL, and `POST /callbacks/{token}` takes
-the call (`stormhook/callbacks.py`). If email is set up, it emails the owner when NWS
-alerts go stale and again when they are current, and when a callback is missed or
-reports a failure or a callback-expecting trigger's delivery fails
-(`stormhook/mail.py`); `stormhook --test-email`, or **Send a test email** on the
-settings page (`stormhook/ui/email_test.py`), checks the settings. While an enabled
-trigger reads the NWS forecast, it also looks the point up in `/points` and polls its
-gridpoint forecast every 15 minutes with `If-Modified-Since`
+**Status: early, released as 0.1.0.** The service runs and answers `GET /health`, with a
+503 while a source it polls is stale (named in `stale_sources`) or while an enabled
+trigger reads a source that cannot be polled; if polling or delivery ever stops, that
+answers 503 and the process exits with an error. It also counts the deliveries that have
+failed since the start, the callbacks that did not come in time and, if email is set up,
+the failure emails that could not be sent. At start it loads `config.toml` and
+`secrets.toml` from `--data-dir` (`stormhook/config.py`), refuses to run if either is
+invalid, and logs what is missing. Once a location and a contact address are set it
+polls NWS alerts for the point, waiting 30 seconds after each request
+(`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
+an `nws.alerts` trigger reports to its target as the documented payload
+(`stormhook/delivery.py`). A trigger that expects a callback has its deliveries carry a
+callback URL, and `POST /callbacks/{token}` takes the call (`stormhook/callbacks.py`).
+If email is set up, it emails the owner when NWS alerts go stale and again when they are
+current, and when a callback is missed or reports a failure or a callback-expecting
+trigger's delivery fails (`stormhook/mail.py`); `stormhook --test-email`, or **Send a
+test email** on the settings page (`stormhook/ui/email_test.py`), checks the settings.
+While an enabled trigger reads the NWS forecast, it also looks the point up in `/points`
+and polls its gridpoint forecast every 15 minutes with `If-Modified-Since`
 (`stormhook/forecast_poller.py`), tracks each daily low and high
 (`stormhook/sources/nws_forecast.py`), and delivers what `nws.forecast` triggers report
 the same way, with its own staleness email. While an enabled trigger reads the SPC
@@ -51,8 +51,10 @@ discussions are national, so they are kept as received. The table's Most Recent 
 link shows it in a dialog with Copy and Close. No other source is read. `docs/setup.md`
 walks through a Raspberry Pi install with Home Assistant, from the example files in
 `examples/`, which `tests/test_examples.py` keeps loadable. The research round is
-recorded in `docs/research/`. The decisions below describe what is to be built, not
-behaviour that exists; the Commands section covers what does.
+recorded in `docs/research/`. The decisions below are the design that 0.1.0 was built
+to. Where one is not built yet, as with the `speed` and `length` units, which are saved
+but not yet used, it still says what is to be built. The Commands section covers what
+was run.
 
 ## The one action
 
@@ -66,10 +68,10 @@ Assistant automation, which is where that complexity belongs.
 **One exception, and it is narrow: email about stormhook's own health.** stormhook
 sends email through a user-provided SMTP connection only to report that stormhook
 itself is failing: a callback that did not arrive or reported a failure, a delivery
-that could not be made, a source that has gone stale, and the follow-up when a late
-callback does arrive. Email is never a target, no trigger can choose it, and no
-weather data is ever reported by it. A request to let a trigger send email is a
-request to break this rule; say so.
+that could not be made for a trigger that expects a callback, a source that has gone
+stale, and the follow-up when a late callback does arrive. Email is never a target, no
+trigger can choose it, and no weather data is ever reported by it. A request to let a
+trigger send email is a request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -255,24 +257,24 @@ Two collisions to keep straight:
   be recognised. It never carries the configured coordinates: the receiver knows
   where home is. Units are US customary by default, with a per-trigger override.
   `docs/design/payload-and-config.md` holds the schema and the configuration model.
-- **Delivery is at least once.** A transition a trigger reports is saved with the alert
-  state before its first request, by target id and never by URL, and sent again after a
-  restart with the same `delivery.id`, which is how a receiver recognises a repeat. A
-  failed save does not hold it back, since a failing disk must not silence a warning; a
-  restart before a later save succeeds may then send it again under a new id. A request
-  is retried only when it fails (refused, timed out, or a 5xx, 408 or 429): three
-  attempts, at once and then after 30 and 90 seconds. Deliveries for one trigger, alert
-  and target go in order, and each such set at its own pace, so a target that does not
-  answer holds up no other. After a restart, saved deliveries wait for the first good
-  poll. A `started` known not to have reached its receiver (never tried, or refused at
-  every try before any of it was sent; the mark that tells is saved before each request,
-  since even an error status may come from a proxy that passed the request on) is held
-  while the feed has not just listed its alert, and dropped with what follows it, its
-  `ended` included, once the alert is over: a cancelled alert is otherwise still tracked
-  for one more poll. The same goes for one waiting between attempts when its alert's
-  `ended` is queued, or when its alert is over and the trigger reports no `ended`. One
-  that may have arrived is sent again before its `ended`. If the save before a request
-  fails too, a restart may then drop a `started` that did arrive.
+- **Delivery is at least once.** A transition a trigger reports is saved in its source's
+  state file before its first request, by target id and never by URL, and sent again
+  after a restart with the same `delivery.id`, which is how a receiver recognises a
+  repeat. A failed save does not hold it back, since a failing disk must not silence a
+  warning; a restart before a later save succeeds may then send it again under a new id.
+  A request is retried only when it fails (refused, timed out, or a 5xx, 408 or 429):
+  three attempts, at once and then after 30 and 90 seconds. Deliveries for one trigger,
+  alert and target go in order, and each such set at its own pace, so a target that does
+  not answer holds up no other. After a restart, saved deliveries wait for the first
+  good poll. A `started` known not to have reached its receiver (never tried, or refused
+  at every try before any of it was sent; the mark that tells is saved before each
+  request, since even an error status may come from a proxy that passed the request on)
+  is held while the feed has not just listed its alert, and dropped with what follows
+  it, its `ended` included, once the alert is over: a cancelled alert is otherwise still
+  tracked for one more poll. The same goes for one waiting between attempts when its
+  alert's `ended` is queued, or when its alert is over and the trigger reports no
+  `ended`. One that may have arrived is sent again before its `ended`. If the save
+  before a request fails too, a restart may then drop a `started` that did arrive.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it
@@ -436,18 +438,18 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-21 on Python 3.14.5. The same four were also run on Linux
+check were last run on 2026-12-22 on Python 3.14.5. The same four were also run on Linux
 in the 3.15.2 image on 2026-12-22. Both images were last rebuilt on 3.15.2 on 2026-12-19
 and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
 3.14.0 (Run on 3.14.0 only).
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 883 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 893 passed and none skipped on Linux in the 3.15.2 image |
+| Test | `pytest` | 884 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 894 passed and none skipped on Linux in the 3.15.2 image |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
-| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and alert state in the current directory; `--data-dir` names another |
+| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and saved state in the current directory; `--data-dir` names another |
 | Test email | `stormhook --test-email`, or `docker run --rm --volume stormhook-data:/data stormhook --test-email` | on 2026-12-18, both with `security = "none"` against a stand-in SMTP server (the image's on a Docker network, with the data directory bound to `/data`): sent, exit 0, no address printed |
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Distributions | `python scripts/build_dists.py`, after installing `requirements-build.lock` | on 2026-12-21, the sdist and the wheel built from it; the wheel installed with `requirements.lock` in a fresh environment ran `stormhook --version` from outside the checkout, with its templates and static files |
@@ -476,9 +478,9 @@ the image build on every pull request, so the release path is exercised before a
 needs it.
 
 Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
-the six direct runtime dependencies only; its first run here, in December 2026, did
-just that. The dev tools and every transitive pin move by hand, and a Dependabot bump
-needs `scripts/lock_hashes.py` run in the same pull request. `httpx2` pins `httpcore2`
+the direct runtime dependencies only; its first run here, in December 2026, did just
+that. The dev tools and every transitive pin move by hand, and a Dependabot bump needs
+`scripts/lock_hashes.py` run in the same pull request. `httpx2` pins `httpcore2`
 exactly, so a bump of one moves both pins in the same pull request.
 
 ## Testing
@@ -522,9 +524,16 @@ alerts', they check that each source's callbacks are timed and let go only by it
 polls and saves, and that the first poll times those of a source no poller reads,
 leaving any its outbox may still send. The service tests (`tests/test_service.py`) run
 stand-in sources, to check that one ending stops the others with its error and that
-closing reaches every source even when one fails. Async tests use anyio's pytest plugin,
-which comes with anyio; they check that the coordinates, the contact address and the
-API's URL never reach the log, on success or failure.
+closing reaches every source even when one fails. The forecast, outlook, probability and
+discussion tests (`tests/test_nws_forecast.py`, `tests/test_spc_outlook.py`,
+`tests/test_spc_probabilities.py`, `tests/test_spc_md.py`) build every response from
+invented values in the shape of a live one and serve it through `MockTransport`, as the
+alerts tests do. The UI tests (`tests/test_ui.py`) cover the login, the forms, the test
+button and the delivery history; `tests/test_latest.py` covers the status page's Latest
+line, and `tests/test_masked.py` checks that no trace of the configured point survives
+masking. Async tests use anyio's pytest plugin, which comes with anyio; they check that
+the coordinates, the contact address and the API's URL never reach the log, on success
+or failure.
 
 ## Secrets in code
 
@@ -533,7 +542,8 @@ Three pydantic behaviours each leak or destroy a secret, and each has a test:
 - `model_dump(mode="json")` turns every `SecretStr` into asterisks. Saving that would
   overwrite the real secret, so `config.save` dumps in python mode and unwraps them.
 - The text of a `ValidationError` includes the offending input. Never show one; build
-  the message from `errors(include_input=False)`, as `config.ConfigError` does.
+  the message from `errors(include_input=False)`, as `config._validate` does for
+  `config.ConfigError`.
 - Its URL types normalise, adding a trailing slash, so URLs stay plain strings checked
   by hand.
 

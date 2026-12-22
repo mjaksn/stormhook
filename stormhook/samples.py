@@ -125,7 +125,7 @@ def _forecast(
         celsius=celsius,
         valid_from=start,
         valid_to=start + timedelta(hours=6),
-        # The local date of the window's middle, as for a real value.
+        # The local date of the range's middle, as for a real value.
         local_date=_local_date(start + timedelta(hours=3), zone),
         forecast_updated_at=now,
         unit=unit,

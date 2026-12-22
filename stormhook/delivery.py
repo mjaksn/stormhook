@@ -1,9 +1,9 @@
 """Sending what triggers report to their targets.
 
-A transition a trigger reports becomes a :class:`Delivery`. The poller saves it in the
-alert state file before it is first sent, so a restart sends it again with the same
-``delivery.id`` rather than forgetting it: delivery is at least once, and the id is
-the receiver's way to recognise a repeat. The sender keeps the deliveries for one
+A transition a trigger reports becomes a :class:`Delivery`. Its source's poller saves it
+in that source's state file before it is first sent, so a restart sends it again with
+the same ``delivery.id`` rather than forgetting it: delivery is at least once, and the
+id is the receiver's way to recognise a repeat. The sender keeps the deliveries for one
 trigger, item and target in order and lets each go at its own pace, so one target that
 does not answer holds up nothing else.
 
@@ -93,11 +93,11 @@ _UNSENT = (
 
 
 class Opened(BaseModel):
-    """One alert a trigger has started, and where."""
+    """One item a trigger has started, and where."""
 
     target: str
     # Whether the trigger reported both ``started`` and ``ended`` when it started the
-    # alert: its target heard the start and waits for the end. Only then does it get
+    # item: its target heard the start and waits for the end. Only then does it get
     # the trigger's own early end, which to a receiver that hears only ends would be
     # an all-clear for a live warning.
     expects_end: bool
@@ -166,6 +166,17 @@ class Delivery(BaseModel):
     def unannounced(self) -> bool:
         """Whether this is a ``started`` known not to have reached its receiver."""
         return self.transition == "started" and not self.in_flight
+
+
+def dropped_why(lane: Iterable[Delivery]) -> str:
+    """Say why one lane's deliveries were dropped, for the log and the history.
+
+    A start is dropped with its ``ended`` either because the item itself ended or
+    because the trigger stopped reporting it to that target while it was in force.
+    """
+    if any(d.end_reason == "trigger_changed" for d in lane):
+        return "the trigger stopped reporting it there"
+    return "it ended"
 
 
 def body(
@@ -317,11 +328,10 @@ def plan(
     at, when the item ends, and with ``trigger_changed`` when the trigger stops
     reporting the item while it is in force: pointed at another target, disabled,
     removed, no longer watching the event, or the alert updated into an event it does
-    not watch. That early end goes only to a target that heard the start
-    and was set to hear the end when it did. So no ``ended`` goes out with no
-    ``started`` before it, and no target is left with a ``started`` that never ends.
-    Only the transitions a trigger reports are delivered; its memory follows the
-    others too.
+    not watch. That early end goes only to a target that heard the start and was set
+    to hear the end when it did. So no ``ended`` goes out with no ``started`` before
+    it, and no target is left with a ``started`` that never ends. Only the transitions
+    a trigger reports are delivered; its memory follows the others too.
 
     A forecast trigger also depends on ``now``, the time the poll was judged by, since
     an item enters its window as time passes, and on ``temperature_unit``, the default
@@ -611,15 +621,14 @@ class Sender:
 
         Called at each good poll, before :meth:`wake`. ``tracked`` holds the items in
         force, as they stand now, and ``listed`` the ids of those this response itself
-        shows in force. A queued
-        ``started`` known not to have reached its receiver, saved before a restart or
-        planned by a trigger catching up, is for an alert that may already be over:
-        cancelled while stormhook was down, say, and so still tracked until two
-        responses have left it out. So its lane is held while the item is neither
-        listed nor over. Once its ``ended`` is queued too, or the item is no longer
-        tracked, it is dropped with everything queued after it in the lane, rather
-        than sent late, followed at once by its end: an alarm for weather that is
-        over. Return what was dropped.
+        shows in force. A queued ``started`` known not to have reached its receiver,
+        saved before a restart or planned by a trigger catching up, is for an alert
+        that may already be over: cancelled while stormhook was down, say, and so still
+        tracked until two responses have left it out. So its lane is held while the
+        item is neither listed nor over. Once its ``ended`` is queued too, or the item
+        is no longer tracked, it is dropped with everything queued after it in the
+        lane, rather than sent late, followed at once by its end: an alarm for weather
+        that is over. Return what was dropped.
         """
         self._tracked = now = dict(tracked)
         listed = set(listed)
@@ -645,8 +654,12 @@ class Sender:
         dropped = [d for d in self._staged if d.id in drop]
         self._staged = [d for d in self._staged if d.id not in drop]
         self._forget(d.id for d in dropped)
+        why = {
+            lane: dropped_why(d for d in dropped if d.lane == lane)
+            for lane in {d.lane for d in dropped}
+        }
         for d in dropped:
-            self._record(d, "Not sent: it ended before its start could be sent", "skipped")
+            self._record(d, f"Not sent: {why[d.lane]} before its start could be sent", "skipped")
         return dropped
 
     def wake(self) -> None:
@@ -995,18 +1008,20 @@ class Sender:
                 return False
             end = len(lane) - 1
         dropped = {d.id for d in lane[: end + 1]}
+        why = dropped_why(lane[: end + 1])
         for d in lane[: end + 1]:
-            self._record(d, "Not sent: it ended before its start could be sent", "skipped")
+            self._record(d, f"Not sent: {why} before its start could be sent", "skipped")
         self._pending = [d for d in self._pending if d.id not in dropped]
         self._staged = [d for d in self._staged if d.id not in dropped]
         self._forget(dropped)
         log.warning(
-            "Dropped %d delivery(ies) for trigger %s, %s to target %s: it ended before"
-            " its start could be sent",
+            "Dropped %d delivery(ies) for trigger %s, %s to target %s: %s before its"
+            " start could be sent",
             len(dropped),
             delivery.trigger,
             delivery.item.id,
             delivery.target,
+            why,
         )
         await self._save()
         return True

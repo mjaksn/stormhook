@@ -254,5 +254,5 @@ def test_a_start_that_fails_inside_uvicorn_exits_with_an_error(
     monkeypatch.setattr("stormhook.__main__.create_app", build)
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path), "--port", "0"])
-    # uvicorn exits with its own status here; the check in main backs it up.
+    # uvicorn exits with its own status here; the check in serve backs it up.
     assert caught.value.code not in (0, None)

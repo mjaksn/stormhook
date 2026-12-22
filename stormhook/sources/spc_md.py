@@ -8,13 +8,12 @@ The SPC publishes no GeoJSON for discussions. Each is an SPC text product, AWIPS
 ``SWOMCD``, which the NWS API lists under product type ``SWO`` and location ``MCD``,
 at ``/products/types/SWO/locations/MCD``, and serves whole at ``/products/{id}``. Its
 text gives the discussion's number, what it concerns, the window it is valid for,
-often a probability that a watch will be issued, and its area
-as a ``LAT...LON`` block of points written ``LLLLOOOO``: latitude and longitude in
-hundredths of a degree, west longitude, with the leading 1 of 100 degrees or more left
-off. A discussion is an item while its area holds the point and its window has not
-closed. ``docs/research/spc.md`` quotes the lines read here; the exact wording of the
-watch probability line, the longitudes west of 100 W and the list's address were not
-confirmed live there.
+often a probability that a watch will be issued, and its area as a ``LAT...LON`` block
+of points written ``LLLLOOOO``: latitude and longitude in hundredths of a degree, west
+longitude, with the leading 1 of 100 degrees or more left off. A discussion is an item
+while its area holds the point and its window has not closed. ``docs/research/spc.md``
+quotes the lines read here; the exact wording of the watch probability line, the
+longitudes west of 100 W and the list's address were not confirmed live there.
 
 A discussion can be corrected: a new product under the same number. The newest product
 for a number decides, so a correction can move its area off the point, change its window

@@ -41,7 +41,8 @@ POINT_FILE = "nws-forecast.point"
 # The gridpoint is cached for an hour and updated a few times a day; asking every 15
 # minutes, with If-Modified-Since, sees an update soon after it is served.
 POLL_SECONDS = 15 * 60.0
-# The point's grid cell and time zone change about twice a year.
+# The NWS moves a point to another grid cell now and then, so it is looked up again
+# once a day.
 LOOKUP_SECONDS = 24 * 60 * 60.0
 # What the staleness email and the log call this source.
 NAME = "NWS forecasts"
@@ -171,7 +172,7 @@ class ForecastPoller(PolledSource):
         """Look the point up, and start afresh on its forecast if the cell is another.
 
         A lookup that fails while a gridpoint is ``known`` returns that one, since the
-        daily lookup only checks for a move that happens about twice a year, and is
+        daily lookup only checks for a move that happens now and then, and is
         tried again at the next poll. With none known, the failure is the poll's.
         """
         try:

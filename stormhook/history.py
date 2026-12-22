@@ -1,9 +1,9 @@
 """The delivery history: what was sent where, and how it went, for the settings UI.
 
 Each delivery's outcome is kept, newest first, up to :data:`LIMIT` of them, in
-``history.json`` in the data directory, so a restart (which every save in the UI
-causes) does not empty it. The file is owner-only: an entry names the item, and an
-alert's names the counties around the location. It never holds a target URL, a
+``history.json`` in the data directory, so a restart (which every save in the UI but a
+password's causes) does not empty it. The file is owner-only: an entry names the item,
+and an alert's names the counties around the location. It never holds a target URL, a
 callback token or a payload.
 
 A write that fails is logged and the history carries on in memory; it is a record for

@@ -5,12 +5,12 @@ Home Assistant automations. It assumes Docker is already installed on the Pi (se
 Docker's own instructions for Raspberry Pi OS) and that Home Assistant runs somewhere
 on the same network.
 
-stormhook has a settings page, served on the same port as everything else, where you
-set the location, the email, the targets and the triggers, test a target and see the
-delivery history. The settings live in two files, `config.toml`, which holds nothing
-private, and `secrets.toml`, which holds the location, the webhook URLs, the email
-login and the settings page's password hash. You can also write the files by hand,
-and `examples/` has a working pair to start from; step 2 is only for that.
+stormhook has a settings UI, served on the same port as everything else, where you set
+the location, the email, the targets and the triggers, test a trigger's target and see
+the delivery history. The settings live in two files, `config.toml`, which holds nothing
+private, and `secrets.toml`, which holds the location, the webhook URLs, the email login
+and the settings UI's password hash. You can also write the files by hand, and
+`examples/` has a working pair to start from; step 2 is only for that.
 
 ## 1. Get the image
 
@@ -49,7 +49,7 @@ the Pi 1, are not supported.
 
 ## 2. Write the configuration by hand (optional)
 
-Skip this step to set everything up on the settings page instead (step 4), and go
+Skip this step to set everything up in the settings UI instead (step 4), and go
 straight to step 3 with an empty volume. To start from the examples, copy them
 somewhere private and edit them. From a clone of the repository:
 
@@ -123,11 +123,11 @@ docker run --detach --name stormhook --restart unless-stopped \
   --publish 5002:5002 --volume stormhook-data:/data stormhook
 ```
 
-A save on the settings page applies at once: stormhook starts again with the new
+A save in the settings UI applies at once: stormhook starts again with the new
 settings by itself. After editing the files by hand instead, run the same loop again
 and then `docker restart stormhook`.
 
-## 4. Set a password for the settings page
+## 4. Set a password for the settings UI
 
 The first time it starts, stormhook writes a setup code to its log:
 
@@ -141,8 +141,9 @@ a password is set. The page is plain HTTP, so use it from your own network only;
 reach it from elsewhere, put it behind a reverse proxy that adds TLS.
 
 On the settings page, set the location and contact address first: nothing is polled
-until both are set. Then add a target for each Home Assistant automation, and the
-triggers that call them. Each trigger has a **Send a test** button (see step 5).
+until both are set. Then add a target for each Home Assistant automation on the targets
+page, and the triggers that call them on the triggers page. Each trigger has a **Send a
+test** button (see step 5).
 
 ## 5. Check it is working
 

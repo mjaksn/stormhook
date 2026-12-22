@@ -391,7 +391,7 @@ def _item(
         # No VTEC, as for a Special Weather Statement, or none in a form this reads
         # (an unexpected one is kept rather than lost): each message is its own item.
         # A cancellation is not one to start; the active feed has not been seen to
-        # list one, but nothing promises it will not.
+        # list one without VTEC, but nothing promises it will not.
         if p.get("messageType") == "Cancel":
             return None
         id_ = p["id"]
