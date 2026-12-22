@@ -5,12 +5,12 @@ Home Assistant automations. It assumes Docker is already installed on the Pi (se
 Docker's own instructions for Raspberry Pi OS) and that Home Assistant runs somewhere
 on the same network.
 
-stormhook has a settings page, served on the same port as everything else, where you
-set the location, the email, the targets and the triggers, test a target and see the
-delivery history. The settings live in two files, `config.toml`, which holds nothing
-private, and `secrets.toml`, which holds the location, the webhook URLs, the email
-login and the settings page's password hash. You can also write the files by hand,
-and `examples/` has a working pair to start from; step 2 is only for that.
+stormhook has a settings UI, served on the same port as everything else, where you set
+the location, the email, the targets and the triggers, test a trigger's target and see
+the delivery history. The settings live in two files, `config.toml`, which holds nothing
+private, and `secrets.toml`, which holds the location, the webhook URLs, the email login
+and the settings page's password hash. You can also write the files by hand, and
+`examples/` has a working pair to start from; step 2 is only for that.
 
 ## 1. Get the image
 

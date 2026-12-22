@@ -11,21 +11,20 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early, released as 0.1.0.** `CHANGELOG.md` lists what each release
-changed. The service loads and checks its configuration at
-start, answers a health check, polls NWS alerts for the configured point, and sends
-what each alert trigger reports to its target. While a trigger reads the NWS forecast,
-it also polls the point's gridpoint forecast and reports when a daily low or high
-crosses a threshold within the next hours, and while a trigger reads the SPC
-outlook, it reports when today's, tomorrow's or the day after's risk at the point
-reaches a level, or today's or tomorrow's tornado, wind or hail probability reaches a
-percent, and when an SPC mesoscale discussion covers the point. A settings page,
-behind a password, sets everything up, sends a test to a trigger's target, and lists
-the delivery history. If email is set up, it
-emails the owner when a source goes stale and when it is current again. A trigger can expect a
-callback from the receiving automation, and one that does not come in time or reports
-a failure is emailed. `AGENTS.md` records the design decisions so far, and
-`docs/research/` records what the data sources and Home Assistant actually do.
+**Status: early, released as 0.1.0.** `CHANGELOG.md` lists what each release changed.
+The service loads and checks its configuration at start, answers a health check, polls
+NWS alerts for the configured point, and sends what each alert trigger reports to its
+target. While a trigger reads the NWS forecast, it also polls the point's gridpoint
+forecast and reports when a daily low or high crosses a threshold within the next hours,
+and while a trigger reads the SPC outlook, it reports when today's, tomorrow's or the
+day after's risk at the point reaches a level, or today's or tomorrow's tornado, wind or
+hail probability reaches a percent, and when an SPC mesoscale discussion covers the
+point. A settings UI, behind a password, sets everything up, sends a test to a trigger's
+target, and lists the delivery history. If email is set up, stormhook emails the owner
+when a source goes stale and when it is current again. A trigger can expect a callback
+from the receiving automation, and one that does not come in time or reports a failure
+is emailed. `AGENTS.md` records the design decisions so far, and `docs/research/`
+records what the data sources and Home Assistant actually do.
 
 **stormhook is not an official warning system.** It reads the same public data the
 National Weather Service and the Storm Prediction Center publish, and it can miss,
@@ -49,7 +48,7 @@ renders in place. They draw the service as it is in `main`.
   changes into `started`, `updated` and `ended`.
 - [How a transition reaches its receiver, and the settings UI](https://github.com/mjaksn/stormhook/blob/main/docs/deliveries.md):
   the payload, retries and ordering, what a restart keeps, the callback, the failure
-  email, and the settings page: signing in, saving, and sending a test.
+  email, and the settings UI: signing in, saving, and sending a test.
 
 ## Running it
 
@@ -91,27 +90,27 @@ stormhook --test-email --data-dir .
 docker run --rm --volume stormhook-data:/data stormhook --test-email
 ```
 
-The settings page is at `/` on the same port. Until a password is set, it asks for
-the setup code stormhook logs at start. It serves plain HTTP, so keep it on a trusted
-network or behind a TLS proxy.
+The settings UI is on the same port. `/` is its status page, which shows each source's
+last good read, and `/settings` is the settings page. Until a password is set, every
+page leads to `/setup`, which asks for the setup code stormhook logs at start. The UI
+serves plain HTTP, so keep it on a trusted network or behind a TLS proxy.
 
-The configuration is two files in the data directory: `config.toml`, which holds
-nothing secret, and `secrets.toml`, which holds the location, webhook URLs, email
-credentials and the settings page's password hash. Neither has to exist for a first
-run, and the settings page writes both. The newest delivery outcomes are kept in
-`history.json` for its history page. The same directory holds
-`nws-alerts.json`, the alerts stormhook has already seen, so a restart does not report
-them again, and `nws-alerts.point`, the location it was kept for. Changing the location
-empties the alert state, and stormhook starts tracking afresh. The one exception is a
-start at which `nws-alerts.point` cannot be read: the state is kept, so after a move
-made at the same time the old location's alerts are reported ended. Each other source
-keeps the same pair of files, named `nws-forecast`, `spc-outlook` and `spc-md`, and they
-are emptied the same way. Every `.point` file holds the location, and
-`nws-forecast.point` also names the forecast grid cell it falls in, so all are written
-for the service's user only. A trigger that expects a callback needs
-`callbacks.base_url`, the address the receiver reaches stormhook at; the automation
-posts to the callback URL each delivery carries. The token in it is made with
-`callback.key`, created at the first start, and what is awaited is kept in
+The configuration is two files in the data directory: `config.toml`, which holds nothing
+secret, and `secrets.toml`, which holds the location, webhook URLs, email credentials
+and the settings page's password hash. Neither has to exist for a first run, and the
+settings page writes both. The newest delivery outcomes are kept in `history.json` for
+its history page. The same directory holds `nws-alerts.json`, the alerts stormhook has
+already seen, so a restart does not report them again, and `nws-alerts.point`, the
+location it was kept for. Changing the location empties the alert state, and stormhook
+starts tracking afresh. The one exception is a start at which `nws-alerts.point` cannot
+be read: the state is kept, so after a move made at the same time the old location's
+alerts are reported ended. Each other source keeps the same pair of files, named
+`nws-forecast`, `spc-outlook` and `spc-md`, and they are emptied the same way. Every
+`.point` file holds the location, and `nws-forecast.point` also names the forecast grid
+cell it falls in, so all are written for the service's user only. A trigger that expects
+a callback needs `callbacks.base_url`, the address the receiver reaches stormhook at;
+the automation posts to the callback URL each delivery carries. The token in it is made
+with `callback.key`, created at the first start, and what is awaited is kept in
 `callbacks.json`.
 
 `GET /health` answers `{"status": "ok", "version": "...", "stale_sources": []}` once
