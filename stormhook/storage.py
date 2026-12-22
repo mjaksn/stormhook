@@ -1,18 +1,24 @@
-"""Writing stormhook's own files: whole, atomically, and private when they need to be."""
+"""Writing stormhook's own files: whole, atomically, and private when they need to be.
+
+And reading them where a read can be refused for a moment.
+"""
 
 import contextlib
 import os
 import secrets
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 # Windows refuses to rename onto a file while anything else has it open: a virus
-# scanner reading what was just written, or a reader of stormhook's own. That lasts
-# milliseconds, so there the rename is tried again for a short while. POSIX renames
-# whatever is open, so a refusal there is a real one and is raised at once.
-RETRY_REPLACE = os.name == "nt"
-REPLACE_WAIT_SECONDS = 0.5
-_REPLACE_PAUSE_SECONDS = 0.005
+# scanner reading what was just written, or a reader of stormhook's own. It also
+# refuses to open a file for the moment a rename is replacing it. Either lasts
+# milliseconds, so there both are tried again for a short while. POSIX renames
+# whatever is open and reads through a rename, so a refusal there is a real one and
+# is raised at once.
+RETRY_REFUSED = os.name == "nt"
+REFUSED_WAIT_SECONDS = 0.5
+_REFUSED_PAUSE_SECONDS = 0.005
 
 
 def write_atomic(path: Path, text: str, *, private: bool) -> None:
@@ -37,19 +43,29 @@ def write_atomic(path: Path, text: str, *, private: bool) -> None:
     _sync_directory(path.parent)
 
 
+def read_bytes(path: Path) -> bytes:
+    """Read ``path`` whole, waiting out a refusal that lasts only a moment.
+
+    A missing file is not waited for: it is raised at once, as any other error is.
+    """
+    return _patiently(path.read_bytes)
+
+
 def _replace(temp: Path, path: Path) -> None:
-    if not RETRY_REPLACE:
-        os.replace(temp, path)
-        return
-    deadline = time.monotonic() + REPLACE_WAIT_SECONDS
+    _patiently(lambda: os.replace(temp, path))
+
+
+def _patiently[T](action: Callable[[], T]) -> T:
+    if not RETRY_REFUSED:
+        return action()
+    deadline = time.monotonic() + REFUSED_WAIT_SECONDS
     while True:
         try:
-            os.replace(temp, path)
-            return
+            return action()
         except PermissionError:
             if time.monotonic() >= deadline:
                 raise
-        time.sleep(_REPLACE_PAUSE_SECONDS)
+        time.sleep(_REFUSED_PAUSE_SECONDS)
 
 
 def _sync_directory(directory: Path) -> None:

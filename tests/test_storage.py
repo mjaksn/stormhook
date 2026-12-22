@@ -42,8 +42,8 @@ def test_a_rename_refused_for_good_is_given_up_on(
         tries.append(dst)
         raise PermissionError(errno.EACCES, "Access is denied")
 
-    monkeypatch.setattr(storage, "RETRY_REPLACE", True)
-    monkeypatch.setattr(storage, "REPLACE_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
+    monkeypatch.setattr(storage, "REFUSED_WAIT_SECONDS", 0.02)
     monkeypatch.setattr(os, "replace", refuse)
     with pytest.raises(PermissionError):
         storage.write_atomic(path, "new\n", private=True)
@@ -63,7 +63,7 @@ def test_a_refused_rename_is_not_tried_again_where_a_rename_ignores_open_files(
         raise PermissionError(errno.EACCES, "Permission denied")
 
     # As on POSIX, where a refusal is a real one: the directory cannot be written.
-    monkeypatch.setattr(storage, "RETRY_REPLACE", False)
+    monkeypatch.setattr(storage, "RETRY_REFUSED", False)
     monkeypatch.setattr(os, "replace", refuse)
     with pytest.raises(PermissionError):
         storage.write_atomic(path, "new\n", private=True)
@@ -81,9 +81,57 @@ def test_a_rename_that_fails_another_way_is_not_tried_again(
         tries.append(dst)
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(storage, "RETRY_REPLACE", True)
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
     monkeypatch.setattr(os, "replace", full)
     with pytest.raises(OSError, match="No space left"):
         storage.write_atomic(path, "new\n", private=True)
     assert len(tries) == 1
     assert temporary_files(tmp_path) == []
+
+
+def test_a_read_refused_for_good_is_given_up_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries: list[Path] = []
+
+    def refuse(self: Path) -> bytes:
+        tries.append(self)
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
+    monkeypatch.setattr(storage, "REFUSED_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    with pytest.raises(PermissionError):
+        storage.read_bytes(tmp_path / "state.json")
+    assert len(tries) > 1
+
+
+def test_a_refused_read_is_not_tried_again_where_a_rename_ignores_open_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries: list[Path] = []
+
+    def refuse(self: Path) -> bytes:
+        tries.append(self)
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", False)
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    with pytest.raises(PermissionError):
+        storage.read_bytes(tmp_path / "state.json")
+    assert len(tries) == 1
+
+
+def test_a_missing_file_is_not_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tries: list[Path] = []
+    real = Path.read_bytes
+
+    def counting(self: Path) -> bytes:
+        tries.append(self)
+        return real(self)
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    with pytest.raises(FileNotFoundError):
+        storage.read_bytes(tmp_path / "state.json")
+    assert len(tries) == 1

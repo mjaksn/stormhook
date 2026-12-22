@@ -1,5 +1,8 @@
+import ctypes
 import os
 import sys
+import threading
+from ctypes import wintypes
 from pathlib import Path
 
 import pytest
@@ -440,6 +443,41 @@ def test_spc_trigger_mistakes_are_refused(tmp_path: Path, old: str, new: str) ->
     assert CONFIG_TOML.count(old) == 1
     text = CONFIG_TOML.replace(old, new)
     assert "triggers." in str(error_for(write(tmp_path, config_text=text)))
+
+
+def hold_exclusively(path: Path, seconds: float) -> threading.Timer:
+    """Open ``path`` with no sharing, so nothing else can open it, and let go later."""
+    assert sys.platform == "win32"
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, open_existing = 0x80000000, 3
+    handle = kernel32.CreateFileW(str(path), generic_read, 0, None, open_existing, 0, None)
+    assert handle is not None and handle != ctypes.c_void_p(-1).value
+    release = threading.Timer(seconds, kernel32.CloseHandle, [handle])
+    release.start()
+    return release
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to open a file")
+def test_a_file_that_cannot_be_opened_for_a_moment_is_still_loaded(tmp_path: Path) -> None:
+    write(tmp_path)
+    # As Windows holds a file for the moment a save renames over it.
+    release = hold_exclusively(tmp_path / config.SECRETS_FILE, 0.02)
+    try:
+        settings = load(tmp_path)
+    finally:
+        release.join()
+    assert settings.target_url("ha-tornado") is not None
 
 
 def test_an_unreadable_file_is_a_config_error(tmp_path: Path) -> None:
