@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx2
@@ -26,6 +28,7 @@ from pydantic import AwareDatetime, TypeAdapter
 
 from stormhook import polled
 from stormhook.config import NwsForecastTrigger, Settings, Trigger
+from stormhook.masked import Part, as_text, guarded, mask
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource
 from stormhook.service import Service
 from stormhook.sources import nws_forecast
@@ -52,6 +55,16 @@ def has_unfinished(data_dir: Path, settings: Settings) -> bool:
 _NEWEST: TypeAdapter[AwareDatetime | None] = TypeAdapter(AwareDatetime | None)
 
 
+@dataclass(frozen=True)
+class ForecastRead:
+    """What the last good poll of the forecast brought.
+
+    ``new`` is False for a 304 or a copy older than the one held.
+    """
+
+    new: bool
+
+
 class ForecastPoller(PolledSource):
     """Keeps the forecast's lows and highs, and the triggers' view of them, up to date."""
 
@@ -68,6 +81,10 @@ class ForecastPoller(PolledSource):
     # file could name that cell: see extra_state.
     _newest_ahead = False
     _state_mark: str | None = None
+    # Set at each good poll, and kept through a failed one; None until the first.
+    last_read: ForecastRead | None = None
+    # The body of the newest forecast taken, masked as it was taken; empty until the first.
+    last_bodies: tuple[Part, ...] = ()
 
     def __init__(
         self,
@@ -243,6 +260,7 @@ class ForecastPoller(PolledSource):
             self._grid = None
             raise
         if fetched.body is None:
+            self.last_read = ForecastRead(new=False)
             return fetched.served
         skipped: list[str] = []
         current = nws_forecast.parse(fetched.body, zone=grid.zone, skipped=skipped)
@@ -253,6 +271,7 @@ class ForecastPoller(PolledSource):
         )
         if self._newest is not None and updated is not None and updated < self._newest:
             self.log.info("Ignored a copy of the NWS forecast older than the one held")
+            self.last_read = ForecastRead(new=False)
             return fetched.served
         if updated is not None:
             if updated != self._newest:
@@ -270,6 +289,26 @@ class ForecastPoller(PolledSource):
         self._current = current
         # Recorded only now, with the state that holds its forecast.
         self.keep_with_point(grid.url)
+        self.last_read = ForecastRead(new=True)
+        kept = guarded(
+            self.log,
+            lambda: (
+                Part(
+                    "Gridpoint forecast",
+                    self.trusted_now(),
+                    as_text(
+                        mask(
+                            fetched.body,
+                            latitude=self.latitude,
+                            longitude=self.longitude,
+                            grid_path=urlsplit(grid.url).path,
+                        )
+                    ),
+                ),
+            ),
+        )
+        if kept is not None:
+            self.last_bodies = kept
         return fetched.served
 
     def compare(self, now: datetime) -> Compared:

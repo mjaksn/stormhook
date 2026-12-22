@@ -137,8 +137,10 @@ def _issued(value: object) -> datetime:
 
 async def fetch_list(
     client: httpx2.AsyncClient, *, contact: str, deadline: float = 25.0
-) -> tuple[list[Listed], datetime | None]:
-    """Fetch the list of recent discussions, newest first, and the server's time.
+) -> tuple[list[Listed], datetime | None, object]:
+    """Fetch the list of recent discussions, newest first, the server's time and the body.
+
+    The body is the decoded response, for a poller that shows it.
 
     An entry whose id or time cannot be read is left out.
     """
@@ -155,7 +157,7 @@ async def fetch_list(
             out.append(Listed(product, _issued(entry["issuanceTime"])))
         except KeyError, TypeError, ValueError, OverflowError:
             continue
-    return out, served
+    return out, served, body
 
 
 async def fetch_text(

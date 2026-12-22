@@ -301,6 +301,20 @@ def _area(feature: Mapping[str, Any], what: str) -> Any:
     return geometry
 
 
+def highest(body: Mapping[str, Any]) -> Label | None:
+    """Return the highest category a parsed categorical file lists anywhere, if any.
+
+    It looks at every feature, wherever its area is, so it says how bad the outlook
+    is somewhere, not at the point. The caller has parsed the file whole already.
+    """
+    best: Label | None = None
+    for feature in body["features"]:
+        label = _label(feature["properties"])
+        if label is not None and (best is None or LEVELS[label][0] > LEVELS[best][0]):
+            best = label
+    return best
+
+
 def parse(
     body: Mapping[str, Any], day: OutlookDay, *, latitude: float, longitude: float
 ) -> OutlookItem:

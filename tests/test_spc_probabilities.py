@@ -391,6 +391,15 @@ async def test_only_the_hazards_a_trigger_reads_are_fetched(data_dir: Path, targ
     (sent,) = target.bodies
     assert sent["item"]["id"] == "tornado/2026-12-06T12:00Z"
     assert sent["item"]["probability"] == {"percent": 10, "conditional_intensity": None}
+    assert [p.label for p in poller.last_bodies] == [
+        "Day 1 categorical",
+        "Day 1 tornado",
+        "Day 1 tornado intensity",
+        "Day 2 categorical",
+        "Day 2 tornado",
+        "Day 2 tornado intensity",
+        "Day 3 categorical",
+    ]
 
 
 @pytest.mark.anyio

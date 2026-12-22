@@ -23,6 +23,7 @@ from stormhook.poller import (
     POLL_SECONDS,
     STATE_FILE,
     AlertsPoller,
+    AlertsRead,
 )
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError, parse
@@ -455,6 +456,82 @@ async def test_a_failed_fetch_changes_nothing(
     for private in ("35.2226", "97.4395", CONTACT, "api.weather.gov"):
         assert private not in caplog.text
         assert private not in reason
+
+
+@pytest.mark.anyio
+async def test_the_alerts_poller_keeps_its_last_read(data_dir: Path, feed: Feed) -> None:
+    feed.queue(collection(feature([TOR]), feature([TOR], message="other")))
+    feed.fail()
+    poller = poller_for(data_dir, feed)
+    assert poller.last_read is None
+    await poller.poll_once()
+    assert poller.last_read == AlertsRead(listed=2)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == AlertsRead(listed=2)
+
+
+@pytest.mark.anyio
+async def test_the_alerts_poller_keeps_its_last_body(data_dir: Path, feed: Feed) -> None:
+    body = collection(feature([TOR]))
+    body["title"] = "Current watches, warnings, and advisories for 35.2226 N, 97.4395 W"
+    feed.queue(body)
+    feed.fail()
+    poller = poller_for(data_dir, feed)
+    assert not poller.last_bodies
+    await poller.poll_once()
+    (part,) = poller.last_bodies
+    assert (part.label, part.fetched_at) == ("Active alerts", NOW)
+    assert "Current watches, warnings, and advisories for [point] N, [point] W" in part.text
+    assert "Tornado Warning issued by NWS Example" in part.text
+    for private in ("35.2226", "97.4395"):
+        assert private not in part.text
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == (part,)
+
+
+@pytest.mark.anyio
+async def test_a_body_that_cannot_be_shown_still_delivers_started(
+    data_dir: Path, feed: Feed, caplog: pytest.LogCaptureFixture
+) -> None:
+    alert = feature([TOR])
+    alert["properties"]["parameters"]["odd"] = float("nan")
+    body = json.dumps(collection(alert), allow_nan=True)
+    feed.responses.append(lambda request: httpx2.Response(200, content=body))
+    poller = poller_for(data_dir, feed)
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert [c.transition for c in changes] == ["started"]
+    assert [d.transition for d in poller.sender.pending] == ["started"]
+    assert poller.last_read == AlertsRead(listed=1)
+    assert poller.last_success == NOW
+    assert "ValueError" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_capture_that_raises_never_costs_a_delivery(
+    data_dir: Path,
+    feed: Feed,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise RecursionError("35.2226 and 97.4395")
+
+    monkeypatch.setattr("stormhook.poller.mask", refuse)
+    feed.queue(collection(feature([TOR])))
+    poller = poller_for(data_dir, feed)
+    changes = await poller.poll_once()
+    await poller.aclose()
+    assert [c.transition for c in changes] == ["started"]
+    assert [d.transition for d in poller.sender.pending] == ["started"]
+    assert poller.last_bodies == ()
+    assert "RecursionError" in caplog.text
+    for private in ("35.2226", "97.4395"):
+        assert private not in caplog.text
 
 
 @pytest.mark.anyio

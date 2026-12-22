@@ -429,6 +429,17 @@ async def test_health_and_static_files_need_no_login(data_dir: Path) -> None:
         assert script.status_code == 200 and len(script.content) == 52_182
 
 
+@pytest.mark.anyio
+async def test_every_page_names_the_icon_and_it_is_served(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        page = (await client.get("/setup")).text
+        assert '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">' in page
+        icon = await client.get("/static/favicon.svg")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"].startswith("image/svg+xml")
+        assert icon.content.startswith(b"<svg")
+
+
 # Settings
 
 
@@ -1676,12 +1687,19 @@ def test_the_status_page_gives_a_source_s_own_last_good_read(data_dir: Path) -> 
 
     stale_since = NOW - timedelta(hours=5)
     outlook = SimpleNamespace(
-        source="spc.outlook", stale=True, last_success=NOW, last_good=lambda: stale_since
+        source="spc.outlook",
+        stale=True,
+        last_success=NOW,
+        last_good=lambda: stale_since,
+        items={},
+        last_read=None,
     )
-    alerts = SimpleNamespace(source="nws.alerts", stale=False, last_success=NOW)
+    alerts = SimpleNamespace(
+        source="nws.alerts", stale=False, last_success=NOW, items={}, last_read=None
+    )
     ui = ui_for(data_dir)
     ui.service = SimpleNamespace(sources=[outlook, alerts])  # type: ignore[assignment]
-    rows = {row["name"]: row["last"] for row in _sources(ui)}
+    rows = {row["name"]: row["last"] for row in _sources(ui, "F", NOW)}
     assert rows == {"spc.outlook": stale_since, "nws.alerts": NOW}
 
 
@@ -1726,3 +1744,219 @@ async def test_a_history_write_under_way_at_shutdown_never_lands_after_the_last(
         await asyncio.sleep(0.01)
     assert "Tornado Warning 2" in landed[-1]
     assert History(tmp_path).entries[0].about == "Tornado Warning 2"
+
+
+def alerts_stand_in(event: str) -> Any:
+    from types import SimpleNamespace
+
+    from stormhook.poller import AlertsRead
+    from stormhook.sources.nws_alerts import AlertItem, Tags
+
+    item = AlertItem(
+        id="a1",
+        event=event,
+        significance="warning",
+        headline=None,
+        severity=None,
+        urgency=None,
+        certainty=None,
+        issued_at=NOW,
+        expires_at=NOW + timedelta(hours=9),
+        ends_at=NOW + timedelta(hours=1),
+        office=None,
+        area="Example County",
+        description=None,
+        instruction=None,
+        tags=Tags(),
+        vtec_action=None,
+        message_id="a1",
+        url=None,
+    )
+    return SimpleNamespace(
+        source="nws.alerts",
+        stale=False,
+        last_success=NOW,
+        items={item.id: item},
+        last_read=AlertsRead(listed=1),
+    )
+
+
+def stand_in_service(*sources: Any) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        sources=list(sources),
+        failed_deliveries=0,
+        callbacks=SimpleNamespace(missed=0),
+        mailer=None,
+    )
+
+
+@pytest.mark.anyio
+async def test_the_status_page_shows_each_sources_latest_line(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("Tornado Warning"))
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            page = (await client.get(path)).text
+            assert "<th>Latest</th>" in page
+            assert "The feed listed 1 alert for the point." in page
+            assert "In force: Tornado Warning until" in page
+
+
+@pytest.mark.anyio
+async def test_the_latest_line_is_escaped(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("<b>Bold</b>"))
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            page = (await client.get(path)).text
+            assert "&lt;b&gt;Bold&lt;/b&gt;" in page
+            assert "<b>Bold</b>" not in page
+
+
+@pytest.mark.anyio
+async def test_the_status_page_never_shows_an_alert_s_area(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("Tornado Warning"))
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            assert "Example County" not in (await client.get(path)).text
+
+
+class _BrokenItems:
+    source = "nws.alerts"
+    stale = False
+    last_success = NOW
+    last_read = None
+
+    @property
+    def items(self) -> dict[str, Any]:
+        raise ValueError("secret detail")
+
+
+@pytest.mark.anyio
+async def test_a_line_that_cannot_be_worded_does_not_break_the_table(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(_BrokenItems())
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert "This line could not be worded." in response.text
+    assert "ValueError" in caplog.text
+    assert "secret detail" not in caplog.text
+
+
+# The Most Recent Data column and dialog
+
+
+def with_bodies(source: Any, *parts: Any) -> Any:
+    source.last_bodies = tuple(parts)
+    return source
+
+
+def a_part(label: str, text: str) -> Any:
+    from stormhook.masked import Part
+
+    return Part(label=label, fetched_at=NOW, text=text)
+
+
+@pytest.mark.anyio
+async def test_each_source_row_links_to_its_most_recent_data(data_dir: Path) -> None:
+    with_parts = with_bodies(alerts_stand_in("Tornado Warning"), a_part("Alerts", "{}"))
+    without = alerts_stand_in("Flood Watch")
+    without.source = "nws.forecast"
+    without.last_bodies = ()
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(with_parts, without)
+    async for client, _ in signed_in(ui):
+        for path in ("/", "/status/sources"):
+            page = (await client.get(path)).text
+            assert (
+                '<a href="/status/sources/nws.alerts/data" class="data-link">Most Recent Data</a>'
+                in page
+            )
+            assert page.count("Most Recent Data</a>") == 1
+            assert page.count("Nothing fetched yet.") == 1
+
+
+@pytest.mark.anyio
+async def test_the_data_fragment_shows_each_part(data_dir: Path) -> None:
+    source = with_bodies(
+        alerts_stand_in("Tornado Warning"),
+        a_part("Alerts", "first text"),
+        a_part("Gridpoint forecast", "second text"),
+    )
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(source)
+    async for client, _ in signed_in(ui):
+        response = await client.get("/status/sources/nws.alerts/data")
+        assert response.status_code == 200
+        text = response.text
+        assert "Alerts" in text
+        assert "Gridpoint forecast" in text
+        assert "<pre>first text</pre>" in text
+        assert "<pre>second text</pre>" in text
+        assert f"{NOW:%a %H:%M} {NOW:%Z}" in text
+        assert text.count("<pre>") == 2
+
+
+@pytest.mark.anyio
+async def test_the_data_fragment_says_when_nothing_was_fetched(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(with_bodies(alerts_stand_in("Tornado Warning")))
+    async for client, _ in signed_in(ui):
+        response = await client.get("/status/sources/nws.alerts/data")
+        assert response.status_code == 200
+        assert "<p>Nothing fetched yet.</p>" in response.text
+        assert "<pre>" not in response.text
+
+
+@pytest.mark.anyio
+async def test_the_data_fragment_is_escaped(data_dir: Path) -> None:
+    source = with_bodies(
+        alerts_stand_in("Tornado Warning"),
+        a_part("<i>Label</i>", "bad </pre><script>alert(1)</script>"),
+    )
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(source)
+    async for client, _ in signed_in(ui):
+        text = (await client.get("/status/sources/nws.alerts/data")).text
+        assert "<script>" not in text
+        assert "<i>" not in text
+        assert "&lt;/pre&gt;&lt;script&gt;" in text
+        assert text.count("</pre>") == 1
+
+
+@pytest.mark.anyio
+async def test_the_data_route_needs_a_session_and_a_known_source(data_dir: Path) -> None:
+    source = with_bodies(alerts_stand_in("Tornado Warning"), a_part("Alerts", "text"))
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(source)
+    async with client_for(ui) as anonymous:
+        assert (await anonymous.get("/status/sources/nws.alerts/data")).status_code == 403
+    async for client, _ in signed_in(ui):
+        assert (await client.get("/status/sources/nws.alerts/data")).status_code == 200
+        assert (await client.get("/status/sources/nope/data")).status_code == 404
+        ui.service = None
+        assert (await client.get("/status/sources/nws.alerts/data")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_the_dialog_is_outside_the_refreshing_table(data_dir: Path) -> None:
+    ui = ui_for(data_dir)
+    ui.service = stand_in_service(alerts_stand_in("Tornado Warning"))
+    async for client, _ in signed_in(ui):
+        page = (await client.get("/")).text
+        table = page.index('hx-get="/status/sources"')
+        table_end = page.index("</table>", table)
+        dialog = page.index('id="data-dialog"')
+        assert not table < dialog < table_end
+        assert '<script src="/static/data.js" defer></script>' in page
+        script = await client.get("/static/data.js")
+        assert script.status_code == 200
+        assert "data-link" in script.text

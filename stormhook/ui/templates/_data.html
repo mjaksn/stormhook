@@ -1,0 +1,9 @@
+{% if not parts %}
+<p>Nothing fetched yet.</p>
+{% endif %}
+{% for p in parts %}
+<section class="data-part">
+  <h3>{{ p.label }} <span class="muted">fetched {{ p.time }}</span></h3>
+  <pre>{{ p.text }}</pre>
+</section>
+{% endfor %}

@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from pydantic import TypeAdapter, ValidationError
 from stormhook import mail
 from stormhook.config import Settings
 from stormhook.delivery import Delivery, Sender, Sent, plan
+from stormhook.masked import Part, as_text, guarded, mask
 from stormhook.service import Service, run_together
 from stormhook.sources import nws_alerts
 from stormhook.sources.nws_alerts import AlertItem, FetchError
@@ -47,6 +49,14 @@ DEADLINE_SECONDS = 25.0
 WATCH_SECONDS = 30.0
 
 log = logging.getLogger("stormhook.nws_alerts")
+
+
+@dataclass(frozen=True)
+class AlertsRead:
+    """What the last good poll of the alerts feed held."""
+
+    listed: int
+
 
 _SENT: TypeAdapter[Sent] = TypeAdapter(Sent)
 
@@ -139,6 +149,9 @@ class AlertsPoller:
         self.missing: dict[str, int] = {}
         self.returning: set[str] = set()
         self.last_success: datetime | None = None
+        self.last_read: AlertsRead | None = None
+        # The same read's body, masked as it was taken; empty until the first.
+        self.last_bodies: tuple[Part, ...] = ()
         self._point = f"{location.latitude:.4f},{location.longitude:.4f}"
         self._point_recorded = True
         self._point_warned = False
@@ -253,6 +266,7 @@ class AlertsPoller:
         self.items, self.missing, self.ended = result.tracked, result.missing, result.ended
         self.returning, self.waiting = result.returning, result.waiting
         self.last_success = now
+        self.last_read = AlertsRead(listed=len(body["features"]))
         self._fresh_at = self._monotonic()
         triggers = self._settings.config.triggers
         deliveries, sent = plan(
@@ -262,6 +276,19 @@ class AlertsPoller:
             self._unsaved = True
         self.sent = sent
         self.sender.add(deliveries)
+        # Last of the planning, and guarded: a copy for display never fails a poll.
+        kept = guarded(
+            log,
+            lambda: (
+                Part(
+                    "Active alerts",
+                    now,
+                    as_text(mask(body, latitude=self._latitude, longitude=self._longitude)),
+                ),
+            ),
+        )
+        if kept is not None:
+            self.last_bodies = kept
         if not self._callbacks_started:
             # What was waited for before a restart, timed by the clock just checked
             # against the API's, and before anything is sent. Once only, and never in

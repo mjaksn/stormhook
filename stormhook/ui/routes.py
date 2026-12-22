@@ -12,9 +12,9 @@ import asyncio
 import ipaddress
 import logging
 from collections.abc import Mapping
-from datetime import datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -27,6 +27,7 @@ from starlette.types import Message
 from stormhook import __version__, config
 from stormhook.config import Settings
 from stormhook.ui import UiContext, auth, forms
+from stormhook.ui.latest import latest_line, local_time
 
 log = logging.getLogger("stormhook.ui")
 
@@ -369,10 +370,11 @@ def _zone(ui: UiContext) -> tzinfo | None:
     return None
 
 
-def _sources(ui: UiContext) -> list[dict[str, Any]]:
+def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict[str, Any]]:
     service = ui.service
     if service is None:
         return []
+    zone = _zone(ui)
     rows = []
     for source in service.sources:
         # The poller's own last good read, which for the SPC outlooks is the oldest
@@ -381,7 +383,22 @@ def _sources(ui: UiContext) -> list[dict[str, Any]]:
         last: datetime | None = (
             last_good() if callable(last_good) else getattr(source, "last_success", None)
         )
-        rows.append({"name": source.source, "stale": source.stale, "last": last})
+        try:
+            latest = latest_line(source, zone=zone, unit=unit, now=now)
+        except Exception as e:
+            # One source's line must not take the table down. Its text may hold the
+            # point, so only the type is logged.
+            log.warning("Wording %s's latest line failed (%s)", source.source, type(e).__name__)
+            latest = "This line could not be worded."
+        rows.append(
+            {
+                "name": source.source,
+                "stale": source.stale,
+                "last": last,
+                "latest": latest,
+                "has_data": bool(getattr(source, "last_bodies", ())),
+            }
+        )
     return sorted(rows, key=lambda row: row["name"])
 
 
@@ -405,7 +422,7 @@ async def status_page(request: Request) -> Response:
         {
             "nav": "status",
             "polling": service is not None,
-            "sources": _sources(ui),
+            "sources": _sources(ui, settings.config.units.temperature, datetime.now(UTC)),
             "counts": counts,
             "missing": settings.problems(),
             "triggers": len(settings.config.triggers),
@@ -421,7 +438,30 @@ async def status_sources(request: Request) -> Response:
     settings = _load(request)
     if not _signed_in(request, settings):
         return Response(status_code=403)
-    return _page(request, "_sources.html", {"sources": _sources(_ui(request))})
+    return _page(
+        request,
+        "_sources.html",
+        {"sources": _sources(_ui(request), settings.config.units.temperature, datetime.now(UTC))},
+    )
+
+
+@router.get("/status/sources/{source}/data", response_class=HTMLResponse)
+async def status_source_data(request: Request, source: str) -> Response:
+    """Show the masked text of one source's last good read, for the dialog."""
+    settings = _load(request)
+    _signed_in_or_403(request, settings)
+    ui = _ui(request)
+    found = None
+    if ui.service is not None:
+        found = next((s for s in ui.service.sources if s.source == source), None)
+    if found is None:
+        raise HTTPException(404, "No such source.")
+    zone = _zone(ui)
+    parts = [
+        {"label": p.label, "time": local_time(p.fetched_at, zone), "text": p.text}
+        for p in getattr(found, "last_bodies", ())
+    ]
+    return _page(request, "_data.html", {"parts": parts})
 
 
 # Settings

@@ -4,6 +4,7 @@ Every file is built here from invented polygons in the shape of a live one (seen
 2026-12-04), served through httpx2's MockTransport. No test touches the network.
 """
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -29,7 +30,7 @@ from stormhook.sources.spc_outlook import (
     newest,
     parse,
 )
-from stormhook.spc_poller import POINT_FILE, STATE_FILE, SpcOutlookPoller
+from stormhook.spc_poller import POINT_FILE, STATE_FILE, OutlookRead, SpcOutlookPoller
 
 LATITUDE, LONGITUDE = 35.2226, -97.4395
 CONTACT = "someone@example.com"
@@ -482,8 +483,10 @@ def files(day2: dict[str, Any] | None = None) -> dict[int, dict[str, Any]]:
     }
 
 
-def poller_for(data_dir: Path, spc: Spc, target: Target) -> SpcOutlookPoller:
-    service = Service(config.load(data_dir), data_dir, clock=lambda: NOW, callback_key=b"k" * 32)
+def poller_for(
+    data_dir: Path, spc: Spc, target: Target, now: Callable[[], datetime] = lambda: NOW
+) -> SpcOutlookPoller:
+    service = Service(config.load(data_dir), data_dir, clock=now, callback_key=b"k" * 32)
     return SpcOutlookPoller(
         config.load(data_dir),
         data_dir,
@@ -535,6 +538,60 @@ async def test_unchanged_files_are_asked_for_with_their_etag(
     assert all(r.headers.get("If-None-Match") for r in second)
     # The time zone is looked up once a day, not every poll.
     assert sum(r.url.host == "api.weather.gov" for r in spc.requests) == 1
+
+
+@pytest.mark.anyio
+async def test_the_outlook_poller_keeps_its_last_read(data_dir: Path, target: Target) -> None:
+    # Day 1 holds a Moderate area far from the point, above the Marginal one at it.
+    issue, expire = "202612051630", "202612061200"
+    day1 = outlook(
+        feature("MRGL", 3, 8.0, issue=issue, expire=expire),
+        feature("MDT", 6, 1.0, issue=issue, expire=expire, lon=LONGITUDE + 20),
+    )
+    spc = Spc({**files(), 1: day1})
+    poller = poller_for(data_dir, spc, target)
+    assert poller.last_read is None
+    await poller.poll_once()
+    first = poller.last_read
+    assert first == OutlookRead(
+        files=3,
+        changed=3,
+        highest={1: "MDT", 2: "ENH", 3: "TSTM"},
+    )
+    await poller.poll_once()
+    assert first is not None
+    assert poller.last_read == OutlookRead(files=3, changed=0, highest=first.highest)
+    kept = poller.last_read
+    spc.fail.add(3)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == kept
+
+
+@pytest.mark.anyio
+async def test_the_outlook_poller_keeps_each_file_held(data_dir: Path, target: Target) -> None:
+    clock = [NOW]
+    spc = Spc(files())
+    poller = poller_for(data_dir, spc, target, now=lambda: clock[0])
+    assert not poller.last_bodies
+    await poller.poll_once()
+    parts = poller.last_bodies
+    assert [(p.label, p.fetched_at) for p in parts] == [
+        ("Day 1 categorical", NOW),
+        ("Day 2 categorical", NOW),
+        ("Day 3 categorical", NOW),
+    ]
+    assert json.loads(parts[0].text) == spc.files[1]
+    # Every file answers 304: each part keeps the time of its 200.
+    clock[0] = NOW + timedelta(minutes=5)
+    await poller.poll_once()
+    assert poller.last_bodies == parts
+    spc.fail.add(3)
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == parts
 
 
 @pytest.mark.anyio

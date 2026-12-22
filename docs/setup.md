@@ -166,6 +166,15 @@ curl http://localhost:5002/health
 address), or `polling stopped` (stormhook then exits, and the restart policy starts it
 again). Docker also shows the container as unhealthy while `/health` answers 503.
 
+The status page, `/` after signing in, has a sources table. Each source has a Latest
+line saying what its last good read held and what applies to your location, in your
+time zone (UTC until one is known) and temperature unit. Before a source's first read
+after a start, the line says so and gives what was kept. The Most Recent Data link
+beside it opens the full text of that last read in a window, with Copy and Close. Your
+coordinates and your forecast grid cell show there as `[point]`, and the text is kept in
+memory only, so it is empty again after a restart. The alerts still name the counties
+and areas around your location, so check the text before you share it.
+
 To check the email settings, use **Send a test email** on the settings page once they
 are saved; it shows beside the button whether the email went. The same check runs from
 the command line:

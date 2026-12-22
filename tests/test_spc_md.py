@@ -20,7 +20,7 @@ from test_mail import Recorder
 from stormhook import config
 from stormhook.__main__ import make_service
 from stormhook.delivery import plan
-from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, SpcMdPoller
+from stormhook.md_poller import STATE_FILE, TEXT_FETCHES, MdRead, SpcMdPoller
 from stormhook.service import Service
 from stormhook.sources import spc_md
 from stormhook.sources.nws_alerts import FetchError
@@ -397,6 +397,54 @@ async def test_a_poll_delivers_a_discussion_covering_the_point(
     for secret in ("35.2226", "-97.4395", CONTACT, HOOK_ID):
         assert secret not in state
         assert secret not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_md_poller_keeps_its_last_read(data_dir: Path, target: Target) -> None:
+    api = Api(products())
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = poller_for(data_dir, handler, target)
+    assert poller.last_read is None
+    await poller.poll_once()
+    # Three listed, two of them recent, both read, and one of those covers the point.
+    assert poller.last_read == MdRead(listed=3, recent=2, read=2)
+    down[0] = True
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_read == MdRead(listed=3, recent=2, read=2)
+
+
+@pytest.mark.anyio
+async def test_the_md_poller_keeps_the_list_and_each_text(data_dir: Path, target: Target) -> None:
+    api = Api(products())
+    down = [False]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503) if down[0] else api(request)
+
+    poller = poller_for(data_dir, handler, target)
+    assert not poller.last_bodies
+    await poller.poll_once()
+    parts = poller.last_bodies
+    # The old product is listed but not read, so it has no part of its own.
+    assert [(p.label, p.fetched_at) for p in parts] == [
+        ("Discussion list", NOW),
+        ("MD 2483", NOW),
+        ("MD 2484", NOW),
+    ]
+    assert "aaaa-0003" in parts[0].text
+    assert parts[1].text == api.products["aaaa-0002"][1]
+    assert parts[2].text == api.products["aaaa-0001"][1]
+    down[0] = True
+    with pytest.raises(FetchError):
+        await poller.poll_once()
+    await poller.aclose()
+    assert poller.last_bodies == parts
 
 
 @pytest.mark.anyio
@@ -1018,9 +1066,11 @@ async def test_the_list_gives_the_servers_time_with_a_cached_copys_age() -> None
         return response
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(cached)) as client:
-        listed, served = await spc_md.fetch_list(client, contact=CONTACT)
+        listed, served, body = await spc_md.fetch_list(client, contact=CONTACT)
     assert len(listed) == len(api.products)
     assert served == datetime(2026, 12, 4, 0, 30, tzinfo=UTC)
+    assert isinstance(body, dict)
+    assert len(body["@graph"]) == len(api.products)
 
 
 @pytest.mark.anyio
