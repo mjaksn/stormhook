@@ -445,7 +445,7 @@ and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 893 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 901 passed and 2 skipped on Linux in the 3.15.2 image (the checks that Windows retries a refused rename and a refused read) |
+| Test | `pytest` | 894 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 902 passed and 2 skipped on Linux in the 3.15.2 image (the checks that Windows retries a refused rename and a refused read) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
