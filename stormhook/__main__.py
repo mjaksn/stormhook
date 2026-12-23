@@ -18,6 +18,7 @@ from stormhook.md_poller import SpcMdPoller
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service
 from stormhook.spc_poller import SpcOutlookPoller
+from stormhook.storage import remove_stale
 from stormhook.ui import SetupState, UiContext
 from stormhook.ui.auth import Throttle, new_setup_code, session_key
 
@@ -83,6 +84,32 @@ def load_settings(directory: Path) -> config.Settings:
     return settings
 
 
+def remove_leftovers(directory: Path) -> None:
+    """Remove the temporary files earlier writes left, and log how many, never which."""
+    try:
+        removed, stuck = remove_stale(directory)
+    except OSError as e:
+        # Its text names the directory; its type says enough.
+        log.warning(
+            "Could not look for temporary files an earlier write left behind (%s)",
+            type(e).__name__,
+        )
+        return
+    if removed:
+        log.info(
+            "Removed %d temporary %s an earlier write left behind",
+            removed,
+            "file" if removed == 1 else "files",
+        )
+    if stuck:
+        log.warning(
+            "Could not remove %d temporary %s an earlier write left behind; each may "
+            "hold a copy of what was being saved, secrets included",
+            stuck,
+            "file" if stuck == 1 else "files",
+        )
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse the command line, load the configuration and serve in the foreground.
 
@@ -99,6 +126,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"stormhook: {e}")
     if args.test_email:
         sys.exit(send_test_email(settings))
+    # After the test email's exit: that runs beside a stormhook that is serving, whose
+    # writes are not its to judge.
+    remove_leftovers(args.data_dir)
     try:
         key = load_key(args.data_dir)
     except CallbackKeyError as e:

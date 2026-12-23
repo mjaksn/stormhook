@@ -36,7 +36,7 @@ from pydantic import (
     model_validator,
 )
 
-from stormhook.storage import write_atomic
+from stormhook.storage import read_bytes, write_atomic
 
 CONFIG_FILE = "config.toml"
 SECRETS_FILE = "secrets.toml"
@@ -437,7 +437,7 @@ def save(directory: Path, settings: Settings) -> None:
 
 def _read(path: Path) -> dict[str, Any]:
     try:
-        text = path.read_bytes().decode("utf-8")
+        text = read_bytes(path).decode("utf-8")
     except FileNotFoundError:
         return {}
     except OSError as e:

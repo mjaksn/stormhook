@@ -40,7 +40,8 @@ flowchart TD
   T -->|yes| TE["send_test_email(): compose a test failure email<br/>and send it once with the saved settings"]
   TE -->|sent| TE0(["print 'Sent a test email to the address in secrets.toml.', exit 0"])
   TE -->|"email not set up, or the send failed"| TE1(["exit 1 with 'stormhook: email is not set up ...',<br/>or the error's type and a hint,<br/>such as 'the server refused the username or password'"])
-  T -->|no| K["load_key(): read callback.key, or make a 32-byte key and write it<br/>owner-only. A write that fails is a warning, and the key lasts this run only"]
+  T -->|no| RL["remove_leftovers(): remove the temporary files an earlier write left in the data directory,<br/>those written more than a minute from now, and log how many. One that cannot be removed,<br/>or a directory that cannot be listed, is a warning"]
+  RL --> K["load_key(): read callback.key, or make a 32-byte key and write it<br/>owner-only. A write that fails is a warning, and the key lasts this run only"]
   K -->|"CallbackKeyError: the file exists but cannot be read,<br/>or does not hold a 32-byte key in hex"| CK(["exit 1 with 'stormhook: callback.key ...'"])
   K --> ST["SetupState and the login Throttle, made once<br/>and kept for the life of the process"]
   ST --> S[["serve(): build the service, the settings pages and the app, chart 2"]]

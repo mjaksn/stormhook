@@ -1,18 +1,35 @@
-"""Writing stormhook's own files: whole, atomically, and private when they need to be."""
+"""Writing stormhook's own files: whole, atomically, and private when they need to be.
+
+And reading them where a read can be refused for a moment, and clearing away what a
+write that was cut short left behind.
+"""
 
 import contextlib
 import os
+import re
 import secrets
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 # Windows refuses to rename onto a file while anything else has it open: a virus
-# scanner reading what was just written, or a reader of stormhook's own. That lasts
-# milliseconds, so there the rename is tried again for a short while. POSIX renames
-# whatever is open, so a refusal there is a real one and is raised at once.
-RETRY_REPLACE = os.name == "nt"
-REPLACE_WAIT_SECONDS = 0.5
-_REPLACE_PAUSE_SECONDS = 0.005
+# scanner reading what was just written, or a reader of stormhook's own. It also
+# refuses to open a file for the moment a rename is replacing it. Either lasts
+# milliseconds, so there both are tried again for a short while. POSIX renames
+# whatever is open and reads through a rename, so a refusal there is a real one and
+# is raised at once.
+RETRY_REFUSED = os.name == "nt"
+REFUSED_WAIT_SECONDS = 0.5
+_REFUSED_PAUSE_SECONDS = 0.005
+
+# What write_atomic names its temporary file: the target's name between a dot and
+# sixteen hex digits. Nothing else is ever taken for one.
+_TEMPORARY = re.compile(r"\..+\.[0-9a-f]{16}\.tmp")
+# A temporary file written within this long of now may be another process's write, on
+# its way to its rename. One further off is left over, in the future as well as the
+# past: a Raspberry Pi with no clock battery starts with its clock behind, so what a
+# power cut left can be dated after the start that finds it.
+STALE_AFTER_SECONDS = 60.0
 
 
 def write_atomic(path: Path, text: str, *, private: bool) -> None:
@@ -31,25 +48,69 @@ def write_atomic(path: Path, text: str, *, private: bool) -> None:
             os.fsync(f.fileno())
         _replace(temp, path)
     except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            temp.unlink()
+        # What went wrong above is what to report, whatever becomes of the removal.
+        with contextlib.suppress(OSError):
+            _patiently(temp.unlink)
         raise
     _sync_directory(path.parent)
 
 
+def remove_stale(directory: Path) -> tuple[int, int]:
+    """Remove the temporary files that earlier writes left in ``directory``.
+
+    A write cut short, by a power cut or a kill, leaves its temporary file behind, and
+    so does one whose file could not be removed after a failed rename. Each holds what
+    its target was about to: for ``secrets.toml``, every secret.
+
+    Returns how many were removed and how many could not be. Only regular files in
+    ``directory`` itself that are named as write_atomic names them are looked at. An
+    ``OSError`` from listing the directory is raised.
+    """
+    with os.scandir(directory) as entries:
+        found = [
+            Path(entry.path)
+            for entry in entries
+            if _TEMPORARY.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+        ]
+    now = time.time()
+    removed = stuck = 0
+    for path in found:
+        try:
+            if abs(now - path.lstat().st_mtime) < STALE_AFTER_SECONDS:
+                continue
+            _patiently(path.unlink)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            stuck += 1
+        else:
+            removed += 1
+    return removed, stuck
+
+
+def read_bytes(path: Path) -> bytes:
+    """Read ``path`` whole, waiting out a refusal that lasts only a moment.
+
+    A missing file is not waited for: it is raised at once, as any other error is.
+    """
+    return _patiently(path.read_bytes)
+
+
 def _replace(temp: Path, path: Path) -> None:
-    if not RETRY_REPLACE:
-        os.replace(temp, path)
-        return
-    deadline = time.monotonic() + REPLACE_WAIT_SECONDS
+    _patiently(lambda: os.replace(temp, path))
+
+
+def _patiently[T](action: Callable[[], T]) -> T:
+    if not RETRY_REFUSED:
+        return action()
+    deadline = time.monotonic() + REFUSED_WAIT_SECONDS
     while True:
         try:
-            os.replace(temp, path)
-            return
+            return action()
         except PermissionError:
             if time.monotonic() >= deadline:
                 raise
-        time.sleep(_REPLACE_PAUSE_SECONDS)
+        time.sleep(_REFUSED_PAUSE_SECONDS)
 
 
 def _sync_directory(directory: Path) -> None:

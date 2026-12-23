@@ -338,7 +338,8 @@ never counted in `failed_emails` and never in the delivery history.
 One local user signs in with a password. Until one is set, the pages lead only to
 `/setup`, which also asks for a one-time code that stormhook writes to its log, so
 whoever reaches the port first on the network cannot claim it. Every page is read from
-the files on disk at each request and carries a strict Content Security Policy,
+the files on disk at each request, on a thread and two reads at a time at most, so that
+a slow disk holds up no poll or delivery, and carries a strict Content Security Policy,
 `no-store` and a refusal to be framed. An error shows as a page to a browser and as JSON
 to anything else.
 
@@ -387,10 +388,11 @@ flowchart TD
 ```mermaid
 flowchart TD
     P(["POST /setup: code, password, again"]) --> FC["The form checks pass"]
-    FC --> TW{"This address, or every address<br/>together, made to wait?"}
+    FC --> LK["Take the save lock, so tries sent all at once<br/>go one at a time and are held back as they come"]
+    LK --> TW{"This address, or every address<br/>together, made to wait?"}
     TW -->|"yes"| X429["429: too many wrong tries,<br/>wait N seconds"]
-    TW -->|"no"| LK["Take the save lock, read the files"]
-    LK --> HAS{"A password set already?"}
+    TW -->|"no"| RD["Read the files"]
+    RD --> HAS{"A password set already?"}
     HAS -->|"yes"| TOL["303 to /login"]
     HAS -->|"no"| CODE{"The setup code, still unspent?<br/>only the digits entered count,<br/>compared in constant time"}
     CODE -->|"no"| BAD["Counted as a wrong try, logged<br/>without what was entered"] --> X400A["400: that is not the setup code,<br/>it is in stormhook's log"]
@@ -432,10 +434,10 @@ flowchart TD
 flowchart TD
     A(["POST /account: current, password, again"]) --> FC["The form checks pass"]
     FC --> LK["Take the save lock, so tries waiting on it<br/>are held back once earlier ones fail"]
-    LK --> TW{"Made to wait?"}
+    LK --> RD["Read the files"]
+    RD --> TW{"Made to wait? looked at after the read,<br/>so a login's try counted meanwhile holds this one back"}
     TW -->|"yes"| X429["429"]
-    TW -->|"no"| RD["Read the files"]
-    RD --> SI{"Signed in?"}
+    TW -->|"no"| SI{"Signed in?"}
     SI -->|"no"| X403["403: sign in first"]
     SI -->|"yes"| CNT["Counted as a wrong try, then the current<br/>password checked in a check slot"]
     CNT -->|"wrong"| X400A["400: the current password is not right"]

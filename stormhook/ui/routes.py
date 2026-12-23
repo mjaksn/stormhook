@@ -81,9 +81,16 @@ async def _password_matches(ui: UiContext, password: str, stored: str) -> bool:
         return await asyncio.to_thread(auth.check_password, password, stored)
 
 
-def _load(request: Request) -> Settings:
+async def _load(request: Request) -> Settings:
+    """Read both files on a thread, so a slow disk holds up no poll or delivery.
+
+    Two at a time at most: the threads are shared with the pollers' saves and their
+    name lookups, and slow reads for a burst of pages must not take them all.
+    """
+    ui = _ui(request)
     try:
-        return config.load(_ui(request).data_dir)
+        async with ui.loading:
+            return await asyncio.to_thread(config.load, ui.data_dir)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
         raise HTTPException(500, f"The configuration cannot be read: {e}") from None
@@ -246,7 +253,7 @@ async def boot(request: Request) -> JSONResponse:
 @router.get("/setup", response_class=HTMLResponse)
 async def setup_page(request: Request) -> Response:
     """Set the first password, with the setup code from the log."""
-    settings = _load(request)
+    settings = await _load(request)
     if _password_hash(settings) is not None:
         return _redirect("/login")
     return _page(request, "setup.html", {"problem": None})
@@ -258,10 +265,11 @@ async def setup_submit(request: Request) -> Response:
     form = await _form(request)
     ui = _ui(request)
     who = _who(request)
-    if (wait := ui.throttle.wait(who)) > 0:
-        return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
-    async with _ui(request).saving:
-        settings = _load(request)
+    async with ui.saving:
+        # Inside the lock, so tries waiting on it are held back once earlier ones fail.
+        if (wait := ui.throttle.wait(who)) > 0:
+            return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
+        settings = await _load(request)
         if _password_hash(settings) is not None:
             return _redirect("/login")
         code = ui.setup.code
@@ -317,7 +325,7 @@ def _wait_message(seconds: int) -> str:
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request) -> Response:
     """Sign in."""
-    settings = _load(request)
+    settings = await _load(request)
     if _password_hash(settings) is None:
         return _redirect("/setup")
     if _signed_in(request, settings):
@@ -331,9 +339,11 @@ async def login_submit(request: Request) -> Response:
     form = await _form(request)
     ui = _ui(request)
     who = _who(request)
+    # Read before the wait is looked at: nothing is awaited between that and counting
+    # the try, or tries sent together would all get past the wait before one counted.
+    settings = await _load(request)
     if (wait := ui.throttle.wait(who)) > 0:
         return _page(request, "login.html", {"problem": _wait_message(wait)}, status=429)
-    settings = _load(request)
     stored = _password_hash(settings)
     if stored is None:
         return _redirect("/setup")
@@ -405,7 +415,7 @@ def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict
 @router.get("/", response_class=HTMLResponse)
 async def status_page(request: Request) -> Response:
     """Whether stormhook is polling, each source's last good read, and what is missing."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     ui = _ui(request)
@@ -435,7 +445,7 @@ async def status_page(request: Request) -> Response:
 @router.get("/status/sources", response_class=HTMLResponse)
 async def status_sources(request: Request) -> Response:
     """Show the sources table alone, which the status page reloads in place."""
-    settings = _load(request)
+    settings = await _load(request)
     if not _signed_in(request, settings):
         return Response(status_code=403)
     return _page(
@@ -448,7 +458,7 @@ async def status_sources(request: Request) -> Response:
 @router.get("/status/sources/{source}/data", response_class=HTMLResponse)
 async def status_source_data(request: Request, source: str) -> Response:
     """Show the masked text of one source's last good read, for the dialog."""
-    settings = _load(request)
+    settings = await _load(request)
     _signed_in_or_403(request, settings)
     ui = _ui(request)
     found = None
@@ -483,7 +493,7 @@ def _settings_context(settings: Settings, problems: list[str] | None = None) -> 
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request) -> Response:
     """Location, contact address, failure email, callbacks, units and staleness limits."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     return _page(request, "settings.html", _settings_context(settings))
@@ -504,7 +514,7 @@ async def _change(
     """
     form = await _form(request)
     async with _ui(request).saving:
-        settings = _load(request)
+        settings = await _load(request)
         _signed_in_or_403(request, settings)
         cfg_data = forms.config_data(settings.config)
         sec_data = forms.secrets_data(settings.secrets)
@@ -651,7 +661,7 @@ def _targets_context(settings: Settings, problems: list[str] | None = None) -> d
 @router.get("/targets", response_class=HTMLResponse)
 async def targets_page(request: Request) -> Response:
     """Show the webhooks triggers can call, with their URLs masked."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     return _page(request, "targets.html", _targets_context(settings))
@@ -731,7 +741,7 @@ def _triggers_context(settings: Settings, problems: list[str] | None = None) -> 
 @router.get("/triggers", response_class=HTMLResponse)
 async def triggers_page(request: Request) -> Response:
     """Every trigger: what it watches, where it reports, and whether it is on."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     return _page(request, "triggers.html", _triggers_context(settings))
@@ -793,7 +803,7 @@ DEFAULTS: dict[str, Any] = {
 @router.get("/triggers/new", response_class=HTMLResponse)
 async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
     """Show a blank trigger of one kind."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     if kind not in forms.KINDS:
@@ -804,7 +814,7 @@ async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
 @router.get("/triggers/{trigger_id}/edit", response_class=HTMLResponse)
 async def edit_trigger(request: Request, trigger_id: str) -> Response:
     """One trigger, to change."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     trigger = next((t for t in settings.config.triggers if t.id == trigger_id), None)
@@ -824,7 +834,7 @@ async def save_trigger(request: Request) -> Response:
     new = not form.get("existing")
     trigger_id = form.get("id", "").strip()
     async with _ui(request).saving:
-        settings = _load(request)
+        settings = await _load(request)
         _signed_in_or_403(request, settings)
         data = forms.config_data(settings.config)
         triggers = data.setdefault("triggers", [])
@@ -877,7 +887,7 @@ async def delete_trigger(request: Request, trigger_id: str) -> Response:
 @router.get("/account", response_class=HTMLResponse)
 async def account_page(request: Request) -> Response:
     """Change the UI password."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     return _page(request, "account.html", {"nav": "account", "problem": None})
@@ -891,6 +901,9 @@ async def change_password(request: Request) -> Response:
     who = _who(request)
     async with ui.saving:
         # Inside the lock, so tries waiting on it are held back once earlier ones fail.
+        # And read before the wait is looked at: a login takes no lock, so a try it
+        # counts during the read must hold this one back too.
+        settings = await _load(request)
         if (wait := ui.throttle.wait(who)) > 0:
             return _page(
                 request,
@@ -898,7 +911,6 @@ async def change_password(request: Request) -> Response:
                 {"nav": "account", "problem": _wait_message(wait)},
                 status=429,
             )
-        settings = _load(request)
         _signed_in_or_403(request, settings)
         stored = _password_hash(settings)
         assert stored is not None  # signed in, so one is set
@@ -939,7 +951,7 @@ async def change_password(request: Request) -> Response:
 async def test_trigger(request: Request, trigger_id: str) -> Response:
     """Send the trigger's payload, made up and flagged as a test, to its target."""
     await _form(request)
-    settings = _load(request)
+    settings = await _load(request)
     _signed_in_or_403(request, settings)
     trigger = next((t for t in settings.config.triggers if t.id == trigger_id), None)
     if trigger is None:
@@ -956,7 +968,7 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
 @router.get("/probes/{probe_id}", response_class=HTMLResponse)
 async def probe_state(request: Request, probe_id: str) -> Response:
     """Where a test stands; the trigger page reloads it in place until it ends."""
-    settings = _load(request)
+    settings = await _load(request)
     if not _signed_in(request, settings):
         return Response(status_code=403)
     probe = _ui(request).probes.get(probe_id)
@@ -972,7 +984,7 @@ async def probe_state(request: Request, probe_id: str) -> Response:
 async def test_email(request: Request) -> Response:
     """Send one test email with the saved settings, as ``stormhook --test-email`` does."""
     await _form(request)
-    settings = _load(request)
+    settings = await _load(request)
     _signed_in_or_403(request, settings)
     server, account = settings.config.email, settings.secrets.email
     if server is None or account is None:
@@ -988,7 +1000,7 @@ async def test_email(request: Request) -> Response:
 @router.get("/settings/email/test", response_class=HTMLResponse)
 async def email_test_state(request: Request) -> Response:
     """Where the test email stands; the settings page reloads it in place until it ends."""
-    settings = _load(request)
+    settings = await _load(request)
     if not _signed_in(request, settings):
         return Response(status_code=403)
     return _page(request, "_email_test.html", {"test": _ui(request).email_test})
@@ -1000,7 +1012,7 @@ async def email_test_state(request: Request) -> Response:
 @router.get("/history", response_class=HTMLResponse)
 async def history_page(request: Request) -> Response:
     """Show the newest deliveries and tests, and how each went."""
-    settings = _load(request)
+    settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
     names = {t.id: t.name for t in settings.config.targets}
