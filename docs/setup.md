@@ -18,8 +18,8 @@ Each release is published on the GitHub Container Registry for arm/v7 (32-bit
 Raspberry Pi OS), arm64 (64-bit) and amd64. Docker picks the right one. On the Pi:
 
 ```
-docker pull ghcr.io/mjaksn/stormhook:0.1.0
-docker tag ghcr.io/mjaksn/stormhook:0.1.0 stormhook
+docker pull ghcr.io/mjaksn/stormhook:0.1.1
+docker tag ghcr.io/mjaksn/stormhook:0.1.1 stormhook
 ```
 
 Tagging it `stormhook` lets the commands below stay the same whichever way you got
@@ -65,8 +65,8 @@ Or, after pulling the image without a clone, download them from the release's ta
 ```
 mkdir -p ~/stormhook-config
 cd ~/stormhook-config
-curl -fsSL -o config.toml https://raw.githubusercontent.com/mjaksn/stormhook/v0.1.0/examples/config.toml
-curl -fsSL -o secrets.toml https://raw.githubusercontent.com/mjaksn/stormhook/v0.1.0/examples/secrets.example.toml
+curl -fsSL -o config.toml https://raw.githubusercontent.com/mjaksn/stormhook/v0.1.1/examples/config.toml
+curl -fsSL -o secrets.toml https://raw.githubusercontent.com/mjaksn/stormhook/v0.1.1/examples/secrets.example.toml
 chmod 600 secrets.toml
 ```
 
@@ -334,11 +334,11 @@ late. Everything that happens within a minute of the first event goes in one ema
 A new image does not change a container that is already running, so pull the new
 release, tag it, and make the container again from it. The settings and the state
 stay in the `stormhook-data` volume, which is kept. With the new version in place of
-`0.1.0`:
+`0.1.1`:
 
 ```
-docker pull ghcr.io/mjaksn/stormhook:0.1.0
-docker tag ghcr.io/mjaksn/stormhook:0.1.0 stormhook
+docker pull ghcr.io/mjaksn/stormhook:0.1.1
+docker tag ghcr.io/mjaksn/stormhook:0.1.1 stormhook
 docker stop stormhook
 docker rm stormhook
 docker run --detach --name stormhook --restart unless-stopped \

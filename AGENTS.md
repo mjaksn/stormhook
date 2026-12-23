@@ -11,7 +11,7 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early, released as 0.1.0.** The service runs and answers `GET /health`, with a
+**Status: early, released as 0.1.1.** The service runs and answers `GET /health`, with a
 503 while a source it polls is stale (named in `stale_sources`) or while an enabled
 trigger reads a source that cannot be polled; if polling or delivery ever stops, that
 answers 503 and the process exits with an error. It also counts the deliveries that have
@@ -442,8 +442,8 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-22 on Python 3.14.5. The same four were also run on Linux
-in the 3.15.2 image on 2026-12-22. Both images were last rebuilt on 3.15.2 on 2026-12-19
+check were last run on 2026-12-23 on Python 3.14.5. The same four were also run on Linux
+in the 3.15.2 image on 2026-12-23. Both images were last rebuilt on 3.15.2 on 2026-12-19
 and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
 3.14.0 (Run on 3.14.0 only).
 
@@ -456,7 +456,7 @@ and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and saved state in the current directory; `--data-dir` names another |
 | Test email | `stormhook --test-email`, or `docker run --rm --volume stormhook-data:/data stormhook --test-email` | on 2026-12-18, both with `security = "none"` against a stand-in SMTP server (the image's on a Docker network, with the data directory bound to `/data`): sent, exit 0, no address printed |
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
-| Distributions | `python scripts/build_dists.py`, after installing `requirements-build.lock` | on 2026-12-21, the sdist and the wheel built from it; the wheel installed with `requirements.lock` in a fresh environment ran `stormhook --version` from outside the checkout, with its templates and static files |
+| Distributions | `python scripts/build_dists.py`, after installing `requirements-build.lock` | on 2026-12-23, the sdist and the wheel built from it; the wheel installed with `requirements.lock` in a fresh environment ran `stormhook --version` from outside the checkout, with its templates and static files |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 
 CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lint, the
