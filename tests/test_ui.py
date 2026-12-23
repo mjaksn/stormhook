@@ -1327,6 +1327,31 @@ def test_saves_after_a_restart_use_that_start_s_event_loop(data_dir: Path) -> No
     assert asyncio.run(two_saves(ui_for(data_dir))) == [200, 200, 200]
 
 
+@pytest.mark.anyio
+async def test_a_page_reads_the_configuration_off_the_event_loop(
+    session: tuple[httpx2.AsyncClient, str, UiContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = session
+    real = config.load
+    reading, release = threading.Event(), threading.Event()
+
+    def slow(directory: Path) -> config.Settings:
+        reading.set()
+        # A read that takes a while, as on a worn SD card.
+        release.wait(1)
+        return real(directory)
+
+    monkeypatch.setattr(config, "load", slow)
+    page = asyncio.ensure_future(client.get("/settings"))
+    while not reading.is_set():
+        await asyncio.sleep(0.001)
+    # The loop got here while the read was still going, so polling would go on too.
+    went_on = not page.done()
+    release.set()
+    assert (await page).status_code == 200
+    assert went_on
+
+
 # Fixes from the review on the pull request
 
 

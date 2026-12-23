@@ -338,9 +338,9 @@ never counted in `failed_emails` and never in the delivery history.
 One local user signs in with a password. Until one is set, the pages lead only to
 `/setup`, which also asks for a one-time code that stormhook writes to its log, so
 whoever reaches the port first on the network cannot claim it. Every page is read from
-the files on disk at each request and carries a strict Content Security Policy,
-`no-store` and a refusal to be framed. An error shows as a page to a browser and as JSON
-to anything else.
+the files on disk at each request, on a thread so that a slow disk holds up no poll or
+delivery, and carries a strict Content Security Policy, `no-store` and a refusal to be
+framed. An error shows as a page to a browser and as JSON to anything else.
 
 **At each start, and on every page**
 
