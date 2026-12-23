@@ -1,4 +1,4 @@
-"""Writing a file atomically where the rename can be refused for a moment."""
+"""Writing and reading a file where either can be refused for a moment."""
 
 import errno
 import os
@@ -135,3 +135,67 @@ def test_a_missing_file_is_not_waited_for(tmp_path: Path, monkeypatch: pytest.Mo
     with pytest.raises(FileNotFoundError):
         storage.read_bytes(tmp_path / "state.json")
     assert len(tries) == 1
+
+
+def test_a_read_refused_for_a_moment_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries: list[Path] = []
+
+    def refuse_twice(self: Path) -> bytes:
+        tries.append(self)
+        if len(tries) < 3:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return b"x"
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
+    monkeypatch.setattr(Path, "read_bytes", refuse_twice)
+    assert storage.read_bytes(tmp_path / "state.json") == b"x"
+    assert len(tries) == 3
+
+
+def test_a_temporary_file_that_cannot_be_removed_at_once_is_still_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state.json"
+    path.write_text("old\n", encoding="utf-8")
+    real = Path.unlink
+    refused: list[Path] = []
+
+    def refuse(src: Path, dst: Path) -> None:
+        raise PermissionError(errno.EACCES, "the rename")
+
+    def refuse_once(self: Path, missing_ok: bool = False) -> None:
+        if not refused:
+            refused.append(self)
+            raise PermissionError(errno.EACCES, "the removal")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
+    monkeypatch.setattr(storage, "REFUSED_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(os, "replace", refuse)
+    monkeypatch.setattr(Path, "unlink", refuse_once)
+    with pytest.raises(PermissionError, match="the rename"):
+        storage.write_atomic(path, "new\n", private=True)
+    assert len(refused) == 1
+    assert temporary_files(tmp_path) == []
+    assert path.read_text(encoding="utf-8") == "old\n"
+
+
+def test_a_temporary_file_that_cannot_be_removed_does_not_hide_why_the_write_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state.json"
+
+    def refuse(src: Path, dst: Path) -> None:
+        raise PermissionError(errno.EACCES, "the rename")
+
+    def never(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(errno.EACCES, "the removal")
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", True)
+    monkeypatch.setattr(storage, "REFUSED_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(os, "replace", refuse)
+    monkeypatch.setattr(Path, "unlink", never)
+    with pytest.raises(PermissionError, match="the rename"):
+        storage.write_atomic(path, "new\n", private=True)

@@ -37,8 +37,9 @@ def write_atomic(path: Path, text: str, *, private: bool) -> None:
             os.fsync(f.fileno())
         _replace(temp, path)
     except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            temp.unlink()
+        # What went wrong above is what to report, whatever becomes of the removal.
+        with contextlib.suppress(OSError):
+            _patiently(temp.unlink)
         raise
     _sync_directory(path.parent)
 
