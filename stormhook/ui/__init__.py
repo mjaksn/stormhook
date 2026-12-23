@@ -57,10 +57,12 @@ class UiContext:
     probes: Probes = field(default_factory=Probes)
     email_test: EmailTest = field(default_factory=EmailTest)
     # One save at a time, since each reads both files, changes them and writes them
-    # back; and at most two password checks, since each takes 16 MiB. Both belong to
-    # this start's event loop, which a restart replaces.
+    # back; at most two password checks, since each takes 16 MiB; and at most two
+    # reads of the files for pages, since each takes a thread the pollers share. All
+    # three belong to this start's event loop, which a restart replaces.
     saving: asyncio.Lock = field(default_factory=asyncio.Lock)
     checking: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    loading: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     _history: History | None = None
 
     @property

@@ -1406,6 +1406,65 @@ async def test_wrong_current_passwords_sent_together_are_held_back(
     assert codes.count(429) == 12 - auth.FREE_TRIES
 
 
+@pytest.mark.anyio
+async def test_a_wrong_login_during_a_password_change_holds_the_change_back(
+    session: tuple[httpx2.AsyncClient, str, UiContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, token, _ = session
+    guess = {"csrf": token, "password": "nope"}
+    # One short of the wait, from this address.
+    for _ in range(auth.FREE_TRIES - 1):
+        await client.post("/login", data=guess)
+    real = config.load
+    reading, release = threading.Event(), threading.Event()
+
+    def held_once(directory: Path) -> config.Settings:
+        if not reading.is_set():
+            reading.set()
+            release.wait(5)
+        return real(directory)
+
+    monkeypatch.setattr(config, "load", held_once)
+    form = {"csrf": token, "current": "wrong", "password": "x" * 12, "again": "x" * 12}
+    change = asyncio.ensure_future(client.post("/account", data=form))
+    try:
+        while not reading.is_set():
+            await asyncio.sleep(0.001)
+        # The try that starts the wait, counted while the change is still reading.
+        assert (await client.post("/login", data=guess)).status_code == 400
+    finally:
+        release.set()
+    assert (await change).status_code == 429
+
+
+@pytest.mark.anyio
+async def test_the_configuration_is_read_for_two_pages_at_a_time_at_most(
+    session: tuple[httpx2.AsyncClient, str, UiContext], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = session
+    real = config.load
+    reading: list[Path] = []
+    release = threading.Event()
+
+    def held(directory: Path) -> config.Settings:
+        reading.append(directory)
+        release.wait(5)
+        return real(directory)
+
+    monkeypatch.setattr(config, "load", held)
+    pages = [asyncio.ensure_future(client.get("/settings")) for _ in range(5)]
+    try:
+        while len(reading) < 2:
+            await asyncio.sleep(0.001)
+        # Time for a third read to start, were nothing holding it back.
+        await asyncio.sleep(0.05)
+        at_once = len(reading)
+    finally:
+        release.set()
+    assert [page.status_code for page in await asyncio.gather(*pages)] == [200] * 5
+    assert at_once == 2
+
+
 class Callback:
     """A receiver that calls back from inside its own request, before it answers."""
 

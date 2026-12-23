@@ -82,9 +82,15 @@ async def _password_matches(ui: UiContext, password: str, stored: str) -> bool:
 
 
 async def _load(request: Request) -> Settings:
-    """Read both files on a thread, so a slow disk holds up no poll or delivery."""
+    """Read both files on a thread, so a slow disk holds up no poll or delivery.
+
+    Two at a time at most: the threads are shared with the pollers' saves and their
+    name lookups, and slow reads for a burst of pages must not take them all.
+    """
+    ui = _ui(request)
     try:
-        return await asyncio.to_thread(config.load, _ui(request).data_dir)
+        async with ui.loading:
+            return await asyncio.to_thread(config.load, ui.data_dir)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
         raise HTTPException(500, f"The configuration cannot be read: {e}") from None
@@ -895,6 +901,9 @@ async def change_password(request: Request) -> Response:
     who = _who(request)
     async with ui.saving:
         # Inside the lock, so tries waiting on it are held back once earlier ones fail.
+        # And read before the wait is looked at: a login takes no lock, so a try it
+        # counts during the read must hold this one back too.
+        settings = await _load(request)
         if (wait := ui.throttle.wait(who)) > 0:
             return _page(
                 request,
@@ -902,7 +911,6 @@ async def change_password(request: Request) -> Response:
                 {"nav": "account", "problem": _wait_message(wait)},
                 status=429,
             )
-        settings = await _load(request)
         _signed_in_or_403(request, settings)
         stored = _password_hash(settings)
         assert stored is not None  # signed in, so one is set

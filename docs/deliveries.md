@@ -338,9 +338,10 @@ never counted in `failed_emails` and never in the delivery history.
 One local user signs in with a password. Until one is set, the pages lead only to
 `/setup`, which also asks for a one-time code that stormhook writes to its log, so
 whoever reaches the port first on the network cannot claim it. Every page is read from
-the files on disk at each request, on a thread so that a slow disk holds up no poll or
-delivery, and carries a strict Content Security Policy, `no-store` and a refusal to be
-framed. An error shows as a page to a browser and as JSON to anything else.
+the files on disk at each request, on a thread and two reads at a time at most, so that
+a slow disk holds up no poll or delivery, and carries a strict Content Security Policy,
+`no-store` and a refusal to be framed. An error shows as a page to a browser and as JSON
+to anything else.
 
 **At each start, and on every page**
 
@@ -433,10 +434,10 @@ flowchart TD
 flowchart TD
     A(["POST /account: current, password, again"]) --> FC["The form checks pass"]
     FC --> LK["Take the save lock, so tries waiting on it<br/>are held back once earlier ones fail"]
-    LK --> TW{"Made to wait?"}
+    LK --> RD["Read the files"]
+    RD --> TW{"Made to wait? looked at after the read,<br/>so a login's try counted meanwhile holds this one back"}
     TW -->|"yes"| X429["429"]
-    TW -->|"no"| RD["Read the files"]
-    RD --> SI{"Signed in?"}
+    TW -->|"no"| SI{"Signed in?"}
     SI -->|"no"| X403["403: sign in first"]
     SI -->|"yes"| CNT["Counted as a wrong try, then the current<br/>password checked in a check slot"]
     CNT -->|"wrong"| X400A["400: the current password is not right"]
