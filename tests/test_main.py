@@ -1,6 +1,8 @@
 import logging
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -182,6 +184,62 @@ def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
     monkeypatch.setattr("uvicorn.Server", Server)
     entry.main(["--data-dir", str(tmp_path)])
     return seen
+
+
+def _leftover(directory: Path) -> Path:
+    """Make a temporary file as a write cut short an hour ago would have left it."""
+    path = directory / ".secrets.toml.0123456789abcdef.tmp"
+    path.write_text(f'url = "http://ha.example.com/api/webhook/{WEBHOOK_ID}"\n', encoding="utf-8")
+    then = time.time() - 3600
+    os.utime(path, (then, then))
+    return path
+
+
+def test_a_start_removes_what_an_earlier_write_left_and_says_how_many(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = _leftover(tmp_path)
+    caplog.set_level(logging.INFO, logger="stormhook")
+    _serve_once(tmp_path, monkeypatch)
+    assert not path.exists()
+    said = [r.getMessage() for r in caplog.records if "temporary" in r.getMessage()]
+    assert said == ["Removed 1 temporary file an earlier write left behind"]
+
+
+def test_a_start_says_when_what_an_earlier_write_left_cannot_be_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("stormhook.__main__.remove_stale", lambda directory: (0, 2))
+    seen = _serve_once(tmp_path, monkeypatch)
+    assert "poller" in seen
+    said = [r for r in caplog.records if "temporary" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING]
+    assert said[0].getMessage().startswith("Could not remove 2 temporary files ")
+
+
+def test_a_start_goes_on_when_the_directory_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse(directory: Path) -> tuple[int, int]:
+        raise PermissionError(13, "Permission denied", str(directory))
+
+    monkeypatch.setattr("stormhook.__main__.remove_stale", refuse)
+    seen = _serve_once(tmp_path, monkeypatch)
+    assert "poller" in seen
+    said = [r for r in caplog.records if "temporary" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING]
+    assert "PermissionError" in said[0].getMessage()
+    assert str(tmp_path) not in said[0].getMessage()
+
+
+def test_a_test_email_removes_nothing(tmp_path: Path) -> None:
+    import stormhook.__main__ as entry
+
+    # A second process beside the one serving, whose writes are not this one's to judge.
+    path = _leftover(tmp_path)
+    with pytest.raises(SystemExit):
+        entry.main(["--data-dir", str(tmp_path), "--test-email"])
+    assert path.exists()
 
 
 # What a trigger on each source and product says it reads.

@@ -159,7 +159,11 @@ Two collisions to keep straight:
   `callbacks.json`, owner-only, the deliveries whose callback is still awaited or still
   taken late. And `history.json`, owner-only, the newest 200 delivery outcomes for the
   UI's history page, since an alert's names the counties around the point; it holds no
-  URL, token or payload.
+  URL, token or payload. Every one of these files is written to a temporary file beside
+  it and renamed into place. A write cut short leaves that temporary file, holding what
+  its target was about to, so each start removes those written more than a minute from
+  now, earlier or later, and logs how many, before it serves. `stormhook --test-email`
+  removes none.
 - **The HTTP client is `httpx2`**, for polling and for deliveries: async, with
   per-request timeouts and a mock transport for tests. Each has its own client, so the
   contact address in the NWS User-Agent can never go to a target.
@@ -445,7 +449,7 @@ and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 899 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 907 passed and 2 skipped on Linux in the 3.15.2 image (the checks that Windows retries a refused rename and a refused read) |
+| Test | `pytest` | 907 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 915 passed and 2 skipped on Linux in the 3.15.2 image (the checks that Windows retries a refused rename and a refused read) |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -497,35 +501,37 @@ and `make_service` directly, checking that the log names what is missing and nev
 value. The exit paths after that (polling stopped, Ctrl-C, a server that never started,
 what the application is told about triggers) run `main` in the test process with a
 stand-in for `uvicorn.Server`; one runs it through the real uvicorn server with an
-application whose start-up fails, to check that the process ends with an error. The
-alerts tests never touch the network: NWS responses are built in the test from invented
-values in the shape of a live one, served by httpx2's `MockTransport`, with an injected
-clock. The tracking property tests (`tests/test_tracking_properties.py`) walk every
-short sequence of responses drawn from a set of invented feature shapes and check, after
-each poll, what must hold whatever the feed did; a random sample of the sequences also
-runs through the real poller, with fixed ones that restart while an ending waits, reach
-a memory that has lapsed, end as gone and come back, or are kept in force by another
-alert, so the walk cannot drift from it. The same walk gives the poller a trigger on
-every event and checks that each item's deliveries come as whole runs of `started`,
-updates and `ended`. A new alert rule gets a shape or a property there, not only a
-hand-built scenario. The delivery tests (`tests/test_delivery.py`) send to a stand-in
-receiver through `MockTransport` with an injected sleep, so retries take no time, and
-check the payload against the documented shape, that a delivery is in the state file
-before its first request, and that no target URL or exception text reaches the log. The
-email tests (`tests/test_mail.py`) replace the send with a recorder and the waits with
-ones the test controls, check what an email says and that it names no place, address or
-URL, take one message through a stand-in SMTP server on localhost, and check that the
-security setting decides how TLS is used. The callback tests (`tests/test_callbacks.py`)
-post to the endpoint through httpx2's ASGI transport, run the waits with timeouts of a
-fraction of a second and an injected wall clock, check that no token, reason or address
-reaches the log, and send one request of each kind through the real uvicorn server to
-check that its access log holds no token; with a second source's outbox beside the
-alerts', they check that each source's callbacks are timed and let go only by its own
-polls and saves, and that the first poll times those of a source no poller reads,
-leaving any its outbox may still send. The service tests (`tests/test_service.py`) run
-stand-in sources, to check that one ending stops the others with its error and that
-closing reaches every source even when one fails. The forecast, outlook, probability and
-discussion tests (`tests/test_nws_forecast.py`, `tests/test_spc_outlook.py`,
+application whose start-up fails, to check that the process ends with an error. The same
+stand-in checks that a start removes a leftover temporary file and says how many, and
+goes on when it cannot. The alerts tests never touch the network: NWS responses are
+built in the test from invented values in the shape of a live one, served by httpx2's
+`MockTransport`, with an injected clock. The tracking property tests
+(`tests/test_tracking_properties.py`) walk every short sequence of responses drawn from
+a set of invented feature shapes and check, after each poll, what must hold whatever the
+feed did; a random sample of the sequences also runs through the real poller, with fixed
+ones that restart while an ending waits, reach a memory that has lapsed, end as gone and
+come back, or are kept in force by another alert, so the walk cannot drift from it. The
+same walk gives the poller a trigger on every event and checks that each item's
+deliveries come as whole runs of `started`, updates and `ended`. A new alert rule gets a
+shape or a property there, not only a hand-built scenario. The delivery tests
+(`tests/test_delivery.py`) send to a stand-in receiver through `MockTransport` with an
+injected sleep, so retries take no time, and check the payload against the documented
+shape, that a delivery is in the state file before its first request, and that no target
+URL or exception text reaches the log. The email tests (`tests/test_mail.py`) replace
+the send with a recorder and the waits with ones the test controls, check what an email
+says and that it names no place, address or URL, take one message through a stand-in
+SMTP server on localhost, and check that the security setting decides how TLS is used.
+The callback tests (`tests/test_callbacks.py`) post to the endpoint through httpx2's
+ASGI transport, run the waits with timeouts of a fraction of a second and an injected
+wall clock, check that no token, reason or address reaches the log, and send one request
+of each kind through the real uvicorn server to check that its access log holds no
+token; with a second source's outbox beside the alerts', they check that each source's
+callbacks are timed and let go only by its own polls and saves, and that the first poll
+times those of a source no poller reads, leaving any its outbox may still send. The
+service tests (`tests/test_service.py`) run stand-in sources, to check that one ending
+stops the others with its error and that closing reaches every source even when one
+fails. The forecast, outlook, probability and discussion tests
+(`tests/test_nws_forecast.py`, `tests/test_spc_outlook.py`,
 `tests/test_spc_probabilities.py`, `tests/test_spc_md.py`) build every response from
 invented values in the shape of a live one and serve it through `MockTransport`, as the
 alerts tests do. The UI tests (`tests/test_ui.py`) cover the login, the forms, the test
@@ -536,10 +542,12 @@ survives masking. The storage tests (`tests/test_storage.py`) hold a file open t
 second handle, on Windows only, to check that a rename refused for a moment is tried
 again; with stand-ins for the rename and the read they check that one refused for good
 is given up on, that nothing is tried again on POSIX, and that another error is never
-tried again. One configuration test, on Windows only, opens `secrets.toml` with no
-sharing, to check that a load waits out a refused read. Async tests use anyio's pytest
-plugin, which comes with anyio; they check that the coordinates, the contact address and
-the API's URL never reach the log, on success or failure.
+tried again. They also check which leftover temporary files a start removes: by name, by
+age, and never a folder or a file inside one. One configuration test, on Windows only,
+opens `secrets.toml` with no sharing, to check that a load waits out a refused read.
+Async tests use anyio's pytest plugin, which comes with anyio; they check that the
+coordinates, the contact address and the API's URL never reach the log, on success or
+failure.
 
 ## Secrets in code
 

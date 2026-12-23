@@ -3,6 +3,7 @@
 import errno
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -199,3 +200,64 @@ def test_a_temporary_file_that_cannot_be_removed_does_not_hide_why_the_write_fai
     monkeypatch.setattr(Path, "unlink", never)
     with pytest.raises(PermissionError, match="the rename"):
         storage.write_atomic(path, "new\n", private=True)
+
+
+def leftover(directory: Path, name: str, age: float) -> Path:
+    """Make a file as a write would have left it, last written ``age`` seconds ago."""
+    path = directory / name
+    path.write_text("what the target would have held\n", encoding="utf-8")
+    then = time.time() - age
+    os.utime(path, (then, then))
+    return path
+
+
+def test_temporary_files_an_earlier_write_left_are_removed(tmp_path: Path) -> None:
+    old = [
+        leftover(tmp_path, ".secrets.toml.0123456789abcdef.tmp", 3600),
+        leftover(tmp_path, ".nws-alerts.json.fedcba9876543210.tmp", 61),
+        # Written before a power cut, by a clock that started again an hour behind.
+        leftover(tmp_path, ".config.toml.0123456789abcdef.tmp", -3600),
+    ]
+    assert storage.remove_stale(tmp_path) == (3, 0)
+    assert not any(path.exists() for path in old)
+
+
+def test_a_temporary_file_that_may_still_be_in_use_is_kept(tmp_path: Path) -> None:
+    kept = [
+        # Another process may be about to rename it into place.
+        leftover(tmp_path, ".secrets.toml.0123456789abcdef.tmp", 5),
+        # The same, by a clock put back a few seconds since.
+        leftover(tmp_path, ".config.toml.0123456789abcdef.tmp", -5),
+    ]
+    assert storage.remove_stale(tmp_path) == (0, 0)
+    assert all(path.exists() for path in kept)
+
+
+def test_only_what_a_write_names_its_temporary_file_is_removed(tmp_path: Path) -> None:
+    kept = [
+        leftover(tmp_path, "secrets.toml", 3600),
+        leftover(tmp_path, ".secrets.toml.tmp", 3600),
+        leftover(tmp_path, "secrets.toml.0123456789abcdef.tmp", 3600),
+        leftover(tmp_path, ".secrets.toml.0123456789ABCDEF.tmp", 3600),
+        leftover(tmp_path, ".secrets.toml.0123456789abcde.tmp", 3600),
+        leftover(tmp_path, ".secrets.toml.0123456789abcdef.tmp.bak", 3600),
+    ]
+    folder = tmp_path / ".state.json.0123456789abcdef.tmp"
+    folder.mkdir()
+    inside = leftover(folder, ".secrets.toml.0123456789abcdef.tmp", 3600)
+    assert storage.remove_stale(tmp_path) == (0, 0)
+    assert all(path.exists() for path in [*kept, folder, inside])
+
+
+def test_a_leftover_that_cannot_be_removed_is_counted_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck = leftover(tmp_path, ".secrets.toml.0123456789abcdef.tmp", 3600)
+
+    def never(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(storage, "RETRY_REFUSED", False)
+    monkeypatch.setattr(Path, "unlink", never)
+    assert storage.remove_stale(tmp_path) == (0, 1)
+    assert stuck.exists()
