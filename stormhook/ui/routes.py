@@ -259,9 +259,10 @@ async def setup_submit(request: Request) -> Response:
     form = await _form(request)
     ui = _ui(request)
     who = _who(request)
-    if (wait := ui.throttle.wait(who)) > 0:
-        return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
-    async with _ui(request).saving:
+    async with ui.saving:
+        # Inside the lock, so tries waiting on it are held back once earlier ones fail.
+        if (wait := ui.throttle.wait(who)) > 0:
+            return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
         settings = await _load(request)
         if _password_hash(settings) is not None:
             return _redirect("/login")

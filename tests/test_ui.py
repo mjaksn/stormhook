@@ -1232,6 +1232,17 @@ async def test_guesses_sent_together_are_held_back_as_they_come(data_dir: Path) 
     assert codes.count(429) == 20 - auth.FREE_TRIES
 
 
+@pytest.mark.anyio
+async def test_setup_codes_sent_together_are_held_back_as_they_come(data_dir: Path) -> None:
+    async with client_for(ui_for(data_dir)) as client:
+        token = csrf_of(await client.get("/setup"))
+        form = {"csrf": token, "code": "00000-00000", "password": PASSWORD, "again": PASSWORD}
+        answers = await asyncio.gather(*(client.post("/setup", data=form) for _ in range(20)))
+    codes = sorted(a.status_code for a in answers)
+    assert codes.count(400) == auth.FREE_TRIES
+    assert codes.count(429) == 20 - auth.FREE_TRIES
+
+
 def test_tries_from_many_addresses_add_up() -> None:
     throttle = auth.Throttle(clock=lambda: 0.0)
     for n in range(auth.ALL_FREE_TRIES):

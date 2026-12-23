@@ -387,10 +387,11 @@ flowchart TD
 ```mermaid
 flowchart TD
     P(["POST /setup: code, password, again"]) --> FC["The form checks pass"]
-    FC --> TW{"This address, or every address<br/>together, made to wait?"}
+    FC --> LK["Take the save lock, so tries sent all at once<br/>go one at a time and are held back as they come"]
+    LK --> TW{"This address, or every address<br/>together, made to wait?"}
     TW -->|"yes"| X429["429: too many wrong tries,<br/>wait N seconds"]
-    TW -->|"no"| LK["Take the save lock, read the files"]
-    LK --> HAS{"A password set already?"}
+    TW -->|"no"| RD["Read the files"]
+    RD --> HAS{"A password set already?"}
     HAS -->|"yes"| TOL["303 to /login"]
     HAS -->|"no"| CODE{"The setup code, still unspent?<br/>only the digits entered count,<br/>compared in constant time"}
     CODE -->|"no"| BAD["Counted as a wrong try, logged<br/>without what was entered"] --> X400A["400: that is not the setup code,<br/>it is in stormhook's log"]
