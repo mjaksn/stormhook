@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stormhook"
-version = "0.1.0"
+version = "0.1.1"
 description = "Watches public weather data for one location and calls webhooks when configured triggers fire"
 readme = "README.md"
 requires-python = ">=3.14"

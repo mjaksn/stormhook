@@ -4,6 +4,32 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
+## 0.1.1 - 2026-12-23
+
+Fixes, with no change to the configuration or the payload. Upgrading needs nothing
+beyond the new version.
+
+### Fixed
+
+- A save cut short, by a power cut or a kill, left a temporary file in the data
+  directory for good. One left while saving `secrets.toml` holds a copy of its secrets.
+  Each start now removes such files and logs how many. One written less than a minute
+  before a start stays until the next.
+- The delivery history and the log said an item had ended when a delivery was dropped
+  because its trigger had stopped reporting the item there: disabled, removed or pointed
+  at another target, say. They now give that reason.
+- On Windows, a save could fail while another program, such as a virus scanner, had the
+  file open for a moment, and a page could answer 500 while a save was replacing a file.
+  Both are now tried again for up to half a second.
+
+### Changed
+
+- The settings UI reads the configuration on a thread, so a slow disk or SD card does
+  not hold up polls and deliveries while a page loads.
+- The settings UI says more exactly which failures are emailed, and when removing a
+  trigger ends what it started. The README, the setup guide and the other documents
+  were checked against the code and corrected.
+
 ## 0.1.0 - 2026-12-21
 
 The first release. stormhook watches public weather data for one location and calls a

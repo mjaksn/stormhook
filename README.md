@@ -11,7 +11,7 @@ Watches publicly accessible weather data for one location and, when a configured
 trigger fires, calls that trigger's target: an HTTP request carrying a JSON payload,
 usually to a Home Assistant webhook. It is meant to run in Docker on a Raspberry Pi.
 
-**Status: early, released as 0.1.0.** `CHANGELOG.md` lists what each release changed.
+**Status: early, released as 0.1.1.** `CHANGELOG.md` lists what each release changed.
 The service loads and checks its configuration at start, answers a health check, polls
 NWS alerts for the configured point, and sends what each alert trigger reports to its
 target. While a trigger reads the NWS forecast, it also polls the point's gridpoint
@@ -71,7 +71,7 @@ stormhook --port 5002 --data-dir .
 ```
 
 or in a container, with the configuration in a volume, from the published image
-(`ghcr.io/mjaksn/stormhook:0.1.0`, or `mjaksn/stormhook:0.1.0` on Docker Hub, tagged
+(`ghcr.io/mjaksn/stormhook:0.1.1`, or `mjaksn/stormhook:0.1.1` on Docker Hub, tagged
 `stormhook` as `docs/setup.md` shows) or built from source:
 
 ```
