@@ -32,7 +32,7 @@ classifiers = [
 # versions and their hashes, and that is what the image and CI install. These
 # ranges are what a build from source would see.
 dependencies = [
-    "fastapi>=0.165.0,<0.168",
+    "fastapi>=0.165.0,<0.169",
     "httpx2>=2.16.2,<3",
     # The settings UI's pages.
     "jinja2>=3.1.6,<4",
