@@ -291,19 +291,26 @@ async def test_the_wait_is_on_disk_before_the_request_and_before_the_outbox_lets
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("sent", [b"", b'{"status": "succeeded"}', b"  \n"])
-async def test_a_callback_in_time_is_taken_once(data_dir: Path, sent: bytes) -> None:
+async def test_a_callback_in_time_is_taken_once(
+    data_dir: Path, sent: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reported: list[mail.Event] = []
     poller = poller_for(data_dir, answering(), Target())
     poller.callbacks = poller.service.callbacks = callbacks_in(
-        data_dir, timeout=0.5, report=reported.append
+        data_dir, timeout=30.0, report=reported.append
     )
     await answered(poller.callbacks)
     async with asgi(poller) as client:
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
         assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
-    # Past its timeout now, and nothing is reported. The timeout leaves a slow runner
-    # time to post the callback before it passes, as Windows CI was not given at 0.1 s.
-    await asyncio.sleep(0.7)
+    # Past its timeout now, and nothing is reported. The loop's clock is moved there, not
+    # waited for: a timeout short enough to wait out can pass before a slow runner has
+    # posted the callback, as it did on Windows CI at 0.1 s and again at 0.5 s.
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "time", lambda: now() + 31.0)
+        await asyncio.sleep(0.01)
     assert reported == []
     assert poller.callbacks.missed == 0
     assert poller.callbacks.records == []
@@ -751,8 +758,8 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
 async def test_a_restart_keeps_what_the_outbox_needs_and_drops_what_is_done_with(
     data_dir: Path, state: str, pending: bool, hours: int, left: list[str], emailed: list[str]
 ) -> None:
-    # Long enough that a record left waiting is still waiting when this run stops.
-    before = callbacks_in(data_dir, timeout=0.3)
+    # Only a missed one is to pass its timeout before this run stops, however slow it is.
+    before = callbacks_in(data_dir, timeout=0.05 if state == "missed" else 30.0)
     await before.sending(DLV, ABOUT, NOW)
     if state == "confirmed":
         assert await before.receive(token(data_dir), "succeeded", None)
