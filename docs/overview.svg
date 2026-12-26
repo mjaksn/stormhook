@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+  <title id="t">How stormhook operates</title>
+  <desc id="d">stormhook polls four public weather sources: NWS alerts, the NWS forecast, SPC outlooks and SPC mesoscale discussions. It tracks what each says about your location, matches the changes against your triggers, and sends a JSON request to a receiver, usually a Home Assistant automation, which can call back to confirm it ran. You set it up in its settings UI, and it emails you only when stormhook itself is failing.</desc>
+  <style>
+    .page { fill: #ffffff; stroke: #d0d7de }
+    .core { fill: #eef4fc; stroke: #2357a5; stroke-width: 2 }
+    .box { fill: #ffffff; stroke: #8c96a3; stroke-width: 1.25 }
+    .head { fill: #1f2328; font-size: 17px; font-weight: 600 }
+    .name { fill: #1f2328; font-size: 15px; font-weight: 600 }
+    .note { fill: #57606a; font-size: 13px }
+    .line { fill: none; stroke: #57606a; stroke-width: 1.75 }
+    .back { stroke-dasharray: 5 4 }
+    .tip { fill: #57606a }
+    .dot { fill: #2357a5 }
+    .num { fill: #ffffff; font-size: 14px; font-weight: 600 }
+    @media (prefers-color-scheme: dark) {
+      .page { fill: #12181d; stroke: #30363d }
+      .core { fill: #172436; stroke: #7daeff }
+      .box { fill: #1c232b; stroke: #6e7a87 }
+      .head, .name { fill: #f0f3f6 }
+      .note { fill: #b1bac4 }
+      .line { stroke: #b1bac4 }
+      .tip { fill: #b1bac4 }
+      .dot { fill: #7daeff }
+      .num { fill: #12181d }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="tip" d="M0 0 10 5 0 10z"/></marker>
+  </defs>
+  <rect class="page" x="1" y="1" width="998" height="538" rx="12"/>
+
+  <!-- The sources -->
+  <text class="head" x="24" y="52">Public weather data</text>
+  <g>
+    <rect class="box" x="24" y="72" width="190" height="62" rx="8"/>
+    <text class="name" x="40" y="98">NWS alerts</text>
+    <text class="note" x="40" y="119">every 30 seconds</text>
+    <rect class="box" x="24" y="150" width="190" height="62" rx="8"/>
+    <text class="name" x="40" y="176">NWS forecast</text>
+    <text class="note" x="40" y="197">every 15 minutes</text>
+    <rect class="box" x="24" y="228" width="190" height="62" rx="8"/>
+    <text class="name" x="40" y="254">SPC outlooks</text>
+    <text class="note" x="40" y="275">every 5 minutes</text>
+    <rect class="box" x="24" y="306" width="190" height="62" rx="8"/>
+    <text class="name" x="40" y="332">SPC discussions</text>
+    <text class="note" x="40" y="353">every 2 minutes</text>
+  </g>
+  <path class="line" d="M214 181H242M214 259H242M214 337H242V103M214 103H242"/>
+
+  <!-- stormhook -->
+  <rect class="core" x="270" y="24" width="380" height="368" rx="12"/>
+  <text class="head" x="294" y="54">stormhook</text>
+  <path class="line" d="M242 103H292" marker-end="url(#a)"/>
+  <g>
+    <rect class="box" x="294" y="72" width="332" height="62" rx="8"/>
+    <circle class="dot" cx="320" cy="103" r="13"/><text class="num" x="320" y="108" text-anchor="middle">1</text>
+    <text class="name" x="346" y="98">Poll</text>
+    <text class="note" x="346" y="119">Fetch new data, and notice if it goes stale</text>
+    <rect class="box" x="294" y="150" width="332" height="62" rx="8"/>
+    <circle class="dot" cx="320" cy="181" r="13"/><text class="num" x="320" y="186" text-anchor="middle">2</text>
+    <text class="name" x="346" y="176">Track</text>
+    <text class="note" x="346" y="197">Follow what applies to your location</text>
+    <rect class="box" x="294" y="228" width="332" height="62" rx="8"/>
+    <circle class="dot" cx="320" cy="259" r="13"/><text class="num" x="320" y="264" text-anchor="middle">3</text>
+    <text class="name" x="346" y="254">Match</text>
+    <text class="note" x="346" y="275">Has a trigger started, updated or ended?</text>
+    <rect class="box" x="294" y="306" width="332" height="62" rx="8"/>
+    <circle class="dot" cx="320" cy="337" r="13"/><text class="num" x="320" y="342" text-anchor="middle">4</text>
+    <text class="name" x="346" y="332">Deliver</text>
+    <text class="note" x="346" y="353">Send it, and try again if that fails</text>
+  </g>
+  <path class="line" d="M460 134V148" marker-end="url(#a)"/>
+  <path class="line" d="M460 212V226" marker-end="url(#a)"/>
+  <path class="line" d="M460 290V304" marker-end="url(#a)"/>
+
+  <!-- The receiver -->
+  <text class="head" x="786" y="282">Your receiver</text>
+  <rect class="box" x="786" y="300" width="190" height="74" rx="8"/>
+  <text class="name" x="802" y="331">Home Assistant</text>
+  <text class="note" x="802" y="353">or any other webhook</text>
+  <path class="line" d="M626 322H784" marker-end="url(#a)"/>
+  <text class="note" x="718" y="313" text-anchor="middle">JSON request</text>
+  <path class="line back" d="M786 353H628" marker-end="url(#a)"/>
+  <text class="note" x="718" y="373" text-anchor="middle">optional callback</text>
+
+  <!-- The owner -->
+  <rect class="box" x="124" y="438" width="326" height="78" rx="8"/>
+  <text class="name" x="140" y="465">Settings UI</text>
+  <text class="note" x="140" y="486">You set the location, triggers and targets,</text>
+  <text class="note" x="140" y="504">send tests and see the history</text>
+  <path class="line" d="M360 438V394" marker-end="url(#a)"/>
+  <rect class="box" x="490" y="438" width="326" height="78" rx="8"/>
+  <text class="name" x="506" y="465">Failure email</text>
+  <text class="note" x="506" y="486">Only about stormhook itself: a stale source,</text>
+  <text class="note" x="506" y="504">a failed delivery or a missing callback</text>
+  <path class="line" d="M560 392V436" marker-end="url(#a)"/>
+</svg>
