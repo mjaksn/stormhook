@@ -19,6 +19,7 @@ from stormhook.delivery import (
     BACKOFF_SECONDS,
     SCHEMA,
     Delivery,
+    Item,
     Opened,
     Sender,
     Sent,
@@ -165,7 +166,7 @@ async def drain(sender: Sender) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
-def delivery(item: AlertItem | None = None, **fields: Any) -> Delivery:
+def delivery(item: Item | None = None, **fields: Any) -> Delivery:
     defaults: dict[str, Any] = {
         "id": "dlv_invented0000000000000",
         "trigger": "tornado-warning",

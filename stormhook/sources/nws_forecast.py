@@ -2,7 +2,8 @@
 
 Terms: NWS data is public domain (weather.gov/disclaimer); the NWS name and logo are
 trademarks and no endorsement may be implied. The API requires a User-Agent and asks
-that it carry a contact address, which goes in the User-Agent of these requests only.
+that it carry a contact address, which goes only in the User-Agent of requests to that
+API.
 
 The point is looked up in ``/points``, which names the forecast office's grid cell
 holding it and the time zone there; the poller does so at its first poll, again once a

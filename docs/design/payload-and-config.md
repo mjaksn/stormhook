@@ -283,14 +283,15 @@ period is over, or with `"trigger_changed"`, which includes a trigger moved to a
 day: that ends the old day's period and starts the new day's. The day is checked only
 to start: once started, tomorrow's risk is not ended at local midnight when it becomes
 today's, so a receiver's reminders run until the weather is over. The Day 1, 2 and 3
-files are polled every 5 minutes with `If-None-Match`; of two copies of one period, the
-later issue is the one taken, and an issue older than the one held, from a cache that
-is behind, is ignored. A file that cannot be fetched or read fails the poll and changes
-nothing, and so does a risk category whose area is missing, or an area whose category
-cannot be read at all (no label and no number for it), either of which would otherwise
-look like a downgrade. A category that is read but not known, as one the SPC adds later
-would be, is left out. A failed daily time zone lookup keeps the zone already known.
-The state file is `spc-outlook.json`, with `spc-outlook.point` beside it.
+files are polled every 5 minutes with `If-None-Match` and `If-Modified-Since`; of two
+copies of one period, the later issue is the one taken, and an issue older than the one
+held, from a cache that is behind, is ignored. A file that cannot be fetched or read
+fails the poll and changes nothing, and so does a risk category whose area is missing,
+or an area whose category cannot be read at all (no label and no number for it), either
+of which would otherwise look like a downgrade. A category that is read but not known,
+as one the SPC adds later would be, is left out. A failed daily time zone lookup keeps
+the zone already known. The state file is `spc-outlook.json`, with `spc-outlook.point`
+beside it.
 
 A trigger pointed at another target while it follows a period ends it at the old target
 with `"trigger_changed"` and starts it at the new one, even after local midnight, when
@@ -415,10 +416,12 @@ point the state was kept for and, on a second line, the grid cell whose forecast
 holds; both files are owner-only, and the cell is written nowhere else. With it, a
 forecast from another cell is read though it is the older of the two, whether the point
 moved cell while stormhook ran or while it was stopped; without it, the new cell's
-forecast would be taken for a stale copy until its office issued a newer one. The
-forecast is polled only while an enabled trigger reads it, or until it has finished what
-the state file holds for a trigger disabled or removed while stormhook was stopped, so
-that trigger still ends what it started, and has saved that it did. Then it stops
+forecast would be taken for a stale copy until its office issued a newer one. Both files
+also carry the same random mark for that cell, in the point file on a third line, so
+that after a restart stormhook can tell whether the two were saved for the same cell.
+The forecast is polled only while an enabled trigger reads it, or until it has finished
+what the state file holds for a trigger disabled or removed while stormhook was stopped,
+so that trigger still ends what it started, and has saved that it did. Then it stops
 fetching, and no longer counts towards `/health` or the staleness email.
 
 ## The callback
@@ -452,19 +455,19 @@ its token answers 404, as a used one does.
 The token is derived from `delivery.id` with a key stormhook keeps in `callback.key`, so
 every try of one delivery carries the same token, and a callback for a try whose answer
 was lost still counts. Each try's `expires_at` is that try's `sent_at` plus
-`callbacks.timeout_seconds`, both by the time alerts are judged by, and the timeout runs
-from the try that was answered. A callback that comes while the delivery is still being
-tried stops the tries: sending again could run the automation twice. It stays on disk
-until the outbox is saved without the delivery, so a restart in between does not send it
-either. What is awaited is kept in `callbacks.json`, so a restart neither forgets a wait
-nor turns away its callback, and one whose timeout passed while stormhook was stopped is
-emailed at the first good poll, by the time alerts are judged by. If the outbox itself
-was lost, by a changed location or a state file that could not be read, a try that was
-under way is still waited for, and its miss says it is not known whether the receiver
-answered. Within a run every deadline counts on the monotonic clock, so NTP putting the
-clock right moves none of them. A `base_url` ending in `/` gives the same URL as one
-without. The token is never logged, and uvicorn's access log shows a callback's path as
-`/callbacks/[redacted]`.
+`callbacks.timeout_seconds`, both by the time sources are judged by, and the timeout
+runs from the try that was answered. A callback that comes while the delivery is still
+being tried stops the tries: sending again could run the automation twice. It stays on
+disk until the outbox is saved without the delivery, so a restart in between does not
+send it either. What is awaited is kept in `callbacks.json`, so a restart neither
+forgets a wait nor turns away its callback, and one whose timeout passed while stormhook
+was stopped is emailed at the first good poll, by the time sources are judged by. If the
+outbox itself was lost, by a changed location or a state file that could not be read, a
+try that was under way is still waited for, and its miss says it is not known whether
+the receiver answered. Within a run every deadline counts on the monotonic clock, so NTP
+putting the clock right moves none of them. A `base_url` ending in `/` gives the same
+URL as one without. The token is never logged, and uvicorn's access log shows a
+callback's path as `/callbacks/[redacted]`.
 
 A minimal Home Assistant automation, for illustration only (check the syntax against
 the Home Assistant version in use):
@@ -549,9 +552,10 @@ all; one alone is refused at start, since it would skip the login without saying
 - **A 2xx means only "the receiver answered".** Without a callback, that is all
   stormhook ever claims.
 - **Order** is kept per item, trigger and target: an `updated` is never sent before its
-  `started`, and nothing for an item follows its `ended`. Each goes at its own pace, so
-  a target that does not answer holds up no other, not even the new target of a trigger
-  pointed elsewhere.
+  `started`, and nothing of a run is sent after its `ended`. An item can start again
+  after it ended, which begins a new run. Each item, trigger and target goes at its own
+  pace, so a target that does not answer holds up no other, not even the new target of a
+  trigger pointed elsewhere.
 - **A trigger starts for an alert when it first matches it**, including an alert already
   in force when the trigger is added, enabled or given another target, and it sends
   `ended` only for an alert it started, to the target it started it at. A trigger that
@@ -566,28 +570,29 @@ all; one alone is refused at start, since it would skip the login without saying
   and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
-  nothing already delivered is sent again. A delivery is saved in `nws-alerts.json`
-  before its first request, by target id and never by URL, so one a restart interrupted
-  is sent again with the same `delivery.id`; a receiver may get it twice, and the id is
-  how it can tell. One made while the state cannot be saved goes out anyway, and may be
-  sent again under a new id after a restart. After a restart, saved deliveries wait for
-  the first good poll, which judges the alerts by a clock that can be trusted. A
-  `started` known not to have reached its receiver is held while the response has not
-  listed its alert: one cancelled while stormhook was down is still tracked until a
-  second response leaves it out. Once the alert is over it is dropped with everything
-  after it to that target, its `ended` included, so the receiver does not get an alarm
-  for weather that is over; once the alert is listed it is sent. Known means never
-  tried, or refused at every try before any of the request was sent: the delivery is
-  marked in flight in the state file before each request, and the mark is cleared only
-  while every try so far was refused that way. An error status does not clear it, since
-  a proxy in front of the receiver can answer 502 or 504 after passing the request on. A
-  `started` that may have arrived is sent again with its own id before its `ended`. The
-  same hold covers a `started` a trigger sends to catch up, and without any restart, a
-  `started` refused at every try before any of it was sent is dropped with its `ended`
-  if that `ended` is queued while it waits to be tried again, and for a trigger that
-  reports no `ended`, with what follows it if the alert is over by then. If the save
-  before a request fails as well, the file still says it was never tried, and a restart
-  may then drop a `started` that arrived.
+  nothing whose outcome was saved is sent again. A delivery is saved in its source's
+  state file (`nws-alerts.json` for NWS alerts) before its first request, by target id
+  and never by URL, so one a restart interrupted is sent again with the same
+  `delivery.id`; a receiver may get it twice, and the id is how it can tell. One made
+  while the state cannot be saved goes out anyway, and may be sent again under a new id
+  after a restart. After a restart, saved deliveries wait for the first good poll, which
+  judges the alerts by a clock that can be trusted. A `started` known not to have
+  reached its receiver is held while the response has not listed its alert: one
+  cancelled while stormhook was down is still tracked until a second response leaves it
+  out. Once the alert is over it is dropped with everything after it to that target, its
+  `ended` included, so the receiver does not get an alarm for weather that is over; once
+  the alert is listed it is sent. Known means never tried, or refused at every try
+  before any of the request was sent: the delivery is marked in flight in the state file
+  before each request, and the mark is cleared only while every try so far was refused
+  that way. An error status does not clear it, since a proxy in front of the receiver
+  can answer 502 or 504 after passing the request on. A `started` that may have arrived
+  is sent again with its own id before its `ended`. The same hold covers a `started` a
+  trigger sends to catch up, and without any restart, a `started` refused at every try
+  before any of it was sent is dropped with its `ended` if that `ended` is queued while
+  it waits to be tried again, and for a trigger that reports no `ended`, with what
+  follows it if the alert is over by then. If the save before a request fails as well,
+  the file still says it was never tried, and a restart may then drop a `started` that
+  arrived.
 - **`/health`** names the sources that are stale in `stale_sources`, as items name their
   source, and answers 503 while any is. It counts the deliveries that failed since the
   start, in `failed_deliveries`, and the callbacks that did not come within the timeout,
@@ -607,7 +612,11 @@ waits on and the deliveries not yet made, which stormhook alone writes, and
 configured location no longer matches the point recorded, the state is emptied and the
 new point recorded, so alerts tracked at the old point are not reported ended at the new
 one. If the point file cannot be read the state is kept, since that is not a move; one
-made at the same time is then not seen, and the old point's alerts end at the new one. A
+made at the same time is then not seen, and the old point's alerts end at the new one.
+Each other source keeps its own pair the same way, named `nws-forecast`, `spc-outlook`
+and `spc-md`. The directory also holds `callback.key`, the key callback tokens are made
+with; `callbacks.json`, the callbacks still awaited or still taken late; and
+`history.json`, the newest delivery outcomes. All of these are owner-only too. A
 directory that does not exist stops stormhook at start; missing files are an empty first
 run.
 
@@ -621,7 +630,7 @@ Each setting lives in exactly one of the two; a setting in the wrong file is a
 configuration error, not a value to merge. The UI owns both files and rewrites them
 whole, so hand edits made while stormhook is stopped are read, but their comments and
 layout do not survive the next save. `secrets.toml` also holds the UI password's scrypt
-hash. Examples use an invented location.
+hash. For the location, examples use a public place, never a home.
 
 ### Global
 
@@ -641,6 +650,7 @@ security = "starttls"   # "starttls", "tls" or "none"
 [units]
 # US customary by default; a trigger can still name its own unit.
 temperature = "F"
+# Speed and length are saved, but not used yet.
 speed = "mph"
 length = "in"
 

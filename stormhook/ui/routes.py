@@ -457,7 +457,7 @@ async def status_sources(request: Request) -> Response:
 
 @router.get("/status/sources/{source}/data", response_class=HTMLResponse)
 async def status_source_data(request: Request, source: str) -> Response:
-    """Show the masked text of one source's last good read, for the dialog."""
+    """Show the text of one source's last good read, as its poller kept it, for the dialog."""
     settings = await _load(request)
     _signed_in_or_403(request, settings)
     ui = _ui(request)
@@ -692,7 +692,9 @@ async def save_target(request: Request) -> Response:
         if url:
             urls[target_id] = {"url": url}
         elif target_id not in urls:
-            raise forms.FormError([f"targets.{target_id}.url: A new target needs a URL"])
+            raise forms.FormError(
+                [f"targets.{target_id}.url: Enter a URL; none is saved for this target"]
+            )
 
     return await _change(
         request, config_change, secrets_change, page="targets.html", context=_targets_context
@@ -967,7 +969,7 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
 
 @router.get("/probes/{probe_id}", response_class=HTMLResponse)
 async def probe_state(request: Request, probe_id: str) -> Response:
-    """Where a test stands; the trigger page reloads it in place until it ends."""
+    """Where a test stands; the triggers page reloads it in place until it ends."""
     settings = await _load(request)
     if not _signed_in(request, settings):
         return Response(status_code=403)

@@ -19,8 +19,8 @@ security = "starttls"   # "starttls", "tls" or "none"
 
 [units]
 temperature = "F"       # "F" or "C"
-speed = "mph"
-length = "in"
+speed = "mph"           # "mph", "km/h" or "kt"; saved, but not used yet
+length = "in"           # "in" or "mm"; saved, but not used yet
 
 [staleness]
 # How long each source may go without being fetched and read whole before it counts

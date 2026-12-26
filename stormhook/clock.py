@@ -49,12 +49,12 @@ class TrustedClock:
         self._monotonic = monotonic
         # While the system clock is off: the server's time at the last answer, and the
         # monotonic clock then. Kept so the failure email, sent when no answer is
-        # coming, still tells the time by the clock the alerts are judged by; carried
+        # coming, still tells the time by the clock the sources are judged by; carried
         # forward on the monotonic clock, since NTP may put the system clock right
         # before another answer says so.
         self._anchor: tuple[datetime, float] | None = None
         self._clock_off = False
-        # The time alerts were last judged by: it does not step back by a little.
+        # The time a source was last judged by: it does not step back by a little.
         self._judged: datetime | None = None
 
     def now(self) -> datetime:

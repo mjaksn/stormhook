@@ -75,6 +75,7 @@
         <select name="length">{% for u in ["in", "mm"] %}<option {% if sel('length', cfg.units.length) == u %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
       </label>
     </div>
+    <p class="hint">Only the temperature unit is used so far. Speed and length are saved, but nothing reads them yet: alerts give gusts in mph and hail in inches.</p>
     <p class="hint">How long each source may go without a good read before it is reported stale, in minutes.</p>
     <div class="row">
       <label>NWS alerts <input name="nws_alerts_minutes" inputmode="numeric" value="{{ v('nws_alerts_minutes', cfg.staleness.nws_alerts_minutes) }}"></label>

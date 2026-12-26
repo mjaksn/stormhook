@@ -2,8 +2,10 @@
 
 The status page shows each source's last body, and a body can place the home: the NWS
 alerts title names the coordinates, and the forecast carries the grid cell's outline,
-links, office and elevation. Pollers mask a body as they take it, so the UI only ever
-holds masked text. Alert polygons, area names and county codes stay as received.
+links, office and elevation. The alerts and forecast pollers mask a body as they take
+it, so the UI never holds the unmasked text of either. The SPC files and discussions are
+national, so they are kept as received. Alert polygons, area names and county codes stay
+as received.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ _CELL_KEYS = ("geometry", _OFFICE_KEY, "elevation")
 
 @dataclass(frozen=True)
 class Part:
-    """One labelled, timed piece of a source's last good read, already masked."""
+    """One labelled, timed piece of a source's last good read, as its poller keeps it."""
 
     label: str
     fetched_at: datetime

@@ -33,6 +33,10 @@ from test_delivery import (
     settings_with,
 )
 from test_nws_alerts import NOW, TOR, collection, feature
+from test_spc_outlook import cake
+from test_spc_outlook import read as read_outlook
+from test_spc_probabilities import chances, hatched
+from test_spc_probabilities import read as read_probability
 
 from stormhook import __main__ as cli
 from stormhook import config, mail
@@ -45,7 +49,9 @@ from stormhook.callbacks import (
     token_for,
 )
 from stormhook.delivery import Sender
+from stormhook.history import History
 from stormhook.poller import AlertsPoller
+from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.storage import write_atomic
 
 # Invented, like everything here.
@@ -532,11 +538,58 @@ async def test_a_failed_delivery_is_emailed_and_its_callback_still_taken_late(
     await drain(sender)
     (failed,) = reported
     assert failed.title == "a delivery for trigger tornado-warning failed"
-    assert "The request failed (ConnectError)" in failed.detail
+    assert "The delivery failed (ConnectError)" in failed.detail
     assert states(data_dir) == ["failed"]
     assert await callbacks.receive(token(data_dir), "succeeded", None)
     assert reported[-1].title == "trigger tornado-warning's automation ran after all"
     await callbacks.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("item", "name", "risk"),
+    [
+        (read_outlook(cake("ENH")), "SPC categorical outlook 2026-12-06", "ENH"),
+        (read_probability(chances(10), hatched()), "SPC tornado outlook 2026-12-06", "10%, CIG1"),
+    ],
+    ids=["categorical", "tornado"],
+)
+async def test_an_email_names_an_outlook_without_its_risk(
+    data_dir: Path, target: Target, item: OutlookItem, name: str, risk: str
+) -> None:
+    # An email reports stormhook's own failures and never the weather; the history does.
+    old = 'source = "nws.alerts"\nevents = ["Tornado Warning"]'
+    new = (
+        'source = "spc.outlook"\nproduct = "categorical"\nday = "tomorrow"\nat_least = "ENH"\n'
+        "expect_callback = true"
+    )
+    settings = settings_with(data_dir, CALLBACKS, replace=(old, new))
+    reported: list[mail.Event] = []
+    callbacks = callbacks_in(data_dir, report=reported.append)
+    history = History(data_dir)
+    for _ in range(3):
+        target.refuse()
+    sender = Sender(
+        settings,
+        save=nothing,
+        client=client_for(target),
+        sleep=Sleeps(),
+        callbacks=callbacks,
+        history=history,
+    )
+    sender.add([delivery(item, transition="ended", end_reason="expired")])
+    await drain(sender)
+    assert await callbacks.receive(token(data_dir), "succeeded", None)
+    await callbacks.aclose()
+    await history.aclose()
+    assert [e.title for e in reported] == [
+        "a delivery for trigger tornado-warning failed",
+        "trigger tornado-warning's automation ran after all",
+    ]
+    for event in reported:
+        assert f"reported ended for {name} to target" in event.detail
+        assert risk not in event.detail
+    assert [e.about for e in history.entries] == [f"{name} ({risk})"]
 
 
 @pytest.mark.anyio
@@ -582,7 +635,7 @@ async def test_a_callback_trigger_whose_target_has_no_url_is_emailed(
     await callbacks.aclose()
     assert target.requests == []
     (failed,) = reported
-    assert "The request failed (the target has no URL)" in failed.detail
+    assert "The delivery failed (the target has no URL)" in failed.detail
 
 
 @pytest.mark.anyio
@@ -602,7 +655,7 @@ async def test_a_bug_while_sending_to_a_callback_trigger_is_emailed(
     await drain(sender)
     await callbacks.aclose()
     (failed,) = reported
-    assert "The request failed (an error in stormhook (TypeError))" in failed.detail
+    assert "The delivery failed (an error in stormhook (TypeError))" in failed.detail
 
 
 @pytest.mark.anyio

@@ -88,7 +88,8 @@ flowchart TD
     STAMP --> ISCB{"Expects a callback?"}
     ISCB -->|"yes"| REC["callbacks.json record: sending,<br/>expires_at = sent_at + timeout_seconds,<br/>saved before the request. The url is<br/>base_url/callbacks/ and the token"] --> AGAIN
     ISCB -->|"no"| AGAIN{"Overtaken, obsolete or called<br/>back during those saves?"}
-    AGAIN -->|"yes"| SKIP
+    AGAIN -->|"overtaken or obsolete"| SKIP
+    AGAIN -->|"called back"| SKIP2
     AGAIN -->|"no"| POST["Build the payload and POST it as JSON:<br/>10 s for each read or write,<br/>20 s for the whole request"]
     POST --> RES{"Answer?"}
     RES -->|"2xx"| OK["With a callback: the record turns waiting,<br/>its timeout counting from this try"]
@@ -100,7 +101,8 @@ flowchart TD
     CLR -->|"yes"| UNM["in_flight false, save"] --> WAIT
     CLR -->|"no: it may have arrived,<br/>even with an error status"| WAIT["Wait 30 s after the first try,<br/>90 s after the second"]
     WAIT --> AGAIN2{"Overtaken, obsolete or called<br/>back during the wait?"}
-    AGAIN2 -->|"yes"| SKIP
+    AGAIN2 -->|"overtaken or obsolete"| SKIP
+    AGAIN2 -->|"called back"| SKIP2
     AGAIN2 -->|"no"| MARK
     H -.->|"an error in stormhook itself"| FAIL
     FAIL["failed_deliveries plus 1, history: failed,<br/>logged with the status or error type"] --> FEMAIL{"Expects a callback?"}
@@ -133,8 +135,8 @@ settings UI is such a restart.
 flowchart TD
     R(["stormhook starts, or starts again<br/>after a save in the settings UI"]) --> LOAD["Each source loads its state file"]
     LOAD --> PT{"Kept for this point,<br/>and readable?"}
-    PT -->|"another point, none recorded,<br/>or a file that cannot be read"| EMPTY(["Tracking from nothing: the outbox is lost,<br/>and items a trigger matches start again"])
-    PT -->|"yes"| STAGE["The outbox is staged in order, with<br/>attempts and in_flight as saved"]
+    PT -->|"another point, none recorded,<br/>or a state file that cannot be read"| EMPTY(["Tracking from nothing: the outbox is lost,<br/>and items a trigger matches start again"])
+    PT -->|"yes, or a point file<br/>that cannot be read"| STAGE["The outbox is staged in order, with<br/>attempts and in_flight as saved"]
     STAGE --> WAITP["Nothing is sent until the source's<br/>first good poll"]
     WAITP --> POLL["First good poll: new deliveries are planned<br/>and staged after the saved ones"]
     POLL --> CBS["The callbacks kept from before are<br/>timed: section 3"]
@@ -253,10 +255,12 @@ flowchart TD
 ## 4. The failure email
 
 stormhook emails its owner only about its own health, through the SMTP server in
-`[email]`, to the `to` address in `secrets.toml`. An email never carries weather data,
-the location, a target URL, a callback token or the contact address, and no trigger can
-choose it. Reports wait in memory, so a stop drops those not yet sent, with a log line;
-every save in the settings UI is such a stop.
+`[email]`, to the `to` address in `secrets.toml`. An email never reports the weather for
+its own sake: at most it names the item a delivery was about, and never an SPC outlook's
+risk or a forecast's temperature. It never carries the location, a target URL, a
+callback token or the contact address, and no trigger can choose it. Reports wait in
+memory, so a stop drops those not yet sent, with a log line; every save in the settings
+UI is such a stop.
 
 **What raises an event, and how it is sent**
 
@@ -357,7 +361,7 @@ flowchart TD
     G1 -->|"yes"| G2{"Session cookie signed for the<br/>stored hash and not expired?"}
     G2 -->|"no"| TOLOGIN["303 to /login"]
     G2 -->|"yes"| PAGE["200, setting the CSRF cookie to the<br/>browser's own token or a new one:<br/>HttpOnly, SameSite Strict, Secure over HTTPS"]
-    FRAG(["The parts htmx reloads in place:<br/>/status/sources, /probes/{id},<br/>/settings/email/test"]) --> FS{"Signed in?"}
+    FRAG(["The parts a page fetches in place:<br/>/status/sources, /status/sources/{source}/data,<br/>/probes/{id}, /settings/email/test"]) --> FS{"Signed in?"}
     FS -->|"no"| F403["403"]
     FS -->|"yes"| F200["200"]
     OPEN(["Never behind the login: /health,<br/>/callbacks/{token}, /ui/boot,<br/>/static, /setup, /login, /logout"])
@@ -496,8 +500,8 @@ flowchart TD
     end
     TF(["POST /targets: id, name, URL"]) --> TB{"URL field blank?"}
     TB -->|"no"| TR["The new URL replaces the saved one"]
-    TB -->|"yes, an existing target"| TK["The saved URL is kept"]
-    TB -->|"yes, a new target"| TX["400: a new target needs a URL"]
+    TB -->|"yes, and one is saved"| TK["The saved URL is kept"]
+    TB -->|"yes, and none is saved"| TX["400: enter a URL"]
     EF(["POST /settings/email"]) --> OFF{"Email turned off?"}
     OFF -->|"yes"| EOFF["[email] taken out of both files"]
     OFF -->|"no"| UN{"Username given?"}
@@ -526,7 +530,7 @@ flowchart TD
     RL -.->|"refused by the loader"| X(["Exit, naming the file and the setting"])
     RL --> NEW["A new service and pollers: outboxes, callbacks.json<br/>and history.json read again, the counts in /health<br/>from 0, and a new boot id"]
     NEW --> BIND["A new server on the same port"]
-    PG(["Meanwhile, the saved page<br/>in the browser"]) --> JS["restart.js asks GET /ui/boot<br/>after 0.5 s, then every 0.7 s"]
+    PG(["Meanwhile, the saved page<br/>in the browser"]) --> JS["restart.js asks GET /ui/boot<br/>after 0.5 s, then 0.7 s after each answer"]
     JS --> BOOT{"A boot id other than<br/>the one on the page?"}
     BOOT -->|"no answer, or the same"| T30{"30 s gone?"}
     T30 -->|"no"| JS

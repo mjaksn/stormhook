@@ -85,8 +85,8 @@ def check_password(password: str, stored: str) -> bool:
         salt_bytes = _unb64(salt)
     except ValueError:
         return False
-    # Within what hash_password writes, so a hand-edited file cannot ask for hours of
-    # work or more memory than the Pi has.
+    # Bounded, with room above what hash_password writes, so a hand-edited file cannot
+    # ask for hours of work or more memory than the Pi has.
     if scheme != "scrypt" or not (2 <= cost[0] <= 2**17 and 1 <= cost[1] <= 16 and cost[2] == 1):
         return False
     return hmac.compare_digest(_scrypt(password, salt_bytes, *cost), expected)

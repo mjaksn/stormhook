@@ -168,15 +168,19 @@ class OutlookItem(BaseModel):
         """Whether the period has ended."""
         return self.valid_to <= now
 
+    def name(self) -> str:
+        """Name the item for the failure email, which never says what the risk is."""
+        return f"SPC {self.product} outlook {self.local_date.isoformat()}"
+
     def describe(self) -> str:
-        """Name the item for the log and the failure email."""
+        """Name the item with its risk, for the log and the history."""
         reading: str
         if self.product == "categorical":
             reading = self.category.label if self.category else "no risk"
         else:
             group = self.probability.conditional_intensity if self.probability else None
             reading = f"{self.percent}%" + (f", {group}" if group else "")
-        return f"SPC {self.product} outlook {self.local_date.isoformat()} ({reading})"
+        return f"{self.name()} ({reading})"
 
     def payload(self) -> dict[str, Any]:
         """Return the item as the payload's ``item`` carries it.
@@ -466,7 +470,7 @@ def newest(items: list[OutlookItem]) -> dict[str, OutlookItem]:
 
 @dataclass(frozen=True)
 class Change:
-    """One period starting, changing category or ending between two polls."""
+    """One period starting, changing category or probability, or ending between two polls."""
 
     transition: Literal["started", "updated", "ended"]
     item: OutlookItem

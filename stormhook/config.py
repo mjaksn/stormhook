@@ -1,9 +1,9 @@
 """The configuration: two TOML files the UI owns, read, validated and written back.
 
 ``config.toml`` holds nothing secret or personal and is safe to back up or share.
-``secrets.toml`` holds target URLs, SMTP credentials, the contact and email addresses
-and the location. Each setting lives in exactly one of them, so a key in the wrong file
-is an error rather than something to merge.
+``secrets.toml`` holds target URLs, SMTP credentials, the contact and email addresses,
+the location and the settings UI's password hash. Each setting lives in exactly one of
+them, so a key in the wrong file is an error rather than something to merge.
 
 The two files are written one after the other, so a crash can leave them out of step.
 The loader tolerates both ways that can happen: a URL for a target that no longer
@@ -118,7 +118,11 @@ class SmtpServer(_Model):
 
 
 class Units(_Model):
-    """Default units for values in payloads; US customary unless changed."""
+    """Default units for values in payloads; US customary unless changed.
+
+    Only ``temperature`` is used so far. ``speed`` and ``length`` are saved, but nothing
+    reads them yet: alerts give gusts in mph and hail in inches.
+    """
 
     temperature: Literal["F", "C"] = "F"
     speed: Literal["mph", "km/h", "kt"] = "mph"

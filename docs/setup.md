@@ -213,8 +213,8 @@ The payload never carries your coordinates.
 ### Webhook ids and where the YAML goes
 
 The webhook id is the last part of the target's URL in `secrets.toml`. The examples
-below read it from Home Assistant's `secrets.yaml`, so for the example targets that
-file holds:
+below read it from Home Assistant's `secrets.yaml`. They cover two of the example
+configuration's three targets, `ha-warning` and `ha-prep`, so for them that file holds:
 
 ```yaml
 stormhook_warning_webhook: replace-with-a-long-random-id-1   # [targets.ha-warning]
