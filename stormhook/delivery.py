@@ -738,11 +738,13 @@ class Sender:
 
     def _about(self, delivery: Delivery, trigger: Trigger | None) -> mail.About:
         name = getattr(trigger, "name", None) or delivery.trigger_name or delivery.trigger
+        item = delivery.item
         return mail.About(
             delivery.trigger,
             name,
             delivery.transition,
-            delivery.item.describe(),
+            # An outlook's description holds its risk, which no email reports.
+            item.name() if isinstance(item, OutlookItem) else item.describe(),
             delivery.target,
         )
 

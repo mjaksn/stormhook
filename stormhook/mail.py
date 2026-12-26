@@ -4,7 +4,7 @@ It is the one exception to "the only thing stormhook does is send a webhook", an
 narrow one: it reports a source gone stale, a delivery to a callback-expecting trigger's
 target that could not be made, and a callback that was missed, reported a failure or
 came late. It never reports the weather for its own sake: at most it names the item a
-delivery was about, which for an SPC outlook includes its risk category or percent. No
+delivery was about, and never an SPC outlook's risk or a forecast's temperature. No
 trigger can choose it. Events are gathered for a minute after the first, so an outage is
 one email and not one per failure.
 
