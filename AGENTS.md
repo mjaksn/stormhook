@@ -441,15 +441,13 @@ python -m venv .venv
 
 ## Commands
 
-Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-26 on Python 3.14.5. The same four were also run on Linux
-in the 3.15.2 image on 2026-12-26. Both images were last rebuilt on 3.15.2 on 2026-12-19
-and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
-3.14.0 (Run on 3.14.0 only).
+Every command here has been run in this checkout on Windows, and the tests, lint, format
+and type check in the Linux image too. No test count or run date is kept for those four:
+both change with ordinary work, and CI shows the current result.
 
 | Task | Command | Result |
 | --- | --- | --- |
-| Test | `pytest` | 907 passed and 10 skipped on Windows (four POSIX file mode checks, three directory sync checks and three email deadline checks); 915 passed and 2 skipped on Linux in the 3.15.2 image (the checks that Windows retries a refused rename and a refused read) |
+| Test | `pytest` | all pass; Windows skips the POSIX file mode, directory sync and email deadline checks, and Linux skips the checks that Windows retries a refused rename and a refused read |
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
@@ -481,73 +479,43 @@ reports that version, and then creates the GitHub release with that version's
 the image build on every pull request, so the release path is exercised before a tag
 needs it.
 
-Dependabot reads `pyproject.toml` and not the `.lock` files, so it proposes bumps for
-the direct runtime dependencies only; its first run here, in December 2026, did just
-that. The dev tools and every transitive pin move by hand, and a Dependabot bump needs
-`scripts/lock_hashes.py` run in the same pull request. `httpx2` pins `httpcore2`
-exactly, so a bump of one moves both pins in the same pull request.
+For Python packages, Dependabot reads `pyproject.toml` and not the `.lock` files, so it
+proposes bumps for the direct runtime dependencies only. It also proposes bumps for the
+actions and the base image. The dev tools and every transitive pin move by hand, and a
+Dependabot bump of a Python package needs `scripts/lock_hashes.py` run in the same pull
+request. `httpx2` pins `httpcore2` exactly, so a bump of one moves both pins in the same
+pull request.
 
 ## Testing
 
-Tests live in `tests/`. pytest runs with warnings as errors. One test checks that the
-version in `pyproject.toml`, `stormhook.__version__` and `stormhook --version` agree,
-since nothing else keeps them in step. The HTTP tests use FastAPI's `TestClient`, which
-takes `httpx2`. The configuration tests write their own files into `tmp_path` from
-invented values (example.com hosts, made-up webhook ids, a public place rather than a
-home) and check, among the rules, that no secret reaches an error message, a `repr` or
-`config.toml`. The start-up tests run `python -m stormhook` as a subprocess only where
-it exits before serving (a bad `--data-dir`, an invalid file), and call `load_settings`
-and `make_service` directly, checking that the log names what is missing and never a
-value. The exit paths after that (polling stopped, Ctrl-C, a server that never started,
-what the application is told about triggers) run `main` in the test process with a
-stand-in for `uvicorn.Server`; one runs it through the real uvicorn server with an
-application whose start-up fails, to check that the process ends with an error. The same
-stand-in checks that a start removes a leftover temporary file and says how many, and
-goes on when it cannot. The alerts tests never touch the network: NWS responses are
-built in the test from invented values in the shape of a live one, served by httpx2's
-`MockTransport`, with an injected clock. The tracking property tests
-(`tests/test_tracking_properties.py`) walk every short sequence of responses drawn from
-a set of invented feature shapes and check, after each poll, what must hold whatever the
-feed did; a random sample of the sequences also runs through the real poller, with fixed
-ones that restart while an ending waits, reach a memory that has lapsed, end as gone and
-come back, or are kept in force by another alert, so the walk cannot drift from it. The
-same walk gives the poller a trigger on every event and checks that each item's
-deliveries come as whole runs of `started`, updates and `ended`. A new alert rule gets a
-shape or a property there, not only a hand-built scenario. The delivery tests
-(`tests/test_delivery.py`) send to a stand-in receiver through `MockTransport` with an
-injected sleep, so retries take no time, and check the payload against the documented
-shape, that a delivery is in the state file before its first request, and that no target
-URL or exception text reaches the log. The email tests (`tests/test_mail.py`) replace
-the send with a recorder and the waits with ones the test controls, check what an email
-says and that it names no place, address or URL, take one message through a stand-in
-SMTP server on localhost, and check that the security setting decides how TLS is used.
-The callback tests (`tests/test_callbacks.py`) post to the endpoint through httpx2's
-ASGI transport, run the waits with timeouts of a fraction of a second and an injected
-wall clock, check that no token, reason or address reaches the log, and send one request
-of each kind through the real uvicorn server to check that its access log holds no
-token; with a second source's outbox beside the alerts', they check that each source's
-callbacks are timed and let go only by its own polls and saves, and that the first poll
-times those of a source no poller reads, leaving any its outbox may still send. The
-service tests (`tests/test_service.py`) run stand-in sources, to check that one ending
-stops the others with its error and that closing reaches every source even when one
-fails. The forecast, outlook, probability and discussion tests
-(`tests/test_nws_forecast.py`, `tests/test_spc_outlook.py`,
-`tests/test_spc_probabilities.py`, `tests/test_spc_md.py`) build every response from
-invented values in the shape of a live one and serve it through `MockTransport`, as the
-alerts tests do. The UI tests (`tests/test_ui.py`) cover the login, the forms, the test
-button and the delivery history, and check that pages read the configuration off the
-event loop, two at a time at most; `tests/test_latest.py` covers the status page's
-Latest line, and `tests/test_masked.py` checks that no trace of the configured point
-survives masking. The storage tests (`tests/test_storage.py`) hold a file open through a
-second handle, on Windows only, to check that a rename refused for a moment is tried
-again; with stand-ins for the rename and the read they check that one refused for good
-is given up on, that nothing is tried again on POSIX, and that another error is never
-tried again. They also check which leftover temporary files a start removes: by name, by
-age, and never a folder or a file inside one. One configuration test, on Windows only,
-opens `secrets.toml` with no sharing, to check that a load waits out a refused read.
-Async tests use anyio's pytest plugin, which comes with anyio; they check that the
-coordinates, the contact address and the API's URL never reach the log, on success or
-failure.
+Tests live in `tests/`, most of them named for the module or source they cover. pytest
+runs with warnings as errors. What holds for every test, a new one included:
+
+- **No test leaves this machine.** Weather responses are built in the test from invented
+  values in the shape of a live one, and served through httpx2's `MockTransport`.
+  Deliveries go to a stand-in receiver the same way. The few tests that use a real
+  server, uvicorn or a stand-in SMTP one, run it on localhost.
+- **Every value is invented**: example.com hosts, made-up webhook ids, and a public place
+  rather than a home. Configuration is written into `tmp_path`.
+- **Nothing private gets out, and tests check that.** No secret reaches an error message,
+  a `repr` or `config.toml`. No coordinates, contact address, API URL, target URL,
+  callback token or exception text reaches the log. No email names a place, an address or
+  a URL. No trace of the configured point survives masking. A new log line, error or
+  email gets the same check.
+- **Time is injected, not waited for.** Clocks and sleeps are passed in, so retries take
+  no time. Where a test must act before a timeout, give it a long timeout and move the
+  event loop's clock past it: a short real one can pass first on a slow CI runner.
+- **A new alert rule gets a shape or a property** in `tests/test_tracking_properties.py`,
+  not only a hand-built scenario. That file walks every short sequence of responses drawn
+  from a set of invented feature shapes and checks, after each poll, what must hold
+  whatever the feed did. A random sample also runs through the real poller, so the walk
+  cannot drift from it.
+- **`python -m stormhook` runs as a subprocess only where it exits before serving**, as
+  with a bad `--data-dir` or an invalid file. The later exit paths run `main` in the test
+  process with a stand-in for `uvicorn.Server`.
+- **The version is held in step by one test**, across `pyproject.toml`,
+  `stormhook.__version__` and `stormhook --version`. Nothing else does that.
+- **Async tests use anyio's pytest plugin**, which comes with anyio.
 
 ## Secrets in code
 
@@ -564,5 +532,5 @@ Three pydantic behaviours each leak or destroy a secret, and each has a test:
 ## Out of bounds
 
 - Do not push, open or edit pull requests or issues, or take any other action that
-  leaves this machine, without explicit permission.
+  changes something or sends files outside this machine, without explicit permission.
 - Do not commit a real location, a webhook URL, an API key or a captured payload.
