@@ -8,7 +8,8 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -115,6 +116,20 @@ async def settle(condition: Callable[[], bool], seconds: float = 5.0) -> None:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("never happened")
+
+
+@contextmanager
+def loop_moved_on(seconds: float) -> Iterator[None]:
+    """Move the running loop's clock on, so that a long timeout passes without a wait.
+
+    A timeout short enough to wait out can pass before a slow runner has done what comes
+    before it, as one did on Windows CI at 0.1 s and again at 0.5 s.
+    """
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(loop, "time", lambda: now() + seconds)
+        yield
 
 
 def asgi(poller: AlertsPoller) -> httpx2.AsyncClient:
@@ -291,9 +306,7 @@ async def test_the_wait_is_on_disk_before_the_request_and_before_the_outbox_lets
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("sent", [b"", b'{"status": "succeeded"}', b"  \n"])
-async def test_a_callback_in_time_is_taken_once(
-    data_dir: Path, sent: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_callback_in_time_is_taken_once(data_dir: Path, sent: bytes) -> None:
     reported: list[mail.Event] = []
     poller = poller_for(data_dir, answering(), Target())
     poller.callbacks = poller.service.callbacks = callbacks_in(
@@ -303,13 +316,8 @@ async def test_a_callback_in_time_is_taken_once(
     async with asgi(poller) as client:
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
         assert (await client.post(f"/callbacks/{token(data_dir)}")).status_code == 404
-    # Past its timeout now, and nothing is reported. The loop's clock is moved there, not
-    # waited for: a timeout short enough to wait out can pass before a slow runner has
-    # posted the callback, as it did on Windows CI at 0.1 s and again at 0.5 s.
-    loop = asyncio.get_running_loop()
-    now = loop.time
-    with monkeypatch.context() as patch:
-        patch.setattr(loop, "time", lambda: now() + 31.0)
+    # Past its timeout now, and nothing is reported.
+    with loop_moved_on(31.0):
         await asyncio.sleep(0.01)
     assert reported == []
     assert poller.callbacks.missed == 0
@@ -827,13 +835,13 @@ async def test_a_try_whose_outbox_was_lost_is_not_said_to_have_been_answered(
 @pytest.mark.anyio
 async def test_a_missed_callback_is_forgotten_once_its_late_window_ends(data_dir: Path) -> None:
     mono = [0.0]
-    # The timeout leaves a slow runner time to finish answering, and to move the clock
-    # below, before the miss is noticed; at 0.05 s a 3.15 runner was not given it.
-    callbacks = callbacks_in(data_dir, timeout=0.5, monotonic=lambda: mono[0])
+    callbacks = callbacks_in(data_dir, timeout=30.0, monotonic=lambda: mono[0])
     await answered(callbacks)
-    # A day later by the monotonic clock when the miss is noticed: nothing more to take.
-    mono[0] = 24 * 3600.0 + 1
-    await settle(lambda: callbacks.missed == 1 and callbacks.records == [])
+    # A day past the timeout by the monotonic clock when the miss is noticed: nothing
+    # more to take.
+    mono[0] = 24 * 3600.0 + 31
+    with loop_moved_on(31.0):
+        await settle(lambda: callbacks.missed == 1 and callbacks.records == [])
     await callbacks.aclose()
     assert states(data_dir) == []
 

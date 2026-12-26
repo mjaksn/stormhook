@@ -115,6 +115,8 @@ class Receiver:
 
 def ui_for(data_dir: Path, receiver: Receiver | None = None, **kwargs: Any) -> UiContext:
     restarts: list[int] = []
+    # A stopped clock, so that no wait a test runs into can end on a slow runner.
+    kwargs.setdefault("throttle", auth.Throttle(clock=lambda: 0.0))
     probes = Probes(
         client=httpx2.AsyncClient(transport=httpx2.MockTransport(receiver or Receiver()))
     )

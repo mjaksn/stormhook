@@ -250,13 +250,13 @@ async def test_events_within_the_minute_go_as_one_email(
     await asyncio.wait_for(waits.gathering.wait(), 5)
     mailer.report(mail.current("NWS alerts", at=NOW + timedelta(seconds=30), last=None))
     waits.open.set()
-    await settle(lambda: sends.messages)
+    # The log line, not the message: the send has the message before it is logged as sent.
+    await settle(lambda: "Sent the failure email: 2 report(s)" in caplog.text)
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
     (message,) = sends.messages
     assert message["Subject"] == "stormhook: 2 reports, NWS alerts are stale first"
     assert waits.seconds == [mail.GATHER_SECONDS]
-    assert "Sent the failure email: 2 report(s)" in caplog.text
     assert TO not in caplog.text
     assert FROM not in caplog.text
 
@@ -1089,12 +1089,12 @@ def test_a_send_in_flight_does_not_hold_up_stopping(caplog: pytest.LogCaptureFix
     # Run as uvicorn runs stormhook, under asyncio.run, which joins the default
     # executor's threads as it closes.
     caplog.set_level(logging.WARNING, logger="stormhook")
-    started = threading.Event()
-    release = threading.Event()
+    started, release, ended = threading.Event(), threading.Event(), threading.Event()
 
     def stuck(message: EmailMessage, s: SmtpServer, a: EmailAccount) -> None:
         started.set()
-        release.wait(5)
+        release.wait(30)
+        ended.set()
 
     async def main() -> None:
         mailer = mail.Mailer(
@@ -1109,12 +1109,13 @@ def test_a_send_in_flight_does_not_hold_up_stopping(caplog: pytest.LogCaptureFix
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
 
-    begun = time.monotonic()
     try:
         asyncio.run(main())
+        # Had stopping waited for the send, it would have ended by now.
+        held_up = ended.is_set()
     finally:
         release.set()
-    assert time.monotonic() - begun < 3
+    assert not held_up
     assert [r.getMessage() for r in caplog.records] == [
         "Stopping during a send; 2 report(s) may not have been emailed",
         "Stopping with 1 report(s) not emailed",
