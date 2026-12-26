@@ -55,7 +55,7 @@ COMMON_EVENTS = (
     "Freeze Warning",
     "Frost Advisory",
     "Heat Advisory",
-    "Excessive Heat Warning",
+    "Extreme Heat Warning",
     "Extreme Wind Warning",
     "High Wind Warning",
     "Wind Advisory",
@@ -74,7 +74,7 @@ class FormError(Exception):
 
 
 def mask_url(url: str) -> str:
-    """Show a target URL as its scheme, host and the last four characters, nothing more.
+    """Show a target URL as its scheme, host, port and last four characters, nothing more.
 
     A Home Assistant webhook id is the whole of its key, so the page shows only enough
     to tell one target from another.

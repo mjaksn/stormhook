@@ -532,7 +532,7 @@ async def test_a_failed_delivery_is_emailed_and_its_callback_still_taken_late(
     await drain(sender)
     (failed,) = reported
     assert failed.title == "a delivery for trigger tornado-warning failed"
-    assert "The request failed (ConnectError)" in failed.detail
+    assert "The delivery failed (ConnectError)" in failed.detail
     assert states(data_dir) == ["failed"]
     assert await callbacks.receive(token(data_dir), "succeeded", None)
     assert reported[-1].title == "trigger tornado-warning's automation ran after all"
@@ -582,7 +582,7 @@ async def test_a_callback_trigger_whose_target_has_no_url_is_emailed(
     await callbacks.aclose()
     assert target.requests == []
     (failed,) = reported
-    assert "The request failed (the target has no URL)" in failed.detail
+    assert "The delivery failed (the target has no URL)" in failed.detail
 
 
 @pytest.mark.anyio
@@ -602,7 +602,7 @@ async def test_a_bug_while_sending_to_a_callback_trigger_is_emailed(
     await drain(sender)
     await callbacks.aclose()
     (failed,) = reported
-    assert "The request failed (an error in stormhook (TypeError))" in failed.detail
+    assert "The delivery failed (an error in stormhook (TypeError))" in failed.detail
 
 
 @pytest.mark.anyio

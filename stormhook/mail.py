@@ -3,9 +3,9 @@
 It is the one exception to "the only thing stormhook does is send a webhook", and a
 narrow one: it reports a source gone stale, a delivery to a callback-expecting trigger's
 target that could not be made, and a callback that was missed, reported a failure or
-came late. It never carries weather data, and no trigger can choose it. Events are
-gathered for a minute after the first, so an outage is one email and not one per
-failure.
+came late. It never reports the weather: at most it names the item a delivery was
+about, and no trigger can choose it. Events are gathered for a minute after the first,
+so an outage is one email and not one per failure.
 
 Nothing here logs an address, and nothing goes into an email that would place the
 owner: no location, no target URL, no callback token, no contact address. Exceptions
@@ -143,7 +143,7 @@ def delivery_failed(sent: About, outcome: str, *, at: datetime) -> Event:
         f"a delivery for trigger {sent.trigger} failed",
         # A failed request may still have reached the receiver: a timeout or a
         # proxy's error status can come after it was passed on.
-        f"{sent.describe()} The request failed ({outcome}), so it is not known whether"
+        f"{sent.describe()} The delivery failed ({outcome}), so it is not known whether"
         " the automation ran.",
     )
 
@@ -341,7 +341,11 @@ async def send_detached(
 # alone, as every error here is: the text can quote the server's reply.
 _HINTS: tuple[tuple[type[BaseException], str], ...] = (
     (smtplib.SMTPAuthenticationError, "the server refused the username or password"),
-    (smtplib.SMTPNotSupportedError, "the server does not offer what the security setting asks"),
+    (
+        smtplib.SMTPNotSupportedError,
+        "the server does not support something these settings need:"
+        " STARTTLS, a login or a non-ASCII address",
+    ),
     (smtplib.SMTPRecipientsRefused, "the server refused the to address"),
     (smtplib.SMTPSenderRefused, "the server refused the from address"),
     (ssl.SSLCertVerificationError, "the server's certificate could not be verified"),
@@ -358,7 +362,8 @@ def failure_hint(e: BaseException) -> str | None:
     Never quotes ``e``'s text, which can hold an address from the server's reply.
     """
     if getattr(e, "smtp_code", None) == 530:
-        # Refused for want of a login, whatever command it came at.
+        # Refused for want of a login. One refused only at RCPT TO has no smtp_code, so
+        # it gets the hint for a refused to address instead.
         return "the server needs a login; set username and password"
     return next((h for t, h in _HINTS if isinstance(e, t)), None)
 

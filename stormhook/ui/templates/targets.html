@@ -3,7 +3,7 @@
 {% block main %}
 <h1>Targets</h1>
 <p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here.</p>
-<p class="hint">If Home Assistant and stormhook are not on the same private network, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant drops every call without saying so.</p>
+<p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant drops every call without saying so.</p>
 {% for t in targets %}
 <section class="card">
   <h2>{{ t.name }} <span class="muted">{{ t.id }}</span></h2>
@@ -16,7 +16,7 @@
       <input type="hidden" name="id" value="{{ t.id }}">
       <input type="hidden" name="existing" value="1">
       <label>Name <input name="name" value="{{ t.name }}" required></label>
-      <label>New URL <input name="url" autocomplete="off" placeholder="Leave blank to keep the saved one"></label>
+      <label>New URL <input name="url" autocomplete="off" placeholder="{{ 'Leave blank to keep the saved one' if t.url else 'None saved; enter one' }}"></label>
       <button type="submit">Save</button>
     </form>
     {% if not t.used_by %}
