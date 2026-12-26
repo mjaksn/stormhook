@@ -1568,7 +1568,7 @@ def test_the_service_s_callbacks_report_to_its_history(tmp_path: Path) -> None:
     assert service.callbacks.history is service.history
 
 
-# Fixes from Greptile's review on the pull request
+# More fixes from review on the pull request
 
 
 @pytest.mark.anyio
