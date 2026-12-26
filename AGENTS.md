@@ -250,8 +250,9 @@ Two collisions to keep straight:
   dependency.
 - **Configuration is two local files.** `config.toml` holds nothing secret or personal
   and can be backed up and shared freely. `secrets.toml` holds target URLs, SMTP
-  credentials, the contact and email addresses and the location, readable by the
-  service's user only. Each setting lives in exactly one of them.
+  credentials, the contact and email addresses, the location and the settings UI's
+  password hash, readable by the service's user only. Each setting lives in exactly one
+  of them.
 - **A contact address is required before any source is polled.** NWS asks for one in
   the User-Agent. It is personal data: it lives only in local configuration, and it is
   sent only to sources whose policy asks for it, never to targets.
@@ -328,9 +329,9 @@ Two collisions to keep straight:
   other session out. Five wrong passwords or setup codes from one address make it
   wait, doubling up to 15 minutes. The UI serves plain HTTP, like the rest of
   stormhook, so on a network that is not trusted it belongs behind a TLS proxy.
-- **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host
-  and the last four characters of the webhook id) and the SMTP password not at all. A
-  field can be replaced, never read back in full.
+- **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host,
+  port and the last four characters of the webhook id) and the SMTP password not at all.
+  A field can be replaced, never read back in full.
 - **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
   whole, atomically (write a temporary file, then rename). Hand edits work while
   stormhook is stopped, but comments and layout are not kept across a UI save. Every

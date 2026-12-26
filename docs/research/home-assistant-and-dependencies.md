@@ -55,9 +55,9 @@ the Docker Hub tag API.
 - A "test target" button cannot prove an automation exists. It can prove HA is reachable
   and the method is allowed; anything more needs the automation to do something the
   user can see.
-- If stormhook and HA are not on the same private network (Tailscale, cloud), the user
-  has to set `local_only: false` in the trigger, or every call is silently dropped. The
-  UI and docs should say so where a target is configured.
+- If stormhook's requests reach HA from an address that is not a private one (Tailscale,
+  cloud), the user has to set `local_only: false` in the trigger, or every call is
+  silently dropped. The UI and docs should say so where a target is configured.
 - Mask target URLs everywhere stormhook shows or logs them.
 
 ## Python dependencies on linux/arm/v7
