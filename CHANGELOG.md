@@ -4,6 +4,38 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
+## 0.1.2 - 2026-12-26
+
+Clearer messages and documentation, with no change to the configuration, the payload or
+the dependencies. Upgrading needs nothing beyond the new version, unless a trigger
+watches "Excessive Heat Warning": see below.
+
+### Fixed
+
+- The failure email named an SPC outlook with its risk, though it is meant to report
+  only on stormhook itself. It now gives the outlook's product and date. The delivery
+  history still shows the risk. A callback already awaited during the upgrade can still
+  name it once.
+- The trigger page suggested "Excessive Heat Warning", a name the NWS no longer uses. It
+  now suggests "Extreme Heat Warning". Event names are matched whole and saved triggers
+  are not changed, so add the new name to a trigger that has only the old one.
+- The targets page offered to keep a target's saved URL when none was saved. It now says
+  that none is saved and asks for one.
+
+### Changed
+
+- The settings page and the example configuration say that the speed and length units
+  are saved but not used yet.
+- The targets page says more exactly when a Home Assistant webhook needs
+  `local_only: false`: when stormhook's requests reach it from an address that is not a
+  private one, such as a Tailscale address.
+- When a mail server lacks something the email settings need, the hint names what that
+  can be: STARTTLS, a login or a non-ASCII address. The failure email says that a
+  delivery failed, not a request, since a target with no URL is never sent one.
+- The README is reorganised around a diagram, with a quick start. The design document,
+  the delivery flow charts and `SECURITY.md` were checked against the code and
+  corrected.
+
 ## 0.1.1 - 2026-12-26
 
 Fixes, with no change to the configuration or the payload. Upgrading needs nothing

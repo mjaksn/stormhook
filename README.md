@@ -20,7 +20,7 @@ Pi, and is set up from its own web pages.
 > Weather Radio or Wireless Emergency Alerts on a phone, and treat what stormhook sends
 > as an extra.
 
-**Status: early, released as 0.1.1.** The
+**Status: early, released as 0.1.2.** The
 [changelog](https://github.com/mjaksn/stormhook/blob/main/CHANGELOG.md) lists what each
 release changed. Before 1.0, a minor version may change the configuration or the
 payload.
@@ -85,7 +85,7 @@ With Docker, on a Raspberry Pi (32-bit or 64-bit) or an amd64 machine:
 
 ```
 docker run --detach --name stormhook --restart unless-stopped \
-  --publish 5002:5002 --volume stormhook-data:/data ghcr.io/mjaksn/stormhook:0.1.1
+  --publish 5002:5002 --volume stormhook-data:/data ghcr.io/mjaksn/stormhook:0.1.2
 docker logs stormhook 2>&1 | grep "setup code"
 ```
 
@@ -105,7 +105,7 @@ and how to upgrade.
 
 ### Other ways to run it
 
-The image is also on Docker Hub, as `mjaksn/stormhook:0.1.1`. To build it yourself, run
+The image is also on Docker Hub, as `mjaksn/stormhook:0.1.2`. To build it yourself, run
 `docker build -t stormhook .` in a clone.
 
 Without Docker, on Python 3.14 or later, install it from PyPI:
