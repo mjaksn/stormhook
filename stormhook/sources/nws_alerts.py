@@ -3,8 +3,9 @@
 Terms: NWS data is public domain (weather.gov/disclaimer); the NWS name and logo are
 trademarks and no endorsement may be implied. The API requires a User-Agent and asks
 that it carry a contact address, and recommends polling alerts no more often than every
-30 seconds. Both are honoured here: the contact address goes in the User-Agent of this
-request only, and the poller waits at least 30 seconds between requests.
+30 seconds. Both are honoured here: the contact address goes in the User-Agent, as on
+every request to the NWS API and on no other, and the poller waits at least 30 seconds
+between requests.
 
 An alert's identity is its VTEC event (office, phenomena, significance, event number and
 year), which stays the same across the messages that update it, not the message id,
@@ -65,10 +66,10 @@ _SIGNIFICANCE: dict[str, Significance] = {
 
 
 class FetchError(Exception):
-    """The alerts could not be fetched or read. The message never holds the URL.
+    """A source could not be fetched or read. The message never holds the URL.
 
-    The URL carries the location, so neither this message nor anything logged from it
-    may quote the request.
+    Some of the URLs carry the location, so neither this message nor anything logged from
+    it may quote the request.
     """
 
 

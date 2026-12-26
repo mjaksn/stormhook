@@ -2990,7 +2990,7 @@ async def test_the_time_alerts_are_judged_by_does_not_step_back_when_the_clocks_
 ) -> None:
     # Ten minutes slow, then NTP brings the system clock to 55 seconds behind: within
     # a minute of the API's, so it is trusted again, but it is behind the last judged.
-    # Polls ten seconds apart, so two would fall before the warning's end again.
+    # Polls ten seconds apart, so four would fall before the warning's end again.
     seen = await _judged(
         data_dir,
         [-600.0] * 4 + [-55.0] * 6,

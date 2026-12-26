@@ -929,7 +929,6 @@ async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Targ
     assert [b["transition"] for b in target.bodies] == ["started"]
 
 
-# The night of the 6th in grid_body() runs from 01:00Z to 15:00Z.
 @pytest.mark.anyio
 @pytest.mark.parametrize("damage", ["empty", "missing", "nulls"])
 async def test_a_forecast_with_no_low_a_trigger_reads_fails_the_poll(
@@ -1312,6 +1311,8 @@ async def test_a_point_file_that_names_no_cell_still_keeps_the_state(
     await again.aclose()
 
 
+# The night of the 6th in grid_body() runs from 01:00Z to 15:00Z. These are just before
+# its end, and after it.
 NIGHT_ENDING = datetime(2026, 12, 6, 14, 58, 30, tzinfo=UTC)
 NIGHT_OVER = datetime(2026, 12, 6, 15, 30, tzinfo=UTC)
 

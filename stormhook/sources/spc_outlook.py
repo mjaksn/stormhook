@@ -466,7 +466,7 @@ def newest(items: list[OutlookItem]) -> dict[str, OutlookItem]:
 
 @dataclass(frozen=True)
 class Change:
-    """One period starting, changing category or ending between two polls."""
+    """One period starting, changing category or probability, or ending between two polls."""
 
     transition: Literal["started", "updated", "ended"]
     item: OutlookItem

@@ -2,7 +2,7 @@
 
 Terms: NWS and SPC data is public domain (weather.gov/disclaimer); the NWS name and logo
 are trademarks and no endorsement may be implied. The API asks for a contact address in
-the User-Agent, which goes with these requests only.
+the User-Agent, which goes only with requests to that API.
 
 The SPC publishes no GeoJSON for discussions. Each is an SPC text product, AWIPS id
 ``SWOMCD``, which the NWS API lists under product type ``SWO`` and location ``MCD``,
