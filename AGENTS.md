@@ -442,8 +442,8 @@ python -m venv .venv
 ## Commands
 
 Every command here was run in this checkout on Windows. The tests, lint, format and type
-check were last run on 2026-12-23 on Python 3.14.5. The same four were also run on Linux
-in the 3.15.2 image on 2026-12-23. Both images were last rebuilt on 3.15.2 on 2026-12-19
+check were last run on 2026-12-26 on Python 3.14.5. The same four were also run on Linux
+in the 3.15.2 image on 2026-12-26. Both images were last rebuilt on 3.15.2 on 2026-12-19
 and answered `/health`. The rest was last run on 2026-12-05, then on Python 3.12.10 and
 3.14.0 (Run on 3.14.0 only).
 

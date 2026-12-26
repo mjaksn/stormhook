@@ -4,7 +4,7 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
-## 0.1.1 - 2026-12-23
+## 0.1.1 - 2026-12-26
 
 Fixes, with no change to the configuration or the payload. Upgrading needs nothing
 beyond the new version.
@@ -29,6 +29,7 @@ beyond the new version.
 - The settings UI says more exactly which failures are emailed, and when removing a
   trigger ends what it started. The README, the setup guide and the other documents
   were checked against the code and corrected.
+- FastAPI is updated to 0.168.3 and uvicorn to 0.58.0.
 
 ## 0.1.0 - 2026-12-21
 
