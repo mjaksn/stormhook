@@ -32,7 +32,7 @@ classifiers = [
 # versions and their hashes, and that is what the image and CI install. These
 # ranges are what a build from source would see.
 dependencies = [
-    "fastapi>=0.165.0,<0.168",
+    "fastapi>=0.165.0,<0.169",
     "httpx2>=2.16.2,<3",
     # The settings UI's pages.
     "jinja2>=3.1.6,<4",
@@ -45,7 +45,7 @@ dependencies = [
     "tzdata>=2026.6",
     # Plain uvicorn, never the "standard" extra: its uvloop, httptools and
     # PyYAML publish no 32-bit arm wheel, and the image is built for arm/v7.
-    "uvicorn>=0.54.0,<0.57",
+    "uvicorn>=0.54.0,<0.59",
 ]
 
 [project.scripts]
