@@ -1656,7 +1656,7 @@ async def test_a_test_s_history_entry_leaves_out_the_receiver_s_reason(data_dir:
     )
 
 
-# Copilot's second review
+# Fixes from a later review
 
 
 @pytest.mark.anyio
