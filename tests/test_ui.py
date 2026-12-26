@@ -1568,7 +1568,7 @@ def test_the_service_s_callbacks_report_to_its_history(tmp_path: Path) -> None:
     assert service.callbacks.history is service.history
 
 
-# Fixes from Greptile's review on the pull request
+# More fixes from review on the pull request
 
 
 @pytest.mark.anyio
@@ -1656,7 +1656,7 @@ async def test_a_test_s_history_entry_leaves_out_the_receiver_s_reason(data_dir:
     )
 
 
-# Copilot's second review
+# Fixes from a later review
 
 
 @pytest.mark.anyio
