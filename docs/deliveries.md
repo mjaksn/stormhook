@@ -256,10 +256,11 @@ flowchart TD
 
 stormhook emails its owner only about its own health, through the SMTP server in
 `[email]`, to the `to` address in `secrets.toml`. An email never reports the weather for
-its own sake: at most it names the item a delivery was about. It never carries the
-location, a target URL, a callback token or the contact address, and no trigger can
-choose it. Reports wait in memory, so a stop drops those not yet sent, with a log line;
-every save in the settings UI is such a stop.
+its own sake: at most it names the item a delivery was about, which for an SPC outlook
+includes its risk category or percent. It never carries the location, a target URL, a
+callback token or the contact address, and no trigger can choose it. Reports wait in
+memory, so a stop drops those not yet sent, with a log line; every save in the settings
+UI is such a stop.
 
 **What raises an event, and how it is sent**
 

@@ -3,9 +3,10 @@
 It is the one exception to "the only thing stormhook does is send a webhook", and a
 narrow one: it reports a source gone stale, a delivery to a callback-expecting trigger's
 target that could not be made, and a callback that was missed, reported a failure or
-came late. It never reports the weather: at most it names the item a delivery was
-about, and no trigger can choose it. Events are gathered for a minute after the first,
-so an outage is one email and not one per failure.
+came late. It never reports the weather for its own sake: at most it names the item a
+delivery was about, which for an SPC outlook includes its risk category or percent. No
+trigger can choose it. Events are gathered for a minute after the first, so an outage is
+one email and not one per failure.
 
 Nothing here logs an address, and nothing goes into an email that would place the
 owner: no location, no target URL, no callback token, no contact address. Exceptions
