@@ -28,9 +28,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
-# Floors and ceilings, not exact pins. requirements.lock carries the exact
-# versions and their hashes, and that is what the image and CI install. These
-# ranges are what a build from source would see.
+# Ranges, not exact pins: a floor for each, and a ceiling for all but tzdata.
+# requirements.lock carries the exact versions and their hashes, and that is what
+# the image and CI install. These ranges are what `pip install stormhook` resolves.
 dependencies = [
     "fastapi>=0.165.0,<0.169",
     "httpx2>=2.16.2,<3",
