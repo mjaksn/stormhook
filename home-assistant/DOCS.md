@@ -26,9 +26,10 @@ of your Home Assistant can open them, and they need no other password.
    Service asks for the address, and nothing is watched until both are set.
 3. On **Targets**, add the webhook of an automation, as
    `http://homeassistant:8123/api/webhook/` and the webhook's id. If Home Assistant itself
-   serves https on that port, use its usual https address instead. If that is a public
-   address, the automation's webhook trigger also needs `local_only: false`. Without it
-   Home Assistant answers every call as if it had worked and runs nothing.
+   serves https on that port, use its usual https address instead. The automation's
+   webhook trigger can keep `local_only: true`, unless Home Assistant's own log then says
+   that it received a remote request for a local webhook. It answers such a call as if it
+   had worked and runs nothing, until that trigger has `local_only: false`.
 4. On **Triggers**, choose what to watch for, then press **Send a test**.
 5. On the app's **Info** tab, turn on **Watchdog**, so that Home Assistant starts stormhook
    again if it ever stops. It is off until you do.

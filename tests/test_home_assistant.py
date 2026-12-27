@@ -5,6 +5,7 @@ import html
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -624,8 +625,17 @@ def test_home_assistant_looks_where_the_app_listens() -> None:
     assert listed("panel_admin") == "true"
 
 
+# What uvicorn does: it stops in good order, then ends by the signal it got.
+STOPS_IN_ORDER = """
+stop() { sleep 0.3; echo stopped >> "$SAID"; trap - TERM; kill $$; }
+trap stop TERM
+echo serving >> "$SAID"
+while :; do sleep 0.05; done
+"""
+
+
 @pytest.fixture
-def started(tmp_path: Path) -> Iterator[Callable[[str], subprocess.Popen[str]]]:
+def started(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]]:
     """Run start.sh as root would, with everything it calls made up but the shell."""
     commands = tmp_path / "commands"
     commands.mkdir()
@@ -640,24 +650,27 @@ def started(tmp_path: Path) -> Iterator[Callable[[str], subprocess.Popen[str]]]:
     }
     running: list[subprocess.Popen[str]] = []
 
-    def start(stormhook: str) -> subprocess.Popen[str]:
+    def start(stormhook: str, script: Path = FOLDER / "start.sh") -> subprocess.Popen[str]:
         for name, body in {**made_up, "stormhook": stormhook}.items():
             (commands / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
             (commands / name).chmod(0o755)
         path = f"{commands}{os.pathsep}{os.environ['PATH']}"
         app = subprocess.Popen(
-            ["/bin/sh", str(FOLDER / "start.sh")],
+            ["/bin/sh", str(script)],
             env={"PATH": path, "SAID": str(tmp_path / "said")},
-            stderr=subprocess.PIPE,
             text=True,
+            # So that nothing it started is left behind either, should a test fail.
+            start_new_session=True,
         )
         running.append(app)
         return app
 
     yield start
     for app in running:
-        app.kill()
-        app.communicate()
+        if sys.platform != "win32":
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(app.pid, signal.SIGKILL)
+        app.wait()
 
 
 def said(tmp_path: Path, last: str) -> list[str]:
@@ -676,7 +689,7 @@ needs_a_shell = pytest.mark.skipif(sys.platform == "win32", reason="start.sh run
 
 @needs_a_shell
 def test_the_app_gives_root_up_before_stormhook_runs(
-    started: Callable[[str], subprocess.Popen[str]], tmp_path: Path
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
 ) -> None:
     app = started('echo stormhook "$RUNS_AS" "$@" >> "$SAID"\n')
     assert app.wait(10) == 0
@@ -692,7 +705,7 @@ def test_the_app_gives_root_up_before_stormhook_runs(
 
 @needs_a_shell
 def test_a_stop_before_stormhook_listens_for_one_is_not_an_error(
-    started: Callable[[str], subprocess.Popen[str]], tmp_path: Path
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
 ) -> None:
     # Home Assistant shows an app that ends by the signal it sent as failed.
     app = started('echo loading >> "$SAID"\nexec sleep 60\n')
@@ -703,13 +716,24 @@ def test_a_stop_before_stormhook_listens_for_one_is_not_an_error(
 
 @needs_a_shell
 def test_a_stop_waits_for_stormhook_and_is_not_an_error(
-    started: Callable[[str], subprocess.Popen[str]], tmp_path: Path
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
 ) -> None:
-    # What uvicorn does: it stops in good order, then ends by the signal it got.
-    app = started(
-        'stop() { sleep 0.3; echo stopped >> "$SAID"; trap - TERM; kill $$; }\n'
-        'trap stop TERM\necho serving >> "$SAID"\nwhile :; do sleep 0.05; done\n'
-    )
+    app = started(STOPS_IN_ORDER)
+    said(tmp_path, "serving")
+    app.terminate()
+    assert app.wait(10) == 0
+    assert "stopped" in (tmp_path / "said").read_text(encoding="utf-8")
+
+
+@needs_a_shell
+def test_a_stop_as_stormhook_is_started_waits_for_it_too(
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    text = (FOLDER / "start.sh").read_text(encoding="utf-8")
+    assert text.count(" &\n") == 1
+    slow = tmp_path / "slow.sh"
+    slow.write_text(text.replace(" &\n", " &\nsleep 0.5\n"), encoding="utf-8")
+    app = started(STOPS_IN_ORDER, slow)
     said(tmp_path, "serving")
     app.terminate()
     assert app.wait(10) == 0
@@ -718,7 +742,7 @@ def test_a_stop_waits_for_stormhook_and_is_not_an_error(
 
 @needs_a_shell
 def test_stormhook_failing_is_an_error(
-    started: Callable[[str], subprocess.Popen[str]],
+    started: Callable[..., subprocess.Popen[str]],
 ) -> None:
     assert started("exit 3\n").wait(10) == 3
 
@@ -849,13 +873,29 @@ def test_taking_settings_in_starts_over_after_it_was_cut_short(
     assert {p.name for p in empty.iterdir()} == {config.CONFIG_FILE, config.SECRETS_FILE}
 
 
-def test_what_was_cut_short_is_forgotten_once_the_copies_are_gone(
-    shared: Path, empty: Path, data_dir: Path
+def test_what_was_cut_short_is_forgotten_but_said_once_the_copies_are_gone(
+    shared: Path, empty: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     (empty / UNFINISHED).touch()
     for copy in shared.iterdir():
         copy.rename(empty / copy.name)
     take_settings(shared, empty, OWN_ADDRESS)
+    assert not (empty / UNFINISHED).exists()
+    assert "cut short" in caplog.text
+
+
+@pytest.mark.parametrize("missing", [config.CONFIG_FILE, config.SECRETS_FILE])
+def test_what_was_cut_short_does_not_run_on_half_of_the_copies(
+    shared: Path, empty: Path, missing: str
+) -> None:
+    # Without its triggers stormhook would watch nothing, and look as if it did.
+    (empty / UNFINISHED).touch()
+    kept = (shared / missing).rename(empty.parent / missing)
+    with pytest.raises(config.ConfigError, match=f"{missing}: is missing"):
+        take_settings(shared, empty, OWN_ADDRESS)
+    kept.rename(shared / missing)
+    take_settings(shared, empty, OWN_ADDRESS)
+    assert config.load(empty).config.triggers
     assert not (empty / UNFINISHED).exists()
 
 

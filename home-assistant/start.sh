@@ -19,14 +19,18 @@ if [ "$(id -u)" = 0 ]; then
         /bin/sh "$0"
 fi
 
-stormhook --home-assistant --host 0.0.0.0 --data-dir /data &
 stopping=
-trap 'stopping=1; kill "$!" || :' TERM
+child=
+trap 'stopping=1; [ -z "$child" ] || kill "$child" || :' TERM
+stormhook --home-assistant --host 0.0.0.0 --data-dir /data &
+child=$!
+# Told to stop before there was a child to tell.
+[ -z "$stopping" ] || kill "$child" || :
 code=0
-wait "$!" || code=$?
+wait "$child" || code=$?
 if [ -n "$stopping" ]; then
     # The signal ended that wait at once. This one lasts until stormhook has stopped.
-    wait "$!" || :
+    wait "$child" || :
     code=0
 fi
 exit "$code"

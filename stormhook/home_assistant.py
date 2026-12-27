@@ -157,14 +157,20 @@ def take_settings(shared: Path, directory: Path, address: str) -> None:
     MQTT broker, on which the two would keep cutting each other's connection.
 
     Raises :class:`stormhook.config.ConfigError` for files that are not valid, and
-    ``OSError`` if they cannot be saved; the next start then begins again.
+    ``OSError`` if they cannot be saved; the next start then begins again, and raises
+    ``ConfigError`` if only one of the copies is left to begin with.
     """
     # The one that must not be left behind comes first, for when they are removed.
     copies = [shared / config.SECRETS_FILE, shared / config.CONFIG_FILE]
     missing = [copy.name for copy in copies if not copy.is_file()]
     unfinished = directory / UNFINISHED
     if len(missing) == len(copies):
-        unfinished.unlink(missing_ok=True)
+        if unfinished.exists():
+            log.warning(
+                "An earlier start was cut short while it took settings in, and the copies are"
+                " gone. Check that every target and trigger is there"
+            )
+            unfinished.unlink()
         return
     if not unfinished.exists() and not _nothing_set(config.load(directory), address):
         log.warning(
@@ -172,6 +178,15 @@ def take_settings(shared: Path, directory: Path, address: str) -> None:
             " taken in. Delete config.toml and secrets.toml there: secrets.toml holds secrets"
         )
         return
+    if missing and unfinished.exists():
+        raise config.ConfigError(
+            missing[0],
+            [
+                "is missing from the app's shared folder, and an earlier start was cut short"
+                " while it took settings in. Copy config.toml and secrets.toml there together,"
+                " or delete the one that is left to go on without them"
+            ],
+        )
     if missing:
         log.warning(
             "No settings were taken in: %s is missing from the app's shared folder. Copy"
