@@ -717,6 +717,24 @@ def test_a_stop_does_not_wait_for_what_comes_before_stormhook(
 
 
 @needs_a_shell
+def test_a_stop_as_root_is_given_up_keeps_stormhook_from_starting(
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    text = (FOLDER / "start.sh").read_text(encoding="utf-8")
+    last = "    exec setpriv"
+    assert text.count(last) == 1
+    slow = tmp_path / "slow.sh"
+    slow.write_text(
+        text.replace(last, f'    echo ready >> "$SAID"\n    sleep 0.5\n{last}'), encoding="utf-8"
+    )
+    app = started('echo stormhook >> "$SAID"\n', slow)
+    said(tmp_path, "ready")
+    app.terminate()
+    assert app.wait(5) == 0
+    assert "stormhook" not in said(tmp_path, "ready")
+
+
+@needs_a_shell
 def test_settings_that_cannot_be_taken_in_keep_stormhook_from_starting(
     started: Callable[..., subprocess.Popen[str]], tmp_path: Path
 ) -> None:

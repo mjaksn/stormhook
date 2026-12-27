@@ -33,6 +33,8 @@ run() {
 if [ "$(id -u)" = 0 ]; then
     run python -P -m stormhook.home_assistant /config /data
     run chown -R stormhook:stormhook /data
+    # From here there is no child to wait for, and a stop noted after the check is lost.
+    trap 'exit 0' TERM
     [ -z "$stopping" ] || exit 0
     exec setpriv --reuid stormhook --regid stormhook --init-groups --no-new-privs \
         /bin/sh "$0"
