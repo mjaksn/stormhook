@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
-from test_sensors import Parts
+from test_sensors import DOOR, GONE, GONE_CONFIG, Parts, left_behind
 
 from stormhook import mqtt
 from stormhook.mqtt import BrokerError, Publisher
@@ -56,7 +56,7 @@ class FakeLink:
         self.broker = broker
         self.lost: str | None = None
         self.closed = False
-        self._heard: list[str] = []
+        self._heard: dict[str, bytes] = {}
         self._uncleared: set[str] = set()
 
     async def open(self) -> None:
@@ -65,10 +65,11 @@ class FakeLink:
 
     def listen(self, patterns: tuple[str, ...]) -> None:
         starts = tuple(p.split("+")[0] for p in patterns if "+" in p)
-        self._heard = [t for t in self.broker.retained if t.startswith(starts)]
+        kept = self.broker.retained.items()
+        self._heard = {t: p.encode() for t, p in kept if t.startswith(starts)}
 
-    def heard(self) -> list[str]:
-        heard, self._heard = self._heard, []
+    def heard(self) -> dict[str, bytes]:
+        heard, self._heard = self._heard, {}
         return heard
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
@@ -312,19 +313,41 @@ async def test_a_login_that_may_not_publish_everything_is_not_called_connected(
 
 
 @pytest.mark.anyio
-async def test_a_removed_triggers_sensor_is_cleared_and_no_one_elses(parts: Parts) -> None:
+async def test_a_removed_triggers_sensor_is_cleared_and_no_one_elses(
+    parts: Parts, tmp_path: Path
+) -> None:
     broker = FakeBroker()
-    gone = "homeassistant/binary_sensor/stormhook/trigger_gone/config"
+    left = left_behind(tmp_path / "before")
     other = "homeassistant/binary_sensor/other/trigger_gone/config"
-    broker.retained = {gone: "{}", "stormhook/trigger/gone": "{}", other: "{}"}
+    broker.retained = {**left, other: left[GONE_CONFIG]}
     await run(parts, broker, nothing)
-    assert gone not in broker.retained and "stormhook/trigger/gone" not in broker.retained
-    assert broker.retained[other] == "{}"
+    assert GONE_CONFIG not in broker.retained and GONE not in broker.retained
+    assert broker.retained[other] == left[GONE_CONFIG]
     # Before online, or a trigger that is gone would show its last state for a moment.
     online = broker.log.index((STATUS, "online"))
-    assert broker.log.index((gone, "")) < online
-    assert broker.log.index(("stormhook/trigger/gone", "")) < online
+    assert broker.log.index((GONE_CONFIG, "")) < online
+    assert broker.log.index((GONE, "")) < online
     assert TORNADO_CONFIG in broker.retained and TORNADO in broker.retained
+
+
+@pytest.mark.anyio
+async def test_what_another_device_keeps_under_the_same_name_is_left_alone(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook.mqtt")
+    broker = FakeBroker()
+    # A device of another program that is itself named "stormhook": its discovery
+    # messages and its states are under the very topics stormhook listens to.
+    theirs = {
+        "homeassistant/binary_sensor/stormhook/door/config": DOOR,
+        "stormhook/trigger/door": "ON",
+    }
+    broker.retained = dict(theirs)
+    ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
+    await run(parts, broker, *[nothing] * ticks)
+    assert theirs.items() <= broker.retained.items()
+    assert not set(theirs) & set(broker.topics())
+    assert "Cleared" not in caplog.text and "could not be cleared" not in caplog.text
 
 
 @pytest.mark.anyio
@@ -433,12 +456,12 @@ async def test_a_bug_while_clearing_the_sensors_does_not_keep_stormhook_running(
 @pytest.mark.anyio
 @pytest.mark.parametrize("denied", [(), ("stormhook/trigger/gone",)])
 async def test_a_removed_sensor_is_called_cleared_only_once_the_broker_says_so(
-    parts: Parts, caplog: pytest.LogCaptureFixture, denied: tuple[str, ...]
+    parts: Parts, caplog: pytest.LogCaptureFixture, denied: tuple[str, ...], tmp_path: Path
 ) -> None:
     caplog.set_level(logging.INFO, logger="stormhook.mqtt")
     broker = FakeBroker()
     broker.denied = denied
-    broker.retained["stormhook/trigger/gone"] = "{}"
+    broker.retained[GONE] = left_behind(tmp_path / "before")[GONE]
     ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
     publisher = await run(parts, broker, *[nothing] * ticks)
     logged = [r.getMessage() for r in caplog.records]

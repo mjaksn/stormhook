@@ -372,10 +372,13 @@ sensor that comes back from unavailable while a warning is still in effect runs 
 automation again.
 
 A second copy of stormhook on the same broker, such as one you are trying out, needs a
-**Topic** of its own, which also names its device. Removing a trigger, changing the topic
-or turning the sensors off on the settings page removes the sensors it leaves behind. If
-the broker is unreachable or nothing is being polled just then, which the log says, or you made the change by hand in the files, delete
-the old device from the MQTT integration in Home Assistant.
+**Topic** of its own, which also names its device. The topic also has to be a name that
+no other device on the broker has: stormhook publishes under `<topic>/`, where a device
+of the same name may publish as well. Removing a trigger, changing the topic or turning
+the sensors off on the settings page removes the sensors it leaves behind, and only
+sensors stormhook made. If the broker is unreachable or nothing is being polled just
+then, which the log says, or you made the change by hand in the files, delete the old
+device from the MQTT integration in Home Assistant.
 
 ## What stormhook emails about
 

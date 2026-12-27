@@ -210,8 +210,8 @@ async def test_what_is_kept_is_heard_by_the_time_what_followed_is_answered(
     link.listen(("homeassistant/binary_sensor/stormhook/+/config", "stormhook/trigger/+"))
     await link.confirm({"stormhook/trigger/tornado": "{}"})
     # And not the live one the broker sent with it.
-    assert link.heard() == ["stormhook/trigger/gone"]
-    assert link.heard() == []
+    assert link.heard() == {"stormhook/trigger/gone": b"{}"}
+    assert link.heard() == {}
     await link.close()
 
 

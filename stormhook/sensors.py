@@ -27,6 +27,9 @@ ONLINE, OFFLINE = "online", "offline"
 # How long Home Assistant shows a state that is not said again. A broker that lost its
 # power gives back what it kept, an old "online" included, with no one to say otherwise.
 EXPIRE_SECONDS = 180
+# Who Home Assistant is told a sensor is from, which is also how a kept discovery
+# message is known as stormhook's own.
+_ORIGIN = "stormhook"
 _URL = "https://github.com/mjaksn/stormhook"
 # Left out of a sensor's details: a few long alerts would take them past the 16 KB
 # Home Assistant's recorder keeps for one state. A target still gets both.
@@ -52,6 +55,7 @@ class Sensors:
         self._health = f"{broker.topic}/health"
         # What to listen to: all that is published, to know that it gets there, and
         # with it this copy's sensors, whichever triggers it had when it made them.
+        # Another device's messages can come with them: leftover tells those apart.
         self.patterns = (
             self.status,
             self._health,
@@ -63,13 +67,33 @@ class Sensors:
     def _topic(self, trigger: Trigger) -> str:
         return f"{self._name}/trigger/{trigger.id}"
 
-    def leftover(self, topic: str) -> bool:
-        """Whether ``topic`` is one of this copy's, for a trigger it no longer has."""
+    def leftover(self, topic: str, payload: bytes) -> bool:
+        """Whether ``payload`` on ``topic`` is this copy's, for a trigger it no longer has.
+
+        The topic alone does not say so. A device of another program can have the name
+        this copy has, and so keep messages under the same topics. Clearing those would
+        take its sensors out of Home Assistant, so what stormhook did not write is left.
+        """
         if topic in self._own:
             return False
+        try:
+            said = json.loads(payload)
+        except ValueError, RecursionError:
+            return False
+        if not isinstance(said, dict):
+            return False
         parent, _, last = topic.rpartition("/")
-        return parent == f"{self._name}/trigger" or (
-            last == "config" and parent.rpartition("/")[0] == self._discovery
+        if parent == f"{self._name}/trigger":
+            details = said.get("attributes")
+            return isinstance(details, dict) and details.get("trigger") == last
+        node, _, key = parent.rpartition("/")
+        if last != "config" or node != self._discovery:
+            return False
+        origin = said.get("origin")
+        return (
+            isinstance(origin, dict)
+            and origin.get("name") == _ORIGIN
+            and said.get("unique_id") == f"{self._name}_{key}"
         )
 
     def configs(self) -> dict[str, str]:
@@ -117,7 +141,7 @@ class Sensors:
                     "name": self._name,
                     "sw_version": __version__,
                 },
-                "origin": {"name": "stormhook", "sw_version": __version__, "support_url": _URL},
+                "origin": {"name": _ORIGIN, "sw_version": __version__, "support_url": _URL},
             }
         )
 

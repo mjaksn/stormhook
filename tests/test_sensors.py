@@ -125,6 +125,30 @@ class Parts:
         return cast(dict[str, Any], json.loads(self.sensors.states()[topic]))
 
 
+GONE = "stormhook/trigger/gone"
+GONE_CONFIG = "homeassistant/binary_sensor/stormhook/trigger_gone/config"
+GONE_TRIGGER = """
+[[triggers]]
+id = "gone"
+name = "Since removed"
+target = "ha"
+report = ["started"]
+source = "nws.alerts"
+events = ["Flood Warning"]
+"""
+
+
+def left_behind(directory: Path) -> dict[str, str]:
+    """Return what a copy that still had a trigger "gone" keeps in the broker for it.
+
+    Made by the sensors of such a copy, set up in ``directory``, which must be new.
+    """
+    directory.mkdir()
+    before = Parts(directory, CONFIG + GONE_TRIGGER).sensors
+    said = before.configs() | before.states()
+    return {topic: said[topic] for topic in (GONE_CONFIG, GONE)}
+
+
 @pytest.fixture
 def parts(tmp_path: Path) -> Parts:
     return Parts(tmp_path)
@@ -272,7 +296,7 @@ def test_nothing_published_holds_the_location_or_a_target_url(parts: Parts) -> N
         assert secret not in text
 
 
-def test_only_its_own_leftovers_are_known_as_such(parts: Parts) -> None:
+def test_only_its_own_leftovers_are_known_as_such(parts: Parts, tmp_path: Path) -> None:
     sensors = parts.sensors
     assert sensors.patterns == (
         "stormhook/status",
@@ -280,8 +304,46 @@ def test_only_its_own_leftovers_are_known_as_such(parts: Parts) -> None:
         "homeassistant/binary_sensor/stormhook/+/config",
         "stormhook/trigger/+",
     )
-    assert sensors.leftover("homeassistant/binary_sensor/stormhook/trigger_gone/config")
-    assert sensors.leftover("stormhook/trigger/gone")
-    for topic in (*sensors.configs(), *sensors.states(), sensors.status):
-        assert not sensors.leftover(topic)
-    assert not sensors.leftover("homeassistant/binary_sensor/other/trigger_gone/config")
+    left = left_behind(tmp_path / "before")
+    assert set(left) == {GONE_CONFIG, GONE}
+    for topic, payload in left.items():
+        assert sensors.leftover(topic, payload.encode())
+    for topic, payload in (sensors.configs() | sensors.states()).items():
+        assert not sensors.leftover(topic, payload.encode())
+    assert not sensors.leftover(sensors.status, b"offline")
+    other = "homeassistant/binary_sensor/other/trigger_gone/config"
+    assert not sensors.leftover(other, left[GONE_CONFIG].encode())
+
+
+# Invented: what a device of another program, itself named "stormhook", could keep there.
+DOOR = (
+    '{"name":"Door","unique_id":"0123456789ab-door","state_topic":"stormhook/door/state",'
+    '"availability_topic":"stormhook/status","device":{"identifiers":"0123456789ab"}}'
+)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        DOOR.encode(),
+        # Each half of what marks a discovery message as stormhook's, without the other.
+        b'{"unique_id":"stormhook_door","origin":{"name":"another"}}',
+        b'{"unique_id":"0123456789ab-door","origin":{"name":"stormhook"}}',
+        b'{"unique_id":"stormhook_door","origin":"stormhook"}',
+        # A state that names another trigger than its topic does, or none.
+        b'{"available":true,"state":"ON","attributes":{"trigger":"window"}}',
+        b'{"available":true,"state":"ON","attributes":["door"]}',
+        b"ON",
+        b"[]",
+        b'"door"',
+        b"\xff\xfe",
+        b"[" * 100_000,
+    ],
+)
+def test_what_another_device_keeps_under_its_name_is_no_leftover(
+    parts: Parts, payload: bytes
+) -> None:
+    # Cleared, it would take that device's sensors out of Home Assistant.
+    sensors = parts.sensors
+    assert not sensors.leftover("homeassistant/binary_sensor/stormhook/door/config", payload)
+    assert not sensors.leftover("stormhook/trigger/door", payload)

@@ -24,6 +24,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
+from functools import partial
 from typing import Any, Protocol
 
 from paho.mqtt import client as paho
@@ -92,8 +93,8 @@ class Link(Protocol):
         """Ask for what the broker keeps under these topics."""
         ...
 
-    def heard(self) -> list[str]:
-        """Return the topics it was found to keep a message for since the last call."""
+    def heard(self) -> dict[str, bytes]:
+        """Return what it was found to keep since the last call, each message by topic."""
         ...
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
@@ -225,8 +226,12 @@ class Publisher:
             gone |= self._clear(link)
 
     def _clear(self, link: Link) -> set[str]:
-        """Clear what the broker was found to keep for triggers that are gone."""
-        gone = {topic for topic in link.heard() if self._sensors.leftover(topic)}
+        """Clear what the broker was found to keep for triggers that are gone.
+
+        Only what stormhook wrote, going by the message: never another device's.
+        """
+        kept = link.heard().items()
+        gone = {topic for topic, payload in kept if self._sensors.leftover(topic, payload)}
         for topic in gone:
             link.publish(topic, "")
         return gone
@@ -296,7 +301,8 @@ class PahoLink:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._opened: asyncio.Future[None] | None = None
         self._lost: str | None = None
-        self._topics: list[str] = []
+        # What the broker was found to keep, by topic, until heard() hands it over.
+        self._kept: dict[str, bytes] = {}
         # The topics confirm waits to hear on, each until it does.
         self._awaited: set[str] = set()
         # The topics cleared, each until that comes back.
@@ -382,11 +388,11 @@ class PahoLink:
         if not message.retain:
             self._tell(self._echo if message.payload else self._cleared, message.topic)
         elif message.payload:
-            self._tell(self._hear, message.topic)
+            self._tell(partial(self._hear, bytes(message.payload)), message.topic)
 
-    def _hear(self, topic: str | None) -> None:
+    def _hear(self, payload: bytes, topic: str | None) -> None:
         if topic is not None:
-            self._topics.append(topic)
+            self._kept[topic] = payload
 
     def _echo(self, topic: str | None) -> None:
         if topic is not None:
@@ -402,9 +408,9 @@ class PahoLink:
         code, _ = self._client.subscribe([(pattern, 1) for pattern in patterns])
         self._sent(code)
 
-    def heard(self) -> list[str]:
-        """Return the topics it was found to keep a message for since the last call."""
-        heard, self._topics = self._topics, []
+    def heard(self) -> dict[str, bytes]:
+        """Return what it was found to keep since the last call, each message by topic."""
+        heard, self._kept = self._kept, {}
         return heard
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:

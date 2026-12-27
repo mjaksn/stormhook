@@ -331,12 +331,14 @@ Two collisions to keep straight:
   in Home Assistant after three. On each connection `offline` is said first, every message
   is sent again and `online` is said last, after what the broker kept for
   removed triggers is cleared, and all of it has to come back from the broker, which
-  answers in the same way for what the login may not publish. A goodbye the broker did not
-  answer for ends without an MQTT disconnect, so that the last will still goes. What a
-  sensor shows is judged once per poll, never from one half done. State, availability
-  and details go in one message. A trigger is on while it has an item it started,
-  whichever transitions it reports. An alert's `description` and `instruction` are left
-  out, since Home Assistant's recorder drops details over 16 KB.
+  answers in the same way for what the login may not publish. A kept message is cleared
+  only if its content shows stormhook wrote it, since another device on the broker may
+  have the same name and so the same topics. A goodbye the broker did not answer for ends
+  without an MQTT disconnect, so that the last will still goes. What a sensor shows is
+  judged once per poll, never from one half done. State, availability and details go in
+  one message. A trigger is on while it has an item it started, whichever transitions it
+  reports. An alert's `description` and `instruction` are left out, since Home
+  Assistant's recorder drops details over 16 KB.
 - **A broker that is down delays nothing.** The publisher only reads what the pollers
   hold, every two seconds, so no poll or delivery waits for it. It retries by itself, the
   failure is logged once and shown on the status page and in `/health` as
