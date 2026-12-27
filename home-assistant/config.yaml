@@ -22,9 +22,6 @@ ingress: true
 ingress_port: 5002
 panel_admin: true
 panel_icon: mdi:weather-lightning
-# Only whether it answers. /health also fails while a weather source is stale, and
-# restarting for that would lose the failure email that says so.
-watchdog: tcp://[HOST]:[PORT:5002]
 # Where settings from another stormhook are copied to, and removed from once taken in.
 map:
   - type: app_config

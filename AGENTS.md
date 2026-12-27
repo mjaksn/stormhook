@@ -393,9 +393,11 @@ Two collisions to keep straight:
   no access to Home Assistant's own API, which would be an administrator's: it asks the
   Supervisor for the MQTT broker, when somebody presses the button for it, and nothing
   else. Home Assistant means to replace the token it asks with by a socket only root can
-  open, so nothing but that button may ever depend on it. Home Assistant's watchdog looks
-  only at whether the port answers, and the image's own health check is off, since a
-  restart for a stale source would lose the failure email that reports it. Settings copied
+  open, so nothing but that button may ever depend on it. The app's own health check
+  replaces the image's and asks only whether the port answers, since a restart for a stale
+  source would lose the failure email that reports it. There has to be one: Home
+  Assistant waits for a check to pass before it opens the pages, and takes `HEALTHCHECK
+  NONE` for one that never does. Settings copied
   from another stormhook are taken in at a start only while nothing is set, without the
   password, the callback address and the MQTT broker, which belong to the other one.
 - **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host,
@@ -574,7 +576,8 @@ this order:
 3. In one pull request, name that version in `home-assistant/config.yaml`, add
    `repository.yaml` at the root, without which Home Assistant does not list the app, and
    take out what says that the app cannot be installed yet: `README.md`, `docs/setup.md`,
-   `home-assistant/DOCS.md`, `home-assistant/CHANGELOG.md` and this list.
+   `home-assistant/DOCS.md`, `home-assistant/CHANGELOG.md`, the comment in
+   `home-assistant/config.yaml` and this list.
 
 For Python packages, Dependabot reads `pyproject.toml` and not the `.lock` files, so it
 proposes bumps for the direct runtime dependencies only. It also proposes bumps for the

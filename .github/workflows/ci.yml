@@ -141,13 +141,20 @@ jobs:
             [ "$proxy" = "none" ] || break
             sleep 1
           done
+          # Home Assistant opens the pages only once the app's own check has passed.
+          for attempt in $(seq 1 15); do
+            health="$(docker inspect --format '{{.State.Health.Status}}' app)"
+            [ "$health" = "starting" ] || break
+            sleep 1
+          done
           docker logs app
           other="$(ask 172.30.33.7 /settings)"
           left="$(ls "$app/config")"
           who="$(docker top app -o pid,uid,args | awk '/home-assistant --host/ {print $2; exit}')"
           docker stop app
           code="$(docker inspect --format '{{.State.ExitCode}}' app)"
-          echo "proxy $proxy, others $other, left behind [$left], uid $who, exit $code"
+          echo "proxy $proxy, others $other, health $health, left behind [$left], uid $who, exit $code"
+          [ "$health" = "healthy" ] || { echo "::error::its health check does not pass"; exit 1; }
           [ "$proxy" = "200" ] || { echo "::error::Home Assistant cannot open the pages"; exit 1; }
           [ "$other" = "403" ] || { echo "::error::the pages answer others too"; exit 1; }
           [ -z "$left" ] || { echo "::error::the copied settings were not taken in"; exit 1; }

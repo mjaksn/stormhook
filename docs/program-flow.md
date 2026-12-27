@@ -22,8 +22,9 @@ it, as root, `python -m stormhook.home_assistant` takes in settings copied from 
 stormhook and saves the app's callback address if none is set; a copied file that is not
 valid ends the start with exit 1. In chart 1, stormhook is not PID 1, so a SIGTERM ends
 it by that signal, and `start.sh`, which waits for it, then exits 0: Home Assistant shows
-any other code as a failure. In chart 2 there is no setup code. There is no HEALTHCHECK,
-and Home Assistant restarts it only if its **Watchdog** is on.
+any other code as a failure. In chart 2 there is no setup code. The HEALTHCHECK asks
+only whether the port answers. Home Assistant opens the pages once it has passed, and
+restarts the app for a failing one, or for an exit, only if its **Watchdog** is on.
 
 The image in chart 1 is either the one published for each release on the GitHub
 Container Registry or one built locally with `docker build`; both run the same way.

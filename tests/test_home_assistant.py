@@ -12,7 +12,8 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -30,6 +31,8 @@ from stormhook.home_assistant import (
     take_settings,
 )
 from stormhook.home_assistant import main as prepare
+from stormhook.mqtt import Publisher
+from stormhook.service import Service
 from stormhook.storage import write_atomic
 from stormhook.ui import SetupState, UiContext, auth
 
@@ -455,6 +458,24 @@ async def test_asking_again_keeps_the_topic_and_takes_the_new_login(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("host", "forgotten"), [("192.0.2.30", True), ("core-mosquitto", False)])
+async def test_sensors_on_another_broker_are_taken_out_of_it(
+    app_ui: UiContext, data_dir: Path, host: str, forgotten: bool
+) -> None:
+    (data_dir / config.CONFIG_FILE).write_text(
+        CONFIG + f'\n[mqtt]\nhost = "{host}"\n', encoding="utf-8"
+    )
+    service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
+    publisher = SimpleNamespace(connected=True, forget=False)
+    service.publisher = cast(Publisher, publisher)
+    app_ui.service = service
+    async with through(app_ui) as client:
+        token = csrf_of(await client.get("/settings"))
+        await client.post("/settings/mqtt/home-assistant", data={"csrf": token})
+    assert publisher.forget is forgotten
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("status", "body", "said"),
     [
@@ -612,11 +633,14 @@ def listed(key: str) -> str:
 def test_home_assistant_looks_where_the_app_listens() -> None:
     assert listed("ingress") == "true"
     assert listed("ingress_port") == str(DEFAULT_PORT)
-    # Not /health, which fails for a stale source as well: a restart then would only
-    # lose the failure email.
-    assert listed("watchdog") == f"tcp://[HOST]:[PORT:{DEFAULT_PORT}]"
+    # Home Assistant opens the pages once this check passes. NONE never does, and it
+    # does not count as having none. Not /health, which fails for a stale source as
+    # well: a restart then would only lose the failure email.
     dockerfile = (FOLDER / "Dockerfile").read_text(encoding="utf-8")
-    assert "HEALTHCHECK NONE" in dockerfile
+    check = re.search(r"^HEALTHCHECK (?:.*\\\n)*.*$", dockerfile, re.MULTILINE)
+    assert check
+    assert "NONE" not in check[0] and "/health" not in check[0]
+    assert f"('127.0.0.1', {DEFAULT_PORT})" in check[0]
     # Nothing for the network at large, and nothing for people who are not administrators.
     text = (FOLDER / "config.yaml").read_text(encoding="utf-8")
     assert not re.search(
@@ -625,9 +649,16 @@ def test_home_assistant_looks_where_the_app_listens() -> None:
     assert listed("panel_admin") == "true"
 
 
-# What uvicorn does: it stops in good order, then ends by the signal it got.
+MISSES_THE_FIRST_STOP = """
+missed=
+trap '[ -z "$missed" ] || exit 0; missed=1' TERM
+echo serving >> "$SAID"
+while :; do sleep 0.05; done
+"""
+# What uvicorn does: it stops in good order, whether told once or again, then ends by the
+# signal it got.
 STOPS_IN_ORDER = """
-stop() { sleep 0.3; echo stopped >> "$SAID"; trap - TERM; kill $$; }
+stop() { trap '' TERM; sleep 0.3; echo stopped >> "$SAID"; trap - TERM; kill $$; }
 trap stop TERM
 echo serving >> "$SAID"
 while :; do sleep 0.05; done
@@ -778,6 +809,17 @@ def test_a_stop_as_stormhook_is_started_waits_for_it_too(
     app.terminate()
     assert app.wait(10) == 0
     assert "stopped" in (tmp_path / "said").read_text(encoding="utf-8")
+
+
+@needs_a_shell
+def test_a_stop_that_went_missing_is_sent_again(
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    # As one does that comes while the shell is still becoming the command it runs.
+    app = started(MISSES_THE_FIRST_STOP)
+    said(tmp_path, "serving")
+    app.terminate()
+    assert app.wait(5) == 0
 
 
 @needs_a_shell

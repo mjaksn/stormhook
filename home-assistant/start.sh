@@ -17,13 +17,14 @@ trap 'stopping=1; [ -z "$child" ] || kill "$child" || :' TERM
 run() {
     "$@" &
     child=$!
-    # Told to stop before there was a child to tell.
-    [ -z "$stopping" ] || kill "$child" || :
     code=0
-    wait "$child" || code=$?
+    [ -n "$stopping" ] || wait "$child" || code=$?
     if [ -n "$stopping" ]; then
-        # The signal ended that wait at once. This one lasts until the child has stopped.
-        wait "$child" || :
+        # The signal ended that wait at once. It may have come before there was a child to
+        # tell, or before the child was the command yet, so it is told until it has gone.
+        while kill "$child" 2>/dev/null; do
+            sleep 0.1
+        done
         exit 0
     fi
     child=
