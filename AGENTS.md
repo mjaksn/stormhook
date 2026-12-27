@@ -53,9 +53,10 @@ forecast's text is masked as it is taken (`stormhook/masked.py`); the SPC files 
 discussions are national, so they are kept as received. The table's Most Recent Data
 link shows it in a dialog with Copy and Close. No other source is read. `docs/setup.md`
 walks through a Raspberry Pi install with Home Assistant, from the example files in
-`examples/`, which `tests/test_examples.py` keeps loadable. The research round is
-recorded in `docs/research/`. The decisions below are the design that 0.1.0 was built
-to. Where one is not built yet, as with the `speed` and `length` units, which are saved
+`examples/`, which `tests/test_examples.py` keeps loadable, or with the two Home
+Assistant blueprints in `blueprints/`, whose wording `tests/test_blueprints.py` renders
+from the test payloads. The research round is recorded in `docs/research/`. The
+decisions below are the design that 0.1.0 was built to. Where one is not built yet, as with the `speed` and `length` units, which are saved
 but not yet used, it still says what is to be built. The Commands section covers what
 was run.
 

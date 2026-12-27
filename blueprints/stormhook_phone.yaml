@@ -1,0 +1,218 @@
+blueprint:
+  name: stormhook - phone alerts
+  description: >-
+    Sends what stormhook reports to phones with the Home Assistant app, then calls
+    stormhook back if it asked for that. Where the stormhook trigger reports updates and
+    the end, an update replaces the alert before it, and the end clears it.
+
+
+    The callback needs this in configuration.yaml, once, and a restart after adding it.
+    A blueprint cannot add it for you:
+
+
+    ```yaml
+
+    rest_command:
+      stormhook_confirm:
+        url: "{{ url }}"
+        method: post
+
+    ```
+
+
+    The callback says that Home Assistant knows every phone and tried to send to it. It
+    cannot say that a phone showed the alert: when Google's or Apple's service refuses
+    one or cannot be reached, Home Assistant only writes that in its log. Use **Send a
+    test** in stormhook to see it arrive.
+  domain: automation
+  author: mjaksn
+  source_url: https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_phone.yaml
+  homeassistant:
+    # The first with the md5 filter, and with variables that outlast the loop that sets them.
+    min_version: 2025.4.0
+  input:
+    webhook_id:
+      name: Webhook ID
+      description: >-
+        The last part of the target's URL in stormhook, after `/api/webhook/`. Long and
+        random: whoever knows it can run this automation.
+      selector:
+        text:
+    phones:
+      name: Phones
+      description: >-
+        Each needs the Home Assistant app, with notifications allowed, and a device name
+        of its own in the app: of two phones with one name, only one gets the alert.
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    trigger_ids:
+      name: Only these stormhook triggers
+      description: >-
+        The IDs of the triggers to act on. Leave empty for every trigger that uses the
+        webhook. For one that is not listed nothing runs, and stormhook is not called back.
+      default: []
+      selector:
+        text:
+          multiple: true
+    loud_trigger_ids:
+      name: Ring even on silent for these
+      description: >-
+        The IDs of the stormhook triggers whose alert rings when it starts, even with the
+        phone on silent. On an iPhone, allow critical alerts for the app; they also get
+        past Do Not Disturb. Android plays the alert as an alarm, so there Do Not Disturb
+        has to allow alarms.
+      default: []
+      selector:
+        text:
+          multiple: true
+    say_when_over:
+      name: Say when it is over
+      description: >-
+        On, the alert is replaced by one that says so. Off, it is cleared. Either needs a
+        stormhook trigger that reports the end.
+      default: false
+      selector:
+        boolean:
+    also_started:
+      name: Also do this when it starts
+      description: >-
+        Optional, after the phones, such as turning on a light. Not run for a test. A
+        wait in here holds back the callback and the next alert, so put anything long in
+        a script and start it with `script.turn_on`.
+      default: []
+      selector:
+        action:
+    advanced:
+      name: Advanced
+      icon: mdi:cog
+      collapsed: true
+      input:
+        local_only:
+          name: Accept local requests only
+          description: >-
+            Turn off if stormhook reaches Home Assistant from an address that is not in a
+            private range, such as a Tailscale one.
+          default: true
+          selector:
+            boolean:
+        stormhook_url:
+          name: stormhook's own address
+          description: >-
+            Optional. The `base_url` under callbacks in stormhook, such as
+            `http://192.0.2.10:5002`. Set, a callback goes nowhere else.
+          default: ""
+          selector:
+            text:
+
+# Two warnings can arrive together, and neither may be dropped.
+mode: queued
+max: 25
+
+triggers:
+  - trigger: webhook
+    webhook_id: !input webhook_id
+    allowed_methods: [POST]
+    local_only: !input local_only
+
+variables:
+  phones: !input phones
+  trigger_ids: !input trigger_ids
+  loud_trigger_ids: !input loud_trigger_ids
+  say_when_over: !input say_when_over
+  stormhook_url: !input stormhook_url
+  item: "{{ trigger.json.item }}"
+  transition: "{{ trigger.json.transition }}"
+  is_test: "{{ trigger.json.delivery.test }}"
+  callback_url: "{{ (trigger.json.delivery.callback or {}).url | default('', true) }}"
+  # The same in stormhook_actions.yaml; tests/test_blueprints.py keeps the two alike.
+  title: >-
+    {% set names = {'min_temperature': 'Low', 'max_temperature': 'High'} %}
+    {% set over = {'trigger_changed': 'No longer followed: ',
+    'forecast_changed': 'No longer expected: '} %}
+    {% set reason = item.end_reason | default('') if transition == 'ended' else '' %}
+    {# In these two the item can hold a later value than the one that set it off. #}
+    {% if reason in over %}{% set what = trigger.json.trigger.name %}
+    {% elif item.source == 'nws.alerts' %}{% set what = item.event %}
+    {% elif item.source == 'spc.md' %}{% set what = 'Mesoscale discussion ' ~ item.number %}
+    {% elif item.source == 'spc.outlook' and item.product == 'categorical' %}
+    {% set what = 'Severe weather: ' ~ item.category.name %}
+    {% elif item.source == 'spc.outlook' %}
+    {% set what = item.product | capitalize ~ ' risk: ' ~ item.probability.percent ~ '%' %}
+    {% elif item.source == 'nws.forecast' %}
+    {% set what = names.get(item.metric, item.metric) ~ ' of ' ~ item.value ~ '°' ~ item.unit %}
+    {% else %}{% set what = trigger.json.trigger.name %}{% endif %}
+    {% if transition == 'updated' %}{% set change = 'Updated: ' %}
+    {% elif transition == 'ended' %}{% set change = over.get(reason, 'Over: ') %}
+    {% else %}{% set change = '' %}{% endif %}
+    {{ ('Test: ' if is_test else '') ~ change ~ what }}
+  message: >-
+    {% if item.source == 'nws.alerts' %}{{ item.headline or item.event }}
+    {% elif item.source == 'spc.md' %}
+    {{ item.concerning }}, until
+    {{ (item.valid_to | as_datetime | as_local).strftime('%I:%M %p').lstrip('0') }}
+    {% elif item.local_date is defined %}{% set day = item.local_date | as_datetime %}
+    {{ trigger.json.trigger.name }}, for {{ day.strftime('%A, %B ') ~ day.day }}
+    {% else %}{{ trigger.json.trigger.name }}{% endif %}
+  # One alert per trigger and item, so an update or a repeat replaces it. Hashed, since a
+  # phone's push service takes only a short tag.
+  tag: "{{ ('stormhook/' ~ trigger.json.trigger.id ~ '/' ~ item.id) | md5 }}"
+  loud: "{{ transition == 'started' and trigger.json.trigger.id in loud_trigger_ids }}"
+  notification: >-
+    {% if transition == 'ended' and not say_when_over %}
+    {{ {'message': 'clear_notification', 'data': {'tag': tag}} }}
+    {% else %}
+    {% set data = {'tag': tag, 'group': 'stormhook', 'priority': 'high',
+    'channel': 'alarm_stream' if loud else 'Weather alerts'} %}
+    {% if loud %}
+    {% set sound = {'name': 'default', 'critical': 1, 'volume': 1.0} %}
+    {% set data = dict(data, push={'sound': sound}) %}
+    {% endif %}
+    {# An NWS alert's link is to its data, not to a page to read. #}
+    {% if item.source != 'nws.alerts' and item.url is defined and item.url %}
+    {% set data = dict(data, url=item.url, clickAction=item.url) %}
+    {% endif %}
+    {{ {'title': title, 'message': message, 'data': data} }}
+    {% endif %}
+
+conditions:
+  - "{{ trigger_ids | length == 0 or trigger.json.trigger.id in trigger_ids }}"
+
+actions:
+  - variables:
+      sent: []
+  - alias: Each phone, whether or not the one before it worked
+    repeat:
+      for_each: "{{ phones }}"
+      sequence:
+        - variables:
+            phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
+        # Two phones with one name share one action, which reaches only one of them.
+        - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
+          then:
+            - continue_on_error: true
+              sequence:
+                - action: "notify.mobile_app_{{ phone }}"
+                  data: "{{ notification }}"
+                - variables:
+                    sent: "{{ sent + [phone] }}"
+  - if: "{{ transition == 'started' and not is_test }}"
+    then: !input also_started
+  - alias: Stop before the callback if a phone was missed
+    if: "{{ phones | length == 0 or sent | length < phones | length }}"
+    then:
+      - stop: "stormhook's alert could not be sent to every phone"
+        error: true
+  # Last, so that it says the steps above went through.
+  - alias: Call stormhook back
+    if:
+      - "{{ callback_url != '' }}"
+      - >-
+        {{ stormhook_url == '' or
+        callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
+    then:
+      - action: rest_command.stormhook_confirm
+        data:
+          url: "{{ callback_url }}"

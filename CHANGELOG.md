@@ -17,6 +17,8 @@ says how.
 - `/health` has `mqtt_connected` while a broker is set, and the status page says whether
   the sensors are being published.
 - A new dependency, `paho-mqtt`.
+- Two Home Assistant blueprints in `blueprints/`: one sends alerts to phones, one runs
+  actions of your choice. Both call stormhook back. They work with 0.1.2 as well.
 
 ## 0.1.2 - 2026-12-26
 

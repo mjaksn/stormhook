@@ -100,8 +100,9 @@ It takes a moment to start, so run the last line again if it prints nothing. The
 4. Use **Send a test** on the triggers page to try it.
 
 The [setup guide](https://github.com/mjaksn/stormhook/blob/main/docs/setup.md) goes
-through each step in more detail, with Home Assistant automations to copy, dashboard
-sensors, setup by hand from the files in [`examples/`](https://github.com/mjaksn/stormhook/tree/main/examples),
+through each step in more detail, with two Home Assistant blueprints (phone alerts, and
+actions of your own), automations to copy, dashboard sensors, setup by hand from the
+files in [`examples/`](https://github.com/mjaksn/stormhook/tree/main/examples),
 and how to upgrade.
 
 ### Other ways to run it

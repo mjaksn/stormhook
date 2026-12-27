@@ -1,0 +1,174 @@
+blueprint:
+  name: stormhook - your own actions
+  description: >-
+    Runs actions of your choice when stormhook reports weather, then calls stormhook back
+    if it asked for that. An action that fails stops the automation before the callback,
+    so stormhook reports the failure. A phone notification that does not get through is
+    not such a failure: Home Assistant only writes it in its log.
+
+
+    A wait in the actions holds back the callback and the next alert, so put anything long
+    in a script and start it with `script.turn_on`.
+
+
+    The callback needs this in configuration.yaml, once, and a restart after adding it.
+    A blueprint cannot add it for you:
+
+
+    ```yaml
+
+    rest_command:
+      stormhook_confirm:
+        url: "{{ url }}"
+        method: post
+
+    ```
+
+
+    Actions can use `title` and `message`, a ready text for each kind of weather, and
+    everything stormhook sent as `trigger.json`.
+  domain: automation
+  author: mjaksn
+  source_url: https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    webhook_id:
+      name: Webhook ID
+      description: >-
+        The last part of the target's URL in stormhook, after `/api/webhook/`. Long and
+        random: whoever knows it can run this automation.
+      selector:
+        text:
+    trigger_ids:
+      name: Only these stormhook triggers
+      description: >-
+        The IDs of the triggers to act on. Leave empty for every trigger that uses the
+        webhook. For one that is not listed nothing runs, and stormhook is not called back.
+      default: []
+      selector:
+        text:
+          multiple: true
+    started_actions:
+      name: When it starts
+      default: []
+      selector:
+        action:
+    updated_actions:
+      name: When it changes
+      description: Runs only if the stormhook trigger reports updates.
+      default: []
+      selector:
+        action:
+    ended_actions:
+      name: When it ends
+      description: Runs only if the stormhook trigger reports the end.
+      default: []
+      selector:
+        action:
+    advanced:
+      name: Advanced
+      icon: mdi:cog
+      collapsed: true
+      input:
+        run_on_test:
+          name: Run the actions for a test too
+          description: >-
+            Off, a test sent from stormhook only shows a notification in Home Assistant.
+          default: false
+          selector:
+            boolean:
+        local_only:
+          name: Accept local requests only
+          description: >-
+            Turn off if stormhook reaches Home Assistant from an address that is not in a
+            private range, such as a Tailscale one.
+          default: true
+          selector:
+            boolean:
+        stormhook_url:
+          name: stormhook's own address
+          description: >-
+            Optional. The `base_url` under callbacks in stormhook, such as
+            `http://192.0.2.10:5002`. Set, a callback goes nowhere else.
+          default: ""
+          selector:
+            text:
+
+# Two warnings can arrive together, and neither may be dropped.
+mode: queued
+max: 25
+
+triggers:
+  - trigger: webhook
+    webhook_id: !input webhook_id
+    allowed_methods: [POST]
+    local_only: !input local_only
+
+variables:
+  trigger_ids: !input trigger_ids
+  run_on_test: !input run_on_test
+  stormhook_url: !input stormhook_url
+  item: "{{ trigger.json.item }}"
+  transition: "{{ trigger.json.transition }}"
+  is_test: "{{ trigger.json.delivery.test }}"
+  callback_url: "{{ (trigger.json.delivery.callback or {}).url | default('', true) }}"
+  # The same in stormhook_phone.yaml; tests/test_blueprints.py keeps the two alike.
+  title: >-
+    {% set names = {'min_temperature': 'Low', 'max_temperature': 'High'} %}
+    {% set over = {'trigger_changed': 'No longer followed: ',
+    'forecast_changed': 'No longer expected: '} %}
+    {% set reason = item.end_reason | default('') if transition == 'ended' else '' %}
+    {# In these two the item can hold a later value than the one that set it off. #}
+    {% if reason in over %}{% set what = trigger.json.trigger.name %}
+    {% elif item.source == 'nws.alerts' %}{% set what = item.event %}
+    {% elif item.source == 'spc.md' %}{% set what = 'Mesoscale discussion ' ~ item.number %}
+    {% elif item.source == 'spc.outlook' and item.product == 'categorical' %}
+    {% set what = 'Severe weather: ' ~ item.category.name %}
+    {% elif item.source == 'spc.outlook' %}
+    {% set what = item.product | capitalize ~ ' risk: ' ~ item.probability.percent ~ '%' %}
+    {% elif item.source == 'nws.forecast' %}
+    {% set what = names.get(item.metric, item.metric) ~ ' of ' ~ item.value ~ '°' ~ item.unit %}
+    {% else %}{% set what = trigger.json.trigger.name %}{% endif %}
+    {% if transition == 'updated' %}{% set change = 'Updated: ' %}
+    {% elif transition == 'ended' %}{% set change = over.get(reason, 'Over: ') %}
+    {% else %}{% set change = '' %}{% endif %}
+    {{ ('Test: ' if is_test else '') ~ change ~ what }}
+  message: >-
+    {% if item.source == 'nws.alerts' %}{{ item.headline or item.event }}
+    {% elif item.source == 'spc.md' %}
+    {{ item.concerning }}, until
+    {{ (item.valid_to | as_datetime | as_local).strftime('%I:%M %p').lstrip('0') }}
+    {% elif item.local_date is defined %}{% set day = item.local_date | as_datetime %}
+    {{ trigger.json.trigger.name }}, for {{ day.strftime('%A, %B ') ~ day.day }}
+    {% else %}{{ trigger.json.trigger.name }}{% endif %}
+
+conditions:
+  - "{{ trigger_ids | length == 0 or trigger.json.trigger.id in trigger_ids }}"
+
+actions:
+  - choose:
+      - alias: A test
+        conditions: "{{ is_test and not run_on_test }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+      - conditions: "{{ transition == 'started' }}"
+        sequence: !input started_actions
+      - conditions: "{{ transition == 'updated' }}"
+        sequence: !input updated_actions
+      - conditions: "{{ transition == 'ended' }}"
+        sequence: !input ended_actions
+  # Last, so that it says the actions above went through.
+  - alias: Call stormhook back
+    if:
+      - "{{ callback_url != '' }}"
+      - >-
+        {{ stormhook_url == '' or
+        callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
+    then:
+      - action: rest_command.stormhook_confirm
+        data:
+          url: "{{ callback_url }}"
