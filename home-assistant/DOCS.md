@@ -4,6 +4,16 @@ stormhook watches public weather data for one location and calls a webhook when 
 condition you set is met. It is not an official warning system: keep another way to get
 warnings.
 
+## Installing
+
+The app comes with stormhook 0.3.0 and cannot be installed before that is released. It
+needs Home Assistant OS on a 64-bit machine, with Home Assistant 2026.12 or later.
+
+1. In Home Assistant, go to **Settings** > **Apps** and select **Install app**.
+2. In the menu at the top right, select **Repositories** and add
+   `https://github.com/mjaksn/stormhook`.
+3. Select **stormhook** in the list and install it.
+
 ## Setting up
 
 The app has no options on its **Configuration** tab. Everything is on its own pages, which

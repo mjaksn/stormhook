@@ -384,7 +384,8 @@ Two collisions to keep straight:
   and cookie carries it. That header can be trusted from Home Assistant 2026.12 on, which
   `home-assistant/config.yaml` therefore requires. Home Assistant puts `no-referrer` on
   every page, so a browser posts each form with `Origin: null`: there the CSRF token
-  decides, with `Sec-Fetch-Site` where a browser sends it. The pages may be framed by the
+  decides, with `Sec-Fetch-Site` where a browser sends it. Any other `Origin` still has to
+  be Home Assistant's. The pages may be framed by the
   same site and no other.
 - **The app is the published image, started another way.** `home-assistant/Dockerfile`
   adds only a start script, which begins as root because Home Assistant makes `/data` for

@@ -128,6 +128,9 @@ def _signed_in(request: Request, settings: Settings) -> bool:
 
 
 def _secure(request: Request) -> bool:
+    # Never so in the Home Assistant app, whose proxy asks over http. Home Assistant is
+    # often opened at one name both ways, and over http a browser would neither send a
+    # Secure cookie nor let it be replaced, so no form could be saved there.
     return request.url.scheme == "https"
 
 
@@ -200,13 +203,19 @@ def _same_origin(request: Request) -> bool:
     if site is not None and site not in ("same-origin", "none"):
         return False
     origin = request.headers.get("origin")
-    # Home Assistant puts no-referrer on every page it passes on, whatever the page says
-    # itself, so a browser there posts each form with Origin: null. The form's token is
-    # what tells, and Home Assistant's own cookie, which no other site's form sends.
-    if origin is None or _ui(request).home_assistant is not None:
+    if origin is None:
         return True
+    hosts = [request.headers.get("host")]
+    if _ui(request).home_assistant is not None:
+        # Home Assistant puts no-referrer on every page it passes on, whatever the page
+        # says itself, so a browser there posts each form with Origin: null. Then the
+        # form's token is what tells, as where the browser itself vouches for the form.
+        if origin == "null" or site == "same-origin":
+            return True
+        # The name a proxy in front of Home Assistant was asked by. No form can set it.
+        hosts.append(request.headers.get("x-forwarded-host"))
     try:
-        return urlsplit(origin).netloc == request.headers.get("host")
+        return urlsplit(origin).netloc in hosts
     except ValueError:
         return False
 

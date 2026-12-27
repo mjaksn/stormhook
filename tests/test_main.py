@@ -428,3 +428,18 @@ def test_a_stop_from_home_assistant_is_not_an_error(
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path), "--home-assistant"])
     assert caught.value.code == 0
+
+
+def test_a_stop_while_the_app_is_still_starting_is_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stormhook.__main__ as entry
+
+    def stopped(directory: Path) -> None:
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("stormhook.__main__.load_settings", stopped)
+    signal.signal(signal.SIGTERM, lambda *_: pytest.fail("the signal was not handled"))
+    with pytest.raises(SystemExit) as caught:
+        entry.main(["--data-dir", str(tmp_path), "--home-assistant"])
+    assert caught.value.code == 0

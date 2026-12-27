@@ -7,6 +7,9 @@
 # directory it happens to start in.
 set -eu
 
+# Home Assistant shows any other end as a failure, a stop before stormhook runs included.
+trap 'exit 0' TERM
+
 python -P -m stormhook.home_assistant /config /data
 chown -R stormhook:stormhook /data
 exec setpriv --reuid stormhook --regid stormhook --init-groups --no-new-privs \

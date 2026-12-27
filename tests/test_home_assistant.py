@@ -361,6 +361,40 @@ async def test_a_form_still_needs_its_token_and_its_own_site(
     assert "contact" not in saved(data_dir)[1]
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("origin", "headers", "status"),
+    [
+        ("http://homeassistant.test", {}, 200),
+        # Another program on the same machine, which a browser counts as the same site.
+        ("http://homeassistant.test:8099", {}, 403),
+        ("https://elsewhere.example.com", {}, 403),
+        # A proxy in front of Home Assistant may put its own name in Host.
+        ("https://home.example.com", {}, 403),
+        ("https://home.example.com", {"x-forwarded-host": "home.example.com"}, 200),
+        ("https://home.example.com", {"sec-fetch-site": "same-origin"}, 200),
+        ("https://home.example.com", {"sec-fetch-site": "same-site"}, 403),
+    ],
+)
+async def test_a_form_that_says_where_it_came_from_is_checked(
+    app_ui: UiContext, origin: str, headers: dict[str, str], status: int
+) -> None:
+    async with through(app_ui) as client:
+        token = csrf_of(await client.get("/settings"))
+        response = await client.post(
+            "/settings/location", data={"csrf": token}, headers={"origin": origin, **headers}
+        )
+    assert response.status_code == status
+
+
+@pytest.mark.anyio
+async def test_an_address_with_a_slash_too_many_does_not_leave_the_app(app_ui: UiContext) -> None:
+    async with through(app_ui) as client:
+        response = await client.get("/settings/")
+    assert response.status_code == 404
+    assert "location" not in response.headers
+
+
 # The broker Home Assistant has
 
 
@@ -575,6 +609,8 @@ def test_the_app_gives_root_up_and_runs_as_the_app() -> None:
     user, _, command = last.partition(" stormhook --home-assistant ")
     assert user == ("setpriv --reuid stormhook --regid stormhook --init-groups --no-new-privs")
     assert command == "--host 0.0.0.0 --data-dir /data"
+    # Stopped while it is still getting ready, it has not failed either.
+    assert script.index("trap 'exit 0' TERM") < script.index("python -P")
 
 
 # Bringing settings across

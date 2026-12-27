@@ -350,8 +350,9 @@ to anything else.
 In the Home Assistant app the signing in is Home Assistant's: `/setup`, `/login`,
 `/logout` and `/account` do not exist, and every request but those for `/health` and
 `/callbacks/{token}` is refused with a 403 unless it comes from Home Assistant's proxy.
-A form there passes the checks below but the one on `Origin`, which is `null` because of
-Home Assistant's own headers, and Home Assistant may show the pages in its frame.
+A form there passes the checks below, except that an `Origin` of `null` is let through,
+which Home Assistant's own headers make a browser send, and Home Assistant may show the
+pages in its frame.
 
 **At each start, and on every page**
 
