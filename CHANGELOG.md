@@ -4,7 +4,13 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
-## Unreleased
+## 0.2.0 - 2026-12-27
+
+Sensors for Home Assistant dashboards, and blueprints for its automations. The payload
+does not change, and an existing configuration works as it is: the sensors stay off until
+an MQTT broker is set. Once one has been set, going back to 0.1.2 needs the `[mqtt]`
+section taken out of `config.toml` and `secrets.toml` first, since 0.1.2 refuses to start
+with it.
 
 ### Added
 
