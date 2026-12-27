@@ -160,11 +160,31 @@ variables:
   # phone's push service takes only a short tag.
   tag: "{{ ('stormhook/' ~ trigger.json.trigger.id ~ '/' ~ item.id) | md5 }}"
   loud: "{{ transition == 'started' and trigger.json.trigger.id in loud_trigger_ids }}"
+  # How long Google keeps an alert for an Android phone that is offline, in milliseconds:
+  # until the weather is due to end, so that none turns up long after it. At least an
+  # hour, and at most the four weeks Google allows.
+  keep_for: >-
+    {% set end = item.ends_at | default(none) or item.expires_at | default(none)
+    or item.valid_to | default(none) %}
+    {% set left = as_timestamp(end) - as_timestamp(now()) if end else 0 %}
+    {{ [[left, 3600] | max, 2419200] | min | int * 1000 }}
+  # A phone that is registered but turned off, or without notifications, has no action to
+  # call, and calling it would end the automation before the other phones. Home Assistant
+  # versions that show it give each phone that can be sent to a notify entity; in others
+  # this is empty and every phone is tried.
+  reachable: >-
+    {% set found = namespace(phones=[]) %}
+    {% for phone in phones %}
+    {% set entities = device_entities(phone) | select('match', 'notify[.]')
+    | reject('is_state', 'unavailable') | list %}
+    {% if entities %}{% set found.phones = found.phones + [phone] %}{% endif %}
+    {% endfor %}
+    {{ found.phones }}
   notification: >-
     {% if transition == 'ended' and not say_when_over %}
     {{ {'message': 'clear_notification', 'data': {'tag': tag}} }}
     {% else %}
-    {% set data = {'tag': tag, 'group': 'stormhook', 'priority': 'high',
+    {% set data = {'tag': tag, 'group': 'stormhook', 'priority': 'high', 'ttl': keep_for,
     'channel': 'alarm_stream' if loud else 'Weather alerts'} %}
     {% if loud %}
     {% set sound = {'name': 'default', 'critical': 1, 'volume': 1.0} %}
@@ -190,7 +210,9 @@ actions:
         - variables:
             phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
         # Two phones with one name share one action, which reaches only one of them.
-        - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
+        - if:
+            - "{{ phone not in ['', 'unknown'] and phone not in sent }}"
+            - "{{ reachable | length == 0 or repeat.item in reachable }}"
           then:
             - continue_on_error: true
               sequence:
