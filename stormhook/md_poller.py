@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +130,15 @@ class SpcMdPoller(PolledSource):
         if super().stale:
             return True
         return not self.retired and bool(self._long_failing())
+
+    def fresh_at(self, trigger: Trigger) -> float:
+        """Return the last good poll, or since when a recent text has gone unread."""
+        unread = [*self._failing.values(), *self._overdue_unreadable().values()]
+        return min([super().fresh_at(trigger), *(since for since, _ in unread)])
+
+    def doubtful(self, trigger: Trigger, today: date | None) -> bool:
+        """Whether a recent text has not been read: its discussion may cover the point."""
+        return bool(self._failing or self._overdue_unreadable())
 
     def unread(self) -> Unread | None:
         """Say that texts went unfetched or unread, while the list itself is fetched.

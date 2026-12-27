@@ -14,7 +14,8 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -25,7 +26,9 @@ from stormhook.config import EmailAccount, SmtpServer
 from stormhook.delivery import _matches
 from stormhook.history import FILE as HISTORY_FILE
 from stormhook.history import LIMIT, Entry, History
+from stormhook.mqtt import Publisher
 from stormhook.samples import item_for, sample_payload
+from stormhook.service import Service
 from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.ui import SetupState, UiContext, auth, forms
 from stormhook.ui.email_test import EmailTest
@@ -1886,6 +1889,7 @@ def stand_in_service(*sources: Any) -> Any:
         failed_deliveries=0,
         callbacks=SimpleNamespace(missed=0),
         mailer=None,
+        publisher=None,
     )
 
 
@@ -2057,3 +2061,183 @@ async def test_the_dialog_is_outside_the_refreshing_table(data_dir: Path) -> Non
         script = await client.get("/static/data.js")
         assert script.status_code == 200
         assert "data-link" in script.text
+
+
+# The MQTT sensors
+
+MQTT_FORM = {
+    "mqtt_host": "192.0.2.30",
+    "mqtt_port": "1883",
+    "mqtt_security": "none",
+    "topic": "stormhook",
+    "discovery_prefix": "homeassistant",
+    "mqtt_username": "storm-user",
+    "password": "broker-secret-value",
+}
+
+
+@pytest.mark.anyio
+async def test_a_broker_is_saved_and_its_password_never_shown(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    assert "Turn sensors off" not in (await client.get("/settings")).text
+    form = {"csrf": token, **MQTT_FORM}
+    assert (await client.post("/settings/mqtt", data=form)).status_code == 200
+    cfg, secrets = saved(data_dir)
+    assert cfg["mqtt"] == {
+        "host": "192.0.2.30",
+        "port": 1883,
+        "security": "none",
+        "topic": "stormhook",
+        "discovery_prefix": "homeassistant",
+    }
+    assert secrets["mqtt"] == {"username": "storm-user", "password": "broker-secret-value"}
+    page = (await client.get("/settings")).text
+    assert "192.0.2.30" in page and "storm-user" in page
+    assert "broker-secret-value" not in page
+    assert "Turn sensors off" in page
+    # Another name for the sensors is not another broker, so the password stays.
+    again = {**form, "password": "", "topic": "storms"}
+    assert (await client.post("/settings/mqtt", data=again)).status_code == 200
+    cfg, secrets = saved(data_dir)
+    assert cfg["mqtt"]["topic"] == "storms"
+    assert secrets["mqtt"]["password"] == "broker-secret-value"
+    off = await client.post("/settings/mqtt", data={"csrf": token, "off": "1"})
+    assert off.status_code == 200
+    cfg, secrets = saved(data_dir)
+    assert "mqtt" not in cfg and "mqtt" not in secrets
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("mqtt_host", "192.0.2.31"),
+        ("mqtt_port", "8883"),
+        ("mqtt_security", "tls"),
+        ("mqtt_username", "another"),
+    ],
+)
+async def test_the_saved_broker_password_goes_nowhere_new(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path, field: str, value: str
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, **MQTT_FORM}
+    await client.post("/settings/mqtt", data=form)
+    moved = await client.post("/settings/mqtt", data={**form, "password": "", field: value})
+    assert moved.status_code == 400
+    (problem,) = problems_in(moved)
+    assert problem.startswith("mqtt.password: Enter the password again")
+    assert saved(data_dir)[0]["mqtt"]["host"] == "192.0.2.30"
+
+
+@pytest.mark.anyio
+async def test_a_broker_with_no_login_and_the_usual_names_left_blank(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, "mqtt_host": " core-mosquitto ", "mqtt_security": "none"}
+    assert (await client.post("/settings/mqtt", data=form)).status_code == 200
+    cfg, secrets = saved(data_dir)
+    assert (cfg["mqtt"]["host"], cfg["mqtt"]["port"]) == ("core-mosquitto", 1883)
+    assert (cfg["mqtt"]["topic"], cfg["mqtt"]["discovery_prefix"]) == (
+        "stormhook",
+        "homeassistant",
+    )
+    assert "mqtt" not in secrets
+
+
+@pytest.mark.anyio
+async def test_a_mistake_in_the_broker_form_keeps_what_was_typed(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, **MQTT_FORM, "mqtt_host": "mqtt://broker", "topic": "storms"}
+    answer = await client.post("/settings/mqtt", data=form)
+    assert answer.status_code == 400
+    assert any(p.startswith("mqtt.host:") for p in problems_in(answer))
+    assert 'value="storms"' in answer.text and "broker-secret-value" not in answer.text
+    # The email form is on the same page, with a username of its own.
+    assert answer.text.count("storm-user") == 1
+    assert "mqtt" not in saved(data_dir)[0]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("change", "forgotten"),
+    [
+        ({"off": "1"}, True),
+        ({"topic": "storms"}, True),
+        ({"discovery_prefix": "elsewhere"}, True),
+        ({"mqtt_host": "192.0.2.31"}, True),
+        ({"mqtt_port": "1884"}, True),
+        ({"mqtt_username": "another"}, False),
+        ({"mqtt_host": "not a host"}, False),
+        ({}, False),
+    ],
+)
+async def test_sensors_turned_off_or_moved_are_taken_out_of_the_old_place(
+    data_dir: Path, change: dict[str, str], forgotten: bool
+) -> None:
+    (data_dir / config.CONFIG_FILE).write_text(
+        CONFIG + '\n[mqtt]\nhost = "192.0.2.30"\n', encoding="utf-8"
+    )
+    service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
+    publisher = SimpleNamespace(connected=True, forget=False)
+    service.publisher = cast(Publisher, publisher)
+    async for client, token in signed_in(ui_for(data_dir, service=service)):
+        await client.post("/settings/mqtt", data={"csrf": token, **MQTT_FORM, **change})
+    assert publisher.forget is forgotten
+
+
+@pytest.mark.anyio
+async def test_the_status_page_says_whether_the_sensors_are_published(data_dir: Path) -> None:
+    service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
+    publisher = SimpleNamespace(connected=True, forget=False)
+    async for client, _ in signed_in(ui_for(data_dir, service=service)):
+        assert "MQTT sensors" not in (await client.get("/")).text
+        service.publisher = cast(Publisher, publisher)
+        assert "MQTT sensors are being published" in (await client.get("/")).text
+        publisher.connected = False
+        assert "MQTT sensors are not being published" in (await client.get("/")).text
+
+
+@pytest.mark.anyio
+async def test_sensors_turned_off_while_nothing_polls_are_said_to_be_left_behind(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+    data_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, token, _ = session
+    await client.post("/settings/mqtt", data={"csrf": token, **MQTT_FORM})
+    assert "could not be removed" not in caplog.text
+    answer = await client.post("/settings/mqtt", data={"csrf": token, "off": "1"})
+    assert answer.status_code == 200
+    assert "could not be removed from the MQTT broker" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_password_typed_into_a_refused_form_is_said_to_be_gone(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, **MQTT_FORM}
+    await client.post("/settings/mqtt", data=form)
+    refused = await client.post("/settings/mqtt", data={**form, "password": "new", "topic": "a/b"})
+    # The box shows that a password is saved: left blank now, the old one would stay.
+    assert "type the password again" in refused.text
+    blank = await client.post("/settings/mqtt", data={**form, "password": "", "topic": "a/b"})
+    assert blank.status_code == 400 and "type the password again" not in blank.text
+
+
+@pytest.mark.anyio
+async def test_a_broker_password_without_a_username_is_refused_not_dropped(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, **MQTT_FORM, "mqtt_username": ""}
+    answer = await client.post("/settings/mqtt", data=form)
+    assert answer.status_code == 400
+    assert problems_in(answer)[0].startswith("mqtt.username:")
+    assert "mqtt" not in saved(data_dir)[0]

@@ -28,6 +28,9 @@ If email is set up, it emails the owner when NWS alerts go stale and again when 
 current, and when a callback is missed or reports a failure or a callback-expecting
 trigger's delivery fails (`stormhook/mail.py`); `stormhook --test-email`, or **Send a
 test email** on the settings page (`stormhook/ui/email_test.py`), checks the settings.
+If an MQTT broker is set, it also publishes each trigger to it as a Home Assistant
+binary sensor (`stormhook/sensors.py` says what, `stormhook/mqtt.py` how), and
+`/health` says whether it is connected.
 While an enabled trigger reads the NWS forecast, it also looks the point up in `/points`
 and polls its gridpoint forecast every 15 minutes with `If-Modified-Since`
 (`stormhook/forecast_poller.py`), tracks each daily low and high
@@ -65,13 +68,25 @@ phone notification, remind anyone of anything or call any other service's API
 directly. Outcomes are decided by whatever receives the request, usually a Home
 Assistant automation, which is where that complexity belongs.
 
-**One exception, and it is narrow: email about stormhook's own health.** stormhook
+**There are two exceptions, and both are narrow. The first is email about stormhook's
+own health.** stormhook
 sends email through a user-provided SMTP connection only to report that stormhook
 itself is failing: a callback that did not arrive or reported a failure, a delivery
 that could not be made for a trigger that expects a callback, a source that has gone
 stale, and the follow-up when a late callback does arrive. Email is never a target, no
 trigger can choose it, and no weather data is ever reported by it. A request to let a
 trigger send email is a request to break this rule; say so.
+
+**The second is showing the triggers' state on a Home Assistant dashboard.** If the user
+sets an MQTT broker, stormhook publishes to it, and only to it, whether each trigger is
+on and the items it is on for, plus its own health as `/health` has it (the stale sources
+and the counts of failures), as sensors Home Assistant finds by MQTT discovery. That is a
+view of what the triggers already hold: it decides nothing, commands nothing, and
+publishes no item a trigger did not start. MQTT is never
+a target, no trigger can choose it, and stormhook takes no command from it. Webhooks stay
+the way to act on the weather, with their retries, callbacks and history, which the
+sensors have none of. A request to publish anything else, or to act on an MQTT message,
+is a request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -249,8 +264,8 @@ Two collisions to keep straight:
   not per trigger. Email goes through the standard library's `smtplib`, so it adds no
   dependency.
 - **Configuration is two local files.** `config.toml` holds nothing secret or personal
-  and can be backed up and shared freely. `secrets.toml` holds target URLs, SMTP
-  credentials, the contact and email addresses, the location and the settings UI's
+  and can be backed up and shared freely. `secrets.toml` holds target URLs, SMTP and
+  MQTT credentials, the contact and email addresses, the location and the settings UI's
   password hash, readable by the service's user only. Each setting lives in exactly one
   of them.
 - **A contact address is required before any source is polled.** NWS asks for one in
@@ -305,6 +320,34 @@ Two collisions to keep straight:
   has queued its `ended`, the two are dropped together, as for an alert. Where the
   trigger reports no `ended`, the late `started` is dropped, since nothing would follow
   it.
+- **The sensors never pass off old data as calm weather.** A sensor is unavailable until
+  its source has been read since the start, while that source is stale or has something
+  that could not be read or, for an SPC outlook, no file for its day yet (unless the
+  trigger is on already), while its trigger is off and
+  while stormhook is not connected, which the broker says for it through the MQTT last
+  will. The broker never keeps an `online`, only an `offline`: a kept one would come back
+  with old states after a power cut, or when Home Assistant starts, with stormhook down.
+  So it is said again every ten seconds. Every state is said again each minute and expires
+  in Home Assistant after three. On each connection `offline` is said first, every message
+  is sent again and `online` is said last, after what the broker kept for
+  removed triggers is cleared, and all of it has to come back from the broker, which
+  answers in the same way for what the login may not publish. A kept message is cleared
+  only if its content shows stormhook wrote it, since another device on the broker may
+  have the same name and so the same topics. A goodbye the broker did not answer for ends
+  without an MQTT disconnect, so that the last will still goes. What a sensor shows is
+  judged once per poll, never from one half done. State, availability and details go in
+  one message. A trigger is on while it has an item it started, whichever transitions it
+  reports. An alert's `description` and `instruction` are left out, since Home
+  Assistant's recorder drops details over 16 KB.
+- **A broker that is down delays nothing.** The publisher only reads what the pollers
+  hold, every two seconds, so no poll or delivery waits for it. It retries by itself, the
+  failure is logged once and shown on the status page and in `/health` as
+  `mqtt_connected`, and neither the status nor the failure email changes with it: the
+  sensors show it themselves, as unavailable. The MQTT client id is fixed for each topic,
+  so a new connection ends a dead one at once, and two copies on one broker need
+  different topics.
+- **Sensors turned off or moved from the settings page are removed**, not left behind
+  unavailable: their retained messages are cleared as stormhook stops to start again.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
   authentication. Never log one in full, never put one in a fixture, and keep them out
   of anything a test or an example prints.
@@ -330,7 +373,8 @@ Two collisions to keep straight:
   wait, doubling up to 15 minutes. The UI serves plain HTTP, like the rest of
   stormhook, so on a network that is not trusted it belongs behind a TLS proxy.
 - **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host,
-  port and the last four characters of the webhook id) and the SMTP password not at all.
+  port and the last four characters of the webhook id) and the SMTP and MQTT passwords
+  not at all.
   A field can be replaced, never read back in full.
 - **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
   whole, atomically (write a temporary file, then rename). Hand edits work while
@@ -412,6 +456,12 @@ platform, with no install-time code, and the forecast's local dates need it.
 
 FastAPI, from 0.165 on, requires `opentelemetry-api` outright, not as an extra. That
 is why it is in the runtime lock with nothing in the code using it.
+
+The MQTT client is `paho-mqtt`, the Eclipse Foundation's and the one Home Assistant
+uses: pure Python, one wheel for every platform, no dependencies of its own. It is
+dual-licensed; stormhook uses it under the BSD 3-Clause licence (EDL 1.0). Its own
+reconnecting is off, because it would send what it had queued, by then old, over the
+next connection.
 
 The HTTP client is `httpx2`, which trusts the system's certificate store through
 `truststore`; the image's `ca-certificates` package is what it reads. httpx2 logs

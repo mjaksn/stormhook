@@ -1410,3 +1410,38 @@ async def test_a_start_waiting_for_a_trigger_that_reports_no_end_goes_with_its_a
     await stop(poller, sending)
     assert len(target.requests) == 1
     assert "Dropped 1 delivery(ies) for trigger tornado-warning" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_alerts_are_current_from_the_first_good_poll_until_they_go_stale(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    poller = poller_for(data_dir, answering(collection()), target, monotonic=lambda: ticks[0])
+    (trigger,) = config.load(data_dir).config.triggers
+    seen = [poller.current(trigger)]
+    await poller.poll_once()
+    seen.append(poller.current(trigger))
+    ticks[0] = 11 * 60.0
+    seen.append(poller.current(trigger))
+    await poller.aclose()
+    assert seen == [False, True, False]
+
+
+@pytest.mark.anyio
+async def test_alerts_are_not_current_while_one_listed_cannot_be_read(
+    data_dir: Path, target: Target
+) -> None:
+    broken = feature([TOR])
+    broken["properties"]["expires"] = None
+    other = feature(["/O.NEW.KOUN.TO.W.0043.261205T2247Z-261205T2345Z/"], message="003")
+    poller = poller_for(data_dir, answering(collection(broken), collection(broken, other)), target)
+    (trigger,) = config.load(data_dir).config.triggers
+    await poller.poll_once()
+    seen = [poller.current(trigger)]
+    # Once the trigger has something in effect, that much is known.
+    await poller.poll_once()
+    seen.append(poller.current(trigger))
+    await poller.poll_once()
+    await poller.aclose()
+    assert seen == [False, True]

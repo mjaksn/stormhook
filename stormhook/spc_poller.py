@@ -24,6 +24,7 @@ import httpx2
 
 from stormhook import polled
 from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
+from stormhook.delivery import DAYS_AHEAD
 from stormhook.masked import Part, as_text, guarded
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
@@ -182,6 +183,35 @@ class SpcOutlookPoller(PolledSource):
         otherwise freeze at its last figures while every poll looked good.
         """
         return super().stale or (not self.retired and bool(self._stale_hazards()))
+
+    def fresh_at(self, trigger: Trigger) -> float:
+        """Return when the files ``trigger`` reads were last read, a hazard's on their own.
+
+        A hazard's can fail while the categorical outlook is read, and the other way
+        round only when the whole poll fails.
+        """
+        fresh = super().fresh_at(trigger)
+        if isinstance(trigger, SpcProbabilityTrigger):
+            fresh = min(fresh, self._hazard_fresh.get(trigger.product, self._started_at))
+        return fresh
+
+    def doubtful(self, trigger: Trigger, today: date | None) -> bool:
+        """Whether ``trigger``'s files are unread, or none covers its day yet.
+
+        Each night, from local midnight until SPC's next issue, no file has the new
+        tomorrow, or the day after it, for a trigger on that day. A point in no risk
+        area still has a period, so quiet weather is not taken for that.
+        """
+        if not isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger):
+            return False
+        if trigger.product != "categorical" and trigger.product not in self._hazard_read_at:
+            return True
+        if today is None:
+            return True
+        day = today + timedelta(days=DAYS_AHEAD[trigger.day])
+        return not any(
+            i.product == trigger.product and i.local_date == day for i in self.items.values()
+        )
 
     def _stale_hazards(self) -> list[Hazard]:
         limit = 60.0 * self.staleness_minutes

@@ -215,7 +215,7 @@ def _unit(trigger: Trigger, default: Unit) -> Unit:
 
 
 # How many local days ahead each outlook trigger's ``day`` looks.
-_DAYS_AHEAD = {"today": 0, "tomorrow": 1, "day_after_tomorrow": 2}
+DAYS_AHEAD = {"today": 0, "tomorrow": 1, "day_after_tomorrow": 2}
 
 
 def _matches(
@@ -264,7 +264,7 @@ def _matches(
             return False
         if opened or today is None:
             return True
-        return item.local_date == today + timedelta(days=_DAYS_AHEAD[trigger.day])
+        return item.local_date == today + timedelta(days=DAYS_AHEAD[trigger.day])
     if isinstance(trigger, NwsAlertsTrigger) and isinstance(item, AlertItem):
         return item.event.casefold() in {e.casefold() for e in trigger.events}
     if isinstance(trigger, NwsForecastTrigger) and isinstance(item, ForecastItem):
@@ -297,7 +297,7 @@ def _moment(item: Item, now: datetime | None) -> datetime | None:
     return now
 
 
-def _in_unit(item: Item, unit: Unit | None) -> Item:
+def in_unit(item: Item, unit: Unit | None) -> Item:
     """Return the copy of ``item`` a delivery carries, a forecast in the given unit."""
     if isinstance(item, ForecastItem) and unit is not None:
         return item.model_copy(update={"unit": unit})
@@ -368,7 +368,7 @@ def plan(
                     trigger=trigger,
                     target=target,
                     transition=transition,
-                    item=_in_unit(item, unit),
+                    item=in_unit(item, unit),
                     end_reason=reason,
                     trigger_name=name,
                     day=day,

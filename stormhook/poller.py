@@ -24,7 +24,7 @@ import httpx2
 from pydantic import TypeAdapter, ValidationError
 
 from stormhook import mail
-from stormhook.config import Settings
+from stormhook.config import Settings, Trigger
 from stormhook.delivery import Delivery, Sender, Sent, dropped_why, plan
 from stormhook.masked import Part, as_text, guarded, mask
 from stormhook.service import Service, run_together
@@ -328,6 +328,16 @@ class AlertsPoller:
         """
         limit = 60.0 * self._settings.config.staleness.nws_alerts_minutes
         return self._monotonic() - self._fresh_at > limit
+
+    def current(self, trigger: Trigger) -> bool:
+        """Whether the alerts have been read since the start and are not stale.
+
+        One listed that could not be read may be what ``trigger`` watches for, so with
+        one the trigger's having nothing is not known. Its having something is.
+        """
+        if self.last_success is None or self.stale:
+            return False
+        return trigger.id in self.sent or not self._skipped
 
     async def run(self) -> None:
         """Poll, and send what the triggers report, until cancelled.

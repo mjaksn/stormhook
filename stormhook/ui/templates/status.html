@@ -28,6 +28,10 @@
   {% for name, value in counts.items() %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>{% endfor %}
 </dl>
 {% endif %}
+{% if publishing is not none %}
+<h2>Home Assistant</h2>
+<p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="/settings">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
+{% endif %}
 <h2>Configuration</h2>
 <p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on; {{ targets }} target{{ "s" if targets != 1 }} set up.
 <a href="/triggers">Triggers</a> · <a href="/targets">Targets</a> · <a href="/history">Delivery history</a></p>

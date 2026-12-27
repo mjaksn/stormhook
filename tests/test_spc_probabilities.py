@@ -980,3 +980,182 @@ def test_the_service_reads_the_outlook_for_a_probability_trigger_alone(data_dir:
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+@pytest.mark.anyio
+async def test_a_hazard_is_current_on_its_own_reads_and_not_the_outlooks(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    settings = edited(
+        data_dir,
+        "require_conditional_intensity = false\n",
+        """require_conditional_intensity = false
+
+[[triggers]]
+id = "enhanced"
+name = "Enhanced tomorrow"
+target = "ha-prep"
+report = ["started"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"
+at_least = "ENH"
+""",
+    )
+    tornado, categorical = settings.config.triggers
+    service = Service(
+        settings, data_dir, clock=lambda: NOW, monotonic=lambda: ticks[0], callback_key=b"k" * 32
+    )
+    spc = Failing(every_file(), {"day2otlk_cigtorn"})
+    poller = SpcOutlookPoller(
+        settings,
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    seen = []
+
+    def now_current() -> tuple[bool, bool]:
+        return poller.current(categorical), poller.current(tornado)
+
+    seen.append(now_current())
+    await poller.poll_once()
+    # The outlook is read; the tornado files are not, so nothing is known of them yet.
+    seen.append(now_current())
+    spc.failing.clear()
+    await poller.poll_once()
+    seen.append(now_current())
+    spc.failing.add("day2otlk_cigtorn")
+    ticks[0] = 121 * 60.0
+    await poller.poll_once()
+    # The tornado figures have gone stale; the outlook was read just now.
+    seen.append(now_current())
+    ticks[0] = 300 * 60.0
+    seen.append(now_current())
+    await poller.aclose()
+    assert seen == [(False, False), (True, False), (True, True), (True, False), (False, False)]
+
+
+WIND = """require_conditional_intensity = false
+
+[[triggers]]
+id = "wind-tomorrow"
+name = "Wind tomorrow"
+target = "ha-prep"
+report = ["started"]
+source = "spc.outlook"
+product = "wind"
+day = "tomorrow"
+at_least_percent = 60
+"""
+
+
+@pytest.mark.anyio
+async def test_a_hazard_read_halfway_through_a_poll_is_not_current_before_it_is_judged(
+    data_dir: Path, target: Target
+) -> None:
+    # The sensors look between polls and during them. The tornado files, failed at the
+    # first poll, are read at the second and put the point at 10%, and the wind files are
+    # still to come: until the poll is judged, the trigger has not started.
+    settings = edited(data_dir, "require_conditional_intensity = false\n", WIND)
+    tornado = settings.config.triggers[0]
+    files = Failing(every_file(), {"day2otlk_cigtorn"})
+    seen: list[tuple[bool, bool]] = []
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        if "wind" in request.url.path:
+            seen.append((poller.current(tornado), tornado.id in poller.sent))
+        return files(request)
+
+    poller = poller_for(data_dir, serve, target)
+    await poller.poll_once()
+    files.failing.clear()
+    await poller.poll_once()
+    after = (poller.current(tornado), tornado.id in poller.sent)
+    await poller.aclose()
+    assert set(seen) == {(False, False)}
+    assert after == (True, True)
+
+
+@pytest.mark.anyio
+async def test_a_trigger_on_a_day_no_file_covers_yet_is_not_current(
+    data_dir: Path, target: Target
+) -> None:
+    (trigger,) = config.load(data_dir).config.triggers
+    clock = [NOW]
+    # Half past midnight at the point, before Day 2 moves on to the new tomorrow.
+    midnight = datetime(2026, 12, 6, 6, 30, tzinfo=UTC)
+    calm = every_file(day2otlk_torn=chances(), day2otlk_cigtorn=hatched(None))
+    seen = []
+    for clock[0] in (NOW, midnight):
+        service = Service(
+            config.load(data_dir), data_dir, clock=lambda: clock[0], callback_key=b"k" * 32
+        )
+        poller = SpcOutlookPoller(
+            config.load(data_dir),
+            data_dir,
+            service=service,
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(Spc(calm))),
+            delivery_client=client_for(target),
+            sleep=Sleeps(),
+        )
+        await poller.poll_once()
+        seen.append(poller.current(trigger))
+        await poller.aclose()
+    assert seen == [True, False]
+
+
+@pytest.mark.anyio
+async def test_a_stale_hazard_read_again_is_not_current_before_it_is_judged(
+    data_dir: Path, target: Target
+) -> None:
+    # Quiet when last judged, then unread for too long. The poll that reads the tornado
+    # files again, now at 10%, has the wind files still to come: what the trigger had
+    # when it went stale is not what it has now.
+    settings = edited(data_dir, "require_conditional_intensity = false\n", WIND)
+    tornado = settings.config.triggers[0]
+    quiet = every_file(day2otlk_torn=chances(2), day2otlk_cigtorn=hatched(None))
+    files = Failing(quiet, set())
+    ticks = [0.0]
+    seen: list[bool] = []
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        if "wind" in request.url.path:
+            seen.append(poller.current(tornado))
+        return files(request)
+
+    service = Service(
+        settings,
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = SpcOutlookPoller(
+        settings,
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(serve)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    before = poller.current(tornado)
+    # The outlook itself is read just before the hazard passes the limit, so that the
+    # trigger is still among those last shown when it does.
+    files.failing.add("day2otlk_torn")
+    ticks[0] = 119 * 60.0
+    await poller.poll_once()
+    ticks[0] = 121 * 60.0
+    stale = poller.current(tornado)
+    seen.clear()
+    files = Failing(every_file(), set())
+    await poller.poll_once()
+    after = (poller.current(tornado), tornado.id in poller.sent)
+    await poller.aclose()
+    assert (before, stale) == (True, False)
+    assert set(seen) == {False}
+    assert after == (True, True)

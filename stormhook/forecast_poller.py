@@ -17,7 +17,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -311,6 +311,10 @@ class ForecastPoller(PolledSource):
         if kept is not None:
             self.last_bodies = kept
         return fetched.served
+
+    def doubtful(self, trigger: Trigger, today: date | None) -> bool:
+        """Whether a value of ``trigger``'s metric could not be read: it may be the one."""
+        return isinstance(trigger, NwsForecastTrigger) and trigger.metric in self._skipped
 
     def compare(self, now: datetime) -> Compared:
         """Compare the forecast just fetched, or none for no news, with what is held."""

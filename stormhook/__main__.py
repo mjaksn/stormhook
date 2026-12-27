@@ -10,12 +10,13 @@ from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__, config, forecast_poller, mail, md_poller, spc_poller
+from stormhook import __version__, config, forecast_poller, mail, md_poller, mqtt, spc_poller
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError, load_key
 from stormhook.forecast_poller import ForecastPoller
 from stormhook.md_poller import SpcMdPoller
 from stormhook.poller import AlertsPoller
+from stormhook.sensors import Sensors
 from stormhook.service import Service
 from stormhook.spc_poller import SpcOutlookPoller
 from stormhook.storage import remove_stale
@@ -230,8 +231,8 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
     discussions while an enabled trigger reads them, or while their saved state holds
     something to finish for a trigger that no longer does. No source is polled without
     both a location and a contact address. The service sends the failure email if email
-    is set up. A ``callback.key`` that cannot be used raises
-    :class:`stormhook.callbacks.CallbackKeyError`.
+    is set up, and publishes the sensors if an MQTT broker is. A ``callback.key`` that
+    cannot be used raises :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling any source until a location and a contact address are set")
@@ -252,8 +253,18 @@ def make_service(settings: config.Settings, directory: Path) -> Service | None:
         isinstance(t, config.SpcMdTrigger) and t.enabled for t in triggers
     ):
         SpcMdPoller(settings, directory, service=service)
+    service.publisher = make_publisher(service)
     log.info("Polling %s", ", ".join(source.source for source in service.sources))
     return service
+
+
+def make_publisher(service: Service) -> mqtt.Publisher | None:
+    """Build what publishes the sensors, or None if no MQTT broker is set."""
+    broker, login = service.settings.config.mqtt, service.settings.secrets.mqtt
+    if broker is None:
+        return None
+    sensors = Sensors(service, broker)
+    return mqtt.Publisher(sensors, lambda: mqtt.PahoLink(broker, login, sensors.status))
 
 
 def make_mailer(settings: config.Settings) -> mail.Mailer | None:

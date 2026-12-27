@@ -102,8 +102,9 @@ flowchart TD
   P3 -->|no| P4
   P3a --> P4{"an enabled SPC discussion trigger,<br/>or has_unfinished(spc-md.json)?"}
   P4 -->|yes| P4a["SpcMdPoller"]
-  P4 -->|no| PL
-  P4a --> PL["log 'Polling nws.alerts, nws.forecast, spc.outlook, spc.md',<br/>naming only the sources built"]
+  P4 -->|no| PM
+  P4a --> PM["make_publisher(): a Publisher of the MQTT sensors only if [mqtt] is in config.toml;<br/>it connects once the loops run (chart 3)"]
+  PM --> PL["log 'Polling nws.alerts, nws.forecast, spc.outlook, spc.md',<br/>naming only the sources built"]
   HU["has_unfinished: the point file names this point (one that cannot be read<br/>counts as this point; a missing one or another point does not),<br/>and the state file's outbox or sent is not empty.<br/>So a trigger disabled while stormhook was stopped still ends what it started"]
   P2 -.- HU
   subgraph LD["Each poller, as it is built"]
@@ -138,8 +139,8 @@ flowchart TD
 ## 3. The loops that run while it serves
 
 The lifespan starts one task, `polling`, and everything stormhook does on its own runs
-under it: each source's polls and deliveries, the staleness timers, the failure email
-and the callback deadlines. Any one of them ending stops them all, and the process
+under it: each source's polls and deliveries, the staleness timers, the failure email,
+the MQTT sensors and the callback deadlines. Any one of them ending stops them all, and the process
 then exits so that Docker starts it again. The history's delayed save is not under it:
 it runs beside the tasks on the event loop, so its ending stops nothing, and
 `history.aclose()` writes whatever is left at shutdown (chart 8).
@@ -149,9 +150,10 @@ flowchart TD
   LS(["lifespan startup"]) --> Q{"service?"}
   Q -->|"None"| QN(["nothing polls; /health and the settings pages still answer (chart 7)"])
   Q -->|yes| PT["create the task 'polling': service.run(),<br/>with ended() as its done callback"]
-  PT --> SR["Service.run(): run_together() over one task per source,<br/>plus mailer.run() if email is set up"]
+  PT --> SR["Service.run(): run_together() over one task per source,<br/>plus mailer.run() if email is set up<br/>and publisher.run() if an MQTT broker is"]
   SR --> R1
   SR --> E1
+  SR --> Q1
   subgraph SRC["Each source's run(): NWS alerts, and the forecast, SPC outlook and discussions if built"]
     R1["run_together() over sender.run() and _poll(),<br/>and the staleness timer set"]
     R1 --> POLL["_poll(): poll_once() (chart 4), then the staleness check (chart 5)"]
@@ -167,16 +169,25 @@ flowchart TD
     E2 --> E3["send them as one email on a thread of its own:<br/>30 s socket timeout, 120 s deadline;<br/>tried again after 60 s and 300 s, three tries in all;<br/>after the last, log it and count it in failed_emails"]
     E3 --> E1
   end
+  subgraph MQ["publisher.run(), if an MQTT broker is set"]
+    Q1["connect on a thread of its own, 20 s at most, leaving 'offline'<br/>with the broker as the last will"] -->|connected| Q2["say 'offline', retained; publish every sensor's discovery message and state, retained;<br/>clear what the broker kept for removed triggers, if stormhook wrote it; then say 'online', not retained.<br/>All of it has to come back from the broker"]
+    Q2 --> Q3["every 2 s: read what the pollers hold and publish what changed;<br/>every 10 s: 'online' again; every 60 s: every state too"]
+    Q3 --> Q3
+    Q1 -->|"unreachable or refused"| Q4
+    Q3 -->|"connection lost, or something not answered for<br/>or not back for 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
+    Q4 --> Q1
+  end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]
     C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email.<br/>A late callback is still taken for 24 h after the deadline"]
     C2["callbacks.json saved at each change, some before the step goes on;<br/>history.json saved 1 s after an outcome,<br/>so a burst of outcomes is one write"]
   end
   SRC --> X
   EM --> X
+  MQ --> X
   X["any one task ends, by an error or by returning"] --> X1["run_together(): callbacks.stop() cancels the deadline timers,<br/>the rest are cancelled and awaited, then the error is raised"]
   X1 --> X2["the polling task is done; ended(): unless shutting down,<br/>log 'Polling stopped (ErrorType)' and call on_stop()"]
   X2 --> X3(["serve()'s stop(): /health answers 'polling stopped' (503),<br/>uvicorn shuts down (chart 8), exit 1 (chart 1)"])
-  NOTE["_poll() catches every Exception, each lane and the mailer catch their own,<br/>and a retired source waits rather than returning,<br/>so only a fault outside those ends a task"]
+  NOTE["_poll() catches every Exception, each lane, the mailer and the publisher catch their own,<br/>and a retired source waits rather than returning,<br/>so only a fault outside those ends a task"]
 ```
 
 ## 4. One poll of a source
@@ -305,8 +316,11 @@ flowchart TD
   H9 --> HB
   HB["the body: status; version;<br/>stale_sources, the stale ones by name, sorted, such as 'spc.outlook';<br/>failed_deliveries, over every source's sender;<br/>missed_callbacks"]
   HB --> HE{"email set up?"}
-  HE -->|yes| HF(["also failed_emails"])
-  HE -->|no| HG(["answered"])
+  HE -->|yes| HF["also failed_emails"]
+  HE -->|no| HM
+  HF --> HM{"an MQTT broker set?"}
+  HM -->|yes| HN(["also mqtt_connected, true while the sensors are being published"])
+  HM -->|no| HG(["answered"])
   DK["Docker's HEALTHCHECK calls this every 30 s; three failures in a row<br/>mark the container unhealthy, which restarts nothing.<br/>Only the exit after 'polling stopped' brings a restart (chart 1)"]
 ```
 
@@ -329,9 +343,11 @@ flowchart TD
   D1 -->|no| D5{"service?"}
   D5 -->|"None"| DX
   D5 -->|yes| D6["shutting_down = true, so the polling task's end is not taken<br/>for a failure; cancel it (already done if polling stopped) and wait"]
-  D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source and the mailer cancelled and awaited"]
+  D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer and the publisher cancelled and awaited"]
   D7 --> D8["each source: its staleness timer cancelled; its lanes cancelled<br/>mid-request or mid-wait; its poll cancelled where it is,<br/>mid-fetch or mid-sleep. A state file write already on its thread<br/>runs to the end, and is atomic"]
   D7 --> D9["the mailer: reports not yet emailed are dropped, with<br/>'Stopping with N report(s) not emailed', or, if a send is on its thread,<br/>which nothing waits for, 'Stopping during a send; N report(s) may not have been emailed'"]
+  D7 --> D9M["the publisher, if connected: say 'offline', or clear every sensor if the settings page<br/>turned them off or moved them; at most 2 s for the broker to answer and 2 s to disconnect.<br/>Unanswered, it hangs up instead, so the last will says 'offline'"]
+  D9M --> D10
   D8 --> D10["service.aclose(): each source closes its fetch client,<br/>then its delivery client. Every source is closed even if one fails;<br/>the first failure is raised after"]
   D9 --> D10
   D10 --> D11["callbacks.aclose(): the timers stopped,<br/>the callbacks.json saves under way finished"]

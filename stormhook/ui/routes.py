@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
 from starlette.types import Message
 
-from stormhook import __version__, config
+from stormhook import __version__, config, mqtt
 from stormhook.config import Settings
 from stormhook.ui import UiContext, auth, forms
 from stormhook.ui.latest import latest_line, local_time
@@ -434,6 +434,11 @@ async def status_page(request: Request) -> Response:
             "polling": service is not None,
             "sources": _sources(ui, settings.config.units.temperature, datetime.now(UTC)),
             "counts": counts,
+            "publishing": (
+                None
+                if service is None or service.publisher is None
+                else service.publisher.connected
+            ),
             "missing": settings.problems(),
             "triggers": len(settings.config.triggers),
             "enabled": sum(1 for t in settings.config.triggers if t.enabled),
@@ -487,12 +492,13 @@ def _settings_context(settings: Settings, problems: list[str] | None = None) -> 
         "contact": secrets.contact.email if secrets.contact else "",
         "account": secrets.email,
         "has_password": bool(secrets.email and secrets.email.password),
+        "mqtt_login": secrets.mqtt,
     }
 
 
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request) -> Response:
-    """Location, contact address, failure email, callbacks, units and staleness limits."""
+    """Location, contact, failure email, MQTT sensors, callbacks, units and staleness limits."""
     settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
@@ -529,6 +535,8 @@ async def _change(
             # What was typed, so a mistake in one field loses no other edit. Never a
             # password or a URL: those stay write-only, even on the way back.
             ctx["form"] = {k: v for k, v in form.items() if k not in ("csrf", "password", "url")}
+            # Said, since the box itself says to leave it blank to keep the saved one.
+            ctx["retype"] = bool(form.get("password"))
             return _page(request, page, ctx, status=400)
         return await _save(request, new)
 
@@ -606,6 +614,73 @@ async def save_email(request: Request) -> Response:
         data["email"] = {k: v for k, v in new.items() if v is not None}
 
     return await _change(request, server, account)
+
+
+@router.post("/settings/mqtt", response_class=HTMLResponse)
+async def save_mqtt(request: Request) -> Response:
+    """Set the MQTT broker the sensors are published to, or turn them off.
+
+    A blank password keeps the saved one only while the broker and the username stay
+    the same, as for email. Sensors turned off or moved are taken out of the broker they
+    are in as stormhook stops to start again; left there, they would stay in Home
+    Assistant as unavailable for good.
+    """
+    moved = gone = False
+
+    def broker(form: dict[str, Any], data: dict[str, Any]) -> None:
+        nonlocal moved, gone
+        old = data.get("mqtt") or {}
+        if form.get("off"):
+            gone = data.pop("mqtt", None) is not None
+            return
+        new = {
+            "host": form.get("mqtt_host", "").strip(),
+            "port": _number(form.get("mqtt_port", "")) or 1883,
+            "security": form.get("mqtt_security", "none"),
+            "topic": form.get("topic", "").strip() or "stormhook",
+            "discovery_prefix": form.get("discovery_prefix", "").strip() or "homeassistant",
+        }
+
+        def changed(*names: str) -> bool:
+            # As text, since the port comes from the form as text.
+            return any(str(old.get(name)) != str(new[name]) for name in names)
+
+        moved = changed("host", "port", "security")
+        gone = bool(old) and changed("host", "port", "topic", "discovery_prefix")
+        data["mqtt"] = new
+
+    def login(form: dict[str, Any], data: dict[str, Any]) -> None:
+        old = data.pop("mqtt", None) or {}
+        username = form.get("mqtt_username", "").strip()
+        password = form.get("password", "")
+        if form.get("off"):
+            return
+        if not username:
+            if password:
+                raise forms.FormError(
+                    ["mqtt.username: Enter the username the password is for, or clear both"]
+                )
+            return
+        if not password and not moved and old.get("username") == username:
+            password = old.get("password", "")
+        if not password:
+            raise forms.FormError(
+                [
+                    "mqtt.password: Enter the password again for a new broker, port,"
+                    " security or username"
+                ]
+            )
+        data["mqtt"] = {"username": username, "password": password}
+
+    response = await _change(request, broker, login)
+    if gone and response.status_code == 200:
+        service = _ui(request).service
+        if service is not None and service.publisher is not None:
+            service.publisher.forget = True
+        else:
+            # Nothing polls, so nothing is connected to take them out.
+            mqtt.log_left_behind()
+    return response
 
 
 @router.post("/settings/general", response_class=HTMLResponse)

@@ -2,11 +2,14 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 from fastapi.testclient import TestClient
 
 from stormhook import config
 from stormhook.app import create_app
+from stormhook.mqtt import Publisher
 from stormhook.service import Service
 
 
@@ -66,3 +69,17 @@ def test_health_lists_none_while_every_source_is_current(tmp_path: Path) -> None
     body = TestClient(create_app(service)).get("/health")
     assert body.status_code == 200
     assert body.json()["stale_sources"] == []
+
+
+def test_health_says_whether_the_sensors_reach_the_broker_without_failing_over_it(
+    tmp_path: Path,
+) -> None:
+    service = service_with(tmp_path, Stub("nws.alerts", stale=False))
+    client = TestClient(create_app(service))
+    assert "mqtt_connected" not in client.get("/health").json()
+    service.publisher = cast(Publisher, SimpleNamespace(connected=False))
+    body = client.get("/health")
+    # Webhooks still go out, so a broker that is down does not make stormhook unhealthy.
+    assert (body.status_code, body.json()["mqtt_connected"]) == (200, False)
+    service.publisher = cast(Publisher, SimpleNamespace(connected=True))
+    assert client.get("/health").json()["mqtt_connected"] is True

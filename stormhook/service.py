@@ -3,7 +3,8 @@
 A :class:`Service` holds the parts no one source owns: the time stormhook trusts
 (:class:`stormhook.clock.TrustedClock`), the callbacks
 (:class:`stormhook.callbacks.Callbacks`), which take any source's deliveries at one
-endpoint, and the failure email (:class:`stormhook.mail.Mailer`), if email is set up.
+endpoint, the failure email (:class:`stormhook.mail.Mailer`), if email is set up, and
+the sensors (:class:`stormhook.mqtt.Publisher`), if an MQTT broker is.
 Each source's poller registers with it and keeps its own state file, outbox and sender.
 NWS alerts are always polled, and every other source while an enabled trigger reads it
 or its state file holds something left to finish.
@@ -14,17 +15,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from stormhook import mail
 from stormhook.callbacks import Callbacks, load_key
 from stormhook.clock import TrustedClock
-from stormhook.config import Settings
-from stormhook.delivery import Sender
+from stormhook.config import Settings, Trigger
+from stormhook.delivery import Item, Sender, Sent
 from stormhook.history import History
+
+if TYPE_CHECKING:
+    from stormhook.mqtt import Publisher
 
 log = logging.getLogger("stormhook.callbacks")
 
@@ -68,6 +72,20 @@ class Source(Protocol):
     @property
     def stale(self) -> bool:
         """Whether the source has gone unfetched, or unread in part, for too long."""
+        ...
+
+    @property
+    def items(self) -> Mapping[str, Item]:
+        """The items in force at the last good poll, by id."""
+        ...
+
+    @property
+    def sent(self) -> Sent:
+        """What each trigger has started and not yet ended, by the trigger's id."""
+        ...
+
+    def current(self, trigger: Trigger) -> bool:
+        """Whether what ``trigger`` reads has been read since the start and is not stale."""
         ...
 
     async def run(self) -> None:
@@ -122,6 +140,8 @@ class Service:
         self.history = History(data_dir)
         self.callbacks.history = self.history
         self.sources: list[Source] = []
+        # Publishes the triggers as Home Assistant sensors, if an MQTT broker is set.
+        self.publisher: Publisher | None = None
         self._unpolled_started = False
 
     @property
@@ -173,13 +193,15 @@ class Service:
                 )
 
     async def run(self) -> None:
-        """Run every source, and the failure email if set up, until cancelled.
+        """Run every source, and the failure email and sensors if set up, until cancelled.
 
         Any one ending stops them all, and raises what it ended with.
         """
         tasks = {asyncio.create_task(source.run(), name="source") for source in self.sources}
         if self.mailer is not None:
             tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
+        if self.publisher is not None:
+            tasks.add(asyncio.create_task(self.publisher.run(), name="sensors"))
         await run_together(tasks, self.callbacks.stop)
 
     async def aclose(self) -> None:
