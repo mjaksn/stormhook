@@ -8,7 +8,8 @@ warnings.
 
 **The app cannot be installed yet**: Home Assistant refuses the address below until its
 first version is out. It needs Home Assistant OS on a 64-bit machine, with Home Assistant
-2026.12 or later.
+2026.12 or later. Its Supervisor has to be 2026.10.4 or later too, which it is unless you
+have turned its updates off.
 
 1. In Home Assistant, go to **Settings** > **Apps** and select **Install app**.
 2. In the menu at the top right, select **Repositories** and add
@@ -108,6 +109,9 @@ and passwords included. Keep them somewhere private.
 ## If something is wrong
 
 - **"Open stormhook from Home Assistant's sidebar."** The pages answer to nobody else.
+- **"Only an administrator of Home Assistant can open stormhook."** Sign in as one. If you
+  are one, the Supervisor is older than 2026.10.4, and does not tell stormhook who is
+  asking: update it.
 - **The app starts and stops at once.** Its **Log** tab says why, such as a file you
   copied that has a mistake in it.
 - **A webhook seems to do nothing.** The **History** page says whether Home Assistant

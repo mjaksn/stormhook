@@ -116,7 +116,7 @@ def _password_hash(settings: Settings) -> str | None:
 
 def _signed_in(request: Request, settings: Settings) -> bool:
     if _ui(request).home_assistant is not None:
-        # Home Assistant did that, and nobody it has not signed in gets this far.
+        # Home Assistant did that, and nobody but an administrator of it gets this far.
         return True
     stored = _password_hash(settings)
     value = request.cookies.get(auth.SESSION_COOKIE)

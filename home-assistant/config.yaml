@@ -18,6 +18,8 @@ arch:
 homeassistant: "2026.12.0"
 # The settings pages, for administrators only, behind Home Assistant's own sign-in. No
 # port is opened on the network: callbacks come over Home Assistant's internal one.
+# The Supervisor turns other users away from 2026.10.2 on. stormhook does too, by the
+# groups the Supervisor names from 2026.10.4 on. Nothing here can require either version.
 ingress: true
 ingress_port: 5002
 panel_admin: true

@@ -33,7 +33,13 @@ assumes that network is trusted.
   the address Home Assistant's proxy has on its internal network. The health check and the
   callbacks, each with its token, answer everything on that network. The app opens no port
   on yours. Home Assistant lets other apps be installed on that internal network, so
-  install only ones you trust. Its backups hold `secrets.toml` with everything else, so keep them private.
+  install only ones you trust. Home Assistant turns away a user who is not an
+  administrator, from Supervisor 2026.10.2 on. So does stormhook, which goes by the groups
+  the Supervisor names, from 2026.10.4 on. Keep the Supervisor at 2026.10.4 or later; it
+  updates itself unless you have turned that off. With an older one stormhook's pages open
+  for nobody, and that is no safeguard, since an older Supervisor also passes on a made-up
+  answer to who is asking. Home Assistant's backups hold `secrets.toml` with everything
+  else, so keep them private.
 - **The MQTT sensors can be read by anyone who can sign in to the broker.** They carry no
   coordinates, but an alert names the counties around your home, as a webhook's payload
   does. Give the broker a login, and use `tls` if it is not on a network you trust:

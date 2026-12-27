@@ -379,14 +379,22 @@ Two collisions to keep straight:
   people in and shows an app's pages through its own proxy, which always asks from
   172.30.32.2. With `--home-assistant` the setup, login and password pages do not exist,
   and everything but `/health` and `/callbacks/` answers that address alone, going by the
-  connection and never by a header, so uvicorn's reading of proxy headers is off. The
-  proxy says in `X-Forwarded-Prefix` which path the pages are under; every link, redirect
-  and cookie carries it. That header can be trusted from Home Assistant 2026.12 on, which
-  `home-assistant/config.yaml` therefore requires. Home Assistant puts `no-referrer` on
-  every page, so a browser posts each form with `Origin: null`: there the CSRF token
-  decides, with `Sec-Fetch-Site` where a browser sends it. Any other `Origin` still has to
-  be Home Assistant's. The pages may be framed by the
-  same site and no other.
+  connection and never by a header, so uvicorn's reading of proxy headers is off. Those
+  pages are for Home Assistant's administrators, which is checked twice. The Supervisor
+  refuses every request made for anyone else, from 2026.10.2 on, because
+  `home-assistant/config.yaml` sets `panel_admin`. stormhook refuses a request from the
+  proxy unless its one `X-Remote-User-Groups` header names `system-admin`, which the
+  Supervisor sends from 2026.10.4 on, for the owner too. That version is also the first to
+  take off such a header a request brought, so the app needs it: with an older one the
+  pages open for nobody, and a header made by hand would pass. `config.yaml` can require a
+  version of Home Assistant but not of its Supervisor, so `SECURITY.md` and the app's
+  `DOCS.md` ask for it. The proxy says in `X-Forwarded-Prefix` which path the pages are
+  under; every link, redirect and cookie carries it. That header can be trusted from Home
+  Assistant 2026.12 on, which `home-assistant/config.yaml` therefore requires. Home
+  Assistant puts `no-referrer` on every page, so a browser posts each form with
+  `Origin: null`: there the CSRF token decides, with `Sec-Fetch-Site` where a browser
+  sends it. Any other `Origin` still has to be Home Assistant's. The pages may be framed
+  by the same site and no other.
 - **The app is the published image, started another way.** `home-assistant/Dockerfile`
   adds only a start script, which begins as root because Home Assistant makes `/data` for
   root, hands it to the service's user and gives root up for good. The app asks for

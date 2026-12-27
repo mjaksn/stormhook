@@ -1,7 +1,7 @@
 """The settings UI: server-rendered pages behind a password, with htmx for live parts.
 
 In the Home Assistant app there is no password: Home Assistant signs people in, and only
-its proxy reaches the pages (:mod:`stormhook.home_assistant`).
+its proxy reaches the pages, for an administrator (:mod:`stormhook.home_assistant`).
 
 :func:`mount` adds the pages to the application. They read both configuration files
 from disk on every request and write them back whole through

@@ -110,7 +110,8 @@ jobs:
           }
       - name: the Home Assistant app on top of it, started as Home Assistant starts it
         # The default builder, because it is the one that can see stormhook:ci. The
-        # network is Home Assistant's own, since the pages answer one address on it.
+        # network is Home Assistant's own, since the pages answer one address on it, and
+        # there only where Home Assistant says an administrator is asking.
         # It leads nowhere else, so nothing is fetched or sent. /data belongs to root, and
         # the settings to take in are the examples.
         run: |
@@ -129,15 +130,16 @@ jobs:
           ask() {
             docker run --rm --network hassio --ip "$1" --entrypoint python stormhook:ci -c '
           import sys, urllib.error, urllib.request
+          asked = urllib.request.Request(sys.argv[1], headers={"X-Remote-User-Groups": sys.argv[2]})
           try:
-              print(urllib.request.urlopen(sys.argv[1], timeout=5).status)
+              print(urllib.request.urlopen(asked, timeout=5).status)
           except urllib.error.HTTPError as e:
               print(e.code)
           except OSError:
-              print("none")' "http://172.30.33.1:5002$2"
+              print("none")' "http://172.30.33.1:5002$2" "$3"
           }
           for attempt in $(seq 1 30); do
-            proxy="$(ask 172.30.32.2 /settings)"
+            proxy="$(ask 172.30.32.2 /settings system-admin)"
             [ "$proxy" = "none" ] || break
             sleep 1
           done
@@ -148,14 +150,16 @@ jobs:
             sleep 1
           done
           docker logs app
-          other="$(ask 172.30.33.7 /settings)"
+          user="$(ask 172.30.32.2 /settings system-users)"
+          other="$(ask 172.30.33.7 /settings system-admin)"
           left="$(ls "$app/config")"
           who="$(docker top app -o pid,uid,args | awk '/home-assistant --host/ {print $2; exit}')"
           docker stop app
           code="$(docker inspect --format '{{.State.ExitCode}}' app)"
-          echo "proxy $proxy, others $other, health $health, left behind [$left], uid $who, exit $code"
+          echo "proxy $proxy, a user $user, others $other, health $health, left behind [$left], uid $who, exit $code"
           [ "$health" = "healthy" ] || { echo "::error::its health check does not pass"; exit 1; }
           [ "$proxy" = "200" ] || { echo "::error::Home Assistant cannot open the pages"; exit 1; }
+          [ "$user" = "403" ] || { echo "::error::the pages open for any user"; exit 1; }
           [ "$other" = "403" ] || { echo "::error::the pages answer others too"; exit 1; }
           [ -z "$left" ] || { echo "::error::the copied settings were not taken in"; exit 1; }
           [ "$who" = "10001" ] || { echo "::error::stormhook runs as uid $who"; exit 1; }

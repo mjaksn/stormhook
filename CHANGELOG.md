@@ -12,7 +12,8 @@ says how.
   Home Assistant's sidebar, behind Home Assistant's own sign-in, for administrators only.
   It opens no port on the network, fills in its own callback address, can take the MQTT
   broker's login from Home Assistant, and takes in the settings of a stormhook that runs
-  in Docker. It needs Home Assistant 2026.12 or later on a 64-bit machine.
+  in Docker. It needs Home Assistant 2026.12 or later on a 64-bit machine, with its
+  Supervisor at 2026.10.4 or later.
 
 ## 0.2.0 - 2026-12-27
 

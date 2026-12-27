@@ -42,6 +42,8 @@ PREFIX = "/api/hassio_ingress/made-up_token"
 TOKEN = "made-up-supervisor-token"
 BROKER_PASSWORD = "made-up-broker-password"
 OWN_ADDRESS = "http://a1b2c3d4-stormhook:5002"
+# The group Home Assistant has its administrators in.
+ADMINISTRATORS = "system-admin"
 
 ADDRESS = re.compile(r'\b(?:href|src|action|hx-get|hx-post|data-next|data-boot-url)="([^"]*)"')
 PAGES = (
@@ -203,11 +205,17 @@ def app_ui(data_dir: Path, supervisor: Supervisor) -> UiContext:
 
 
 def through(
-    ui: UiContext, *, peer: str = PROXY, prefix: str | None = PREFIX, **headers: str
+    ui: UiContext,
+    *,
+    peer: str = PROXY,
+    prefix: str | None = PREFIX,
+    groups: str | None = ADMINISTRATORS,
+    **headers: str,
 ) -> httpx2.AsyncClient:
     """Return a client whose requests come from ``peer``, as Home Assistant passes them on.
 
-    It takes its own path off each address and says what that was in a header.
+    It takes its own path off each address and says what that was in a header, and in
+    another which groups the person asking is in.
     """
     app = create_app(None, ui=ui)
 
@@ -220,6 +228,7 @@ def through(
         headers={
             "accept": "text/html",
             **({"x-forwarded-prefix": prefix} if prefix is not None else {}),
+            **({"x-remote-user-groups": groups} if groups is not None else {}),
             **{name.replace("_", "-"): value for name, value in headers.items()},
         },
         follow_redirects=False,
@@ -299,9 +308,54 @@ async def test_only_home_assistants_proxy_reaches_the_pages(app_ui: UiContext, p
         assert (await client.post("/settings/general", data={})).status_code == 403
 
 
+NOT_AN_ADMINISTRATOR = (
+    "Only an administrator of Home Assistant can open stormhook. If you are one, update the"
+    " Supervisor to 2026.10.4 or later: an older one does not say who is asking."
+)
+
+
 @pytest.mark.anyio
-async def test_the_health_check_and_callbacks_answer_everyone(app_ui: UiContext) -> None:
-    async with through(app_ui, peer="172.30.32.1", prefix=None) as client:
+@pytest.mark.parametrize(
+    "groups",
+    [
+        # A Supervisor too old to say.
+        None,
+        "",
+        "system-users",
+        "system-read-only,system-users",
+        "system-administrator",
+        "not-system-admin",
+        "SYSTEM-ADMIN",
+    ],
+)
+async def test_only_an_administrator_opens_the_pages(app_ui: UiContext, groups: str | None) -> None:
+    async with through(app_ui, groups=groups) as client:
+        for path in (*PAGES, "/ui/boot", "/static/style.css", "/healthy", "/callbacks"):
+            response = await client.get(path)
+            assert (response.status_code, response.text) == (403, NOT_AN_ADMINISTRATOR), path
+        assert (await client.post("/settings/general", data={})).status_code == 403
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("groups", ["system-users,system-admin", "system-admin, made-up-group"])
+async def test_an_administrator_may_be_in_other_groups_too(app_ui: UiContext, groups: str) -> None:
+    async with through(app_ui, groups=groups) as client:
+        assert (await client.get("/settings")).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_two_answers_to_who_is_asking_are_none(app_ui: UiContext) -> None:
+    # Home Assistant gives one. With two, one is somebody else's, and there is no telling which.
+    for first, second in (("system-admin", "system-users"), ("system-users", "system-admin")):
+        async with through(app_ui, groups=None) as client:
+            twice = [("x-remote-user-groups", first), ("x-remote-user-groups", second)]
+            assert (await client.get("/settings", headers=twice)).status_code == 403
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("peer", ["172.30.32.1", PROXY])
+async def test_the_health_check_and_callbacks_answer_everyone(app_ui: UiContext, peer: str) -> None:
+    async with through(app_ui, peer=peer, prefix=None, groups=None) as client:
         assert (await client.get("/health")).json()["status"] == "ok"
         # Not one of ours, but it was looked up rather than turned away.
         assert (await client.post("/callbacks/made-up")).status_code == 404

@@ -1,8 +1,9 @@
 """stormhook as a Home Assistant app: what is different there, and only there.
 
 Home Assistant shows an app's pages itself, to people it has signed in, and passes each
-request on through one proxy at a fixed address. So the settings pages have no password
-in the app and answer to that proxy alone, wherever a request says it is from
+request on through one proxy at a fixed address, saying which groups the person is in.
+So the settings pages have no password in the app. They answer to that proxy alone,
+wherever a request says it is from, and only for an administrator
 (:class:`OnlyHomeAssistant`). The health check and the callbacks answer everyone on
 Home Assistant's internal network, as they do everyone who can reach the container.
 
@@ -20,6 +21,7 @@ import logging
 import re
 import socket
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,19 @@ from stormhook.config import Config, Secrets, Settings
 
 # Where Home Assistant's proxy asks an app from, always.
 PROXY = "172.30.32.2"
+# The header in which that proxy names the groups of the person asking, by id with commas
+# between, and the id of the group its administrators are in, which it names for the owner
+# too. The Supervisor sends the header from 2026.10.4 on, and from then also takes off any
+# such header a request brought. An older one names no groups, so the pages open for
+# nobody, and it passes on a header made by hand, so the check is worth something only
+# from that version on.
+_GROUPS = b"x-remote-user-groups"
+_ADMINISTRATORS = b"system-admin"
+_NOT_HOME_ASSISTANT = "Open stormhook from Home Assistant's sidebar."
+_NOT_AN_ADMINISTRATOR = (
+    "Only an administrator of Home Assistant can open stormhook. If you are one, update the"
+    " Supervisor to 2026.10.4 or later: an older one does not say who is asking."
+)
 _BROKER_URL = "http://supervisor/services/mqtt"
 _TIMEOUT_SECONDS = 10.0
 # The path Home Assistant shows the app under. It ends up in pages, redirects and
@@ -113,11 +128,19 @@ class HomeAssistant:
         return broker, login
 
 
+def _administrator(headers: Iterable[tuple[bytes, bytes]]) -> bool:
+    """Whether Home Assistant says an administrator is asking, and says it once."""
+    said = [value for name, value in headers if name == _GROUPS]
+    return len(said) == 1 and _ADMINISTRATORS in (group.strip() for group in said[0].split(b","))
+
+
 class OnlyHomeAssistant:
     """Middleware that keeps everything but health and callbacks to Home Assistant.
 
-    It goes by the address the connection comes from, never by a header, and tells the
-    application which path it is shown under.
+    That Home Assistant asks, it tells by the address the connection comes from, never
+    by a header. For whom, it tells by the groups Home Assistant names, and it turns away
+    everyone but an administrator. It also tells the application which path it is shown
+    under.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -128,14 +151,21 @@ class OnlyHomeAssistant:
         """Pass a request on, or turn it away."""
         if scope["type"] == "http":
             path, client = scope["path"], scope.get("client")
-            if client is not None and client[0] == PROXY:
+            proxied = client is not None and client[0] == PROXY
+            refused = None
+            if path == "/health" or path.startswith("/callbacks/"):
+                pass
+            elif not proxied:
+                refused = _NOT_HOME_ASSISTANT
+            elif not _administrator(scope["headers"]):
+                refused = _NOT_AN_ADMINISTRATOR
+            if refused is not None:
+                await PlainTextResponse(refused, 403)(scope, receive, send)
+                return
+            if proxied:
                 under = dict(scope["headers"]).get(b"x-forwarded-prefix", b"").decode("latin-1")
                 if _PATH.fullmatch(under):
                     scope = {**scope, SHOWN_UNDER: under}
-            elif path != "/health" and not path.startswith("/callbacks/"):
-                refusal = PlainTextResponse("Open stormhook from Home Assistant's sidebar.", 403)
-                await refusal(scope, receive, send)
-                return
         await self._app(scope, receive, send)
 
 

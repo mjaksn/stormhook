@@ -74,8 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--home-assistant",
         action="store_true",
-        help="run as the Home Assistant app, where only Home Assistant's proxy reaches the "
-        "settings pages and they ask for no password",
+        help="run as the Home Assistant app, where the settings pages ask for no password and "
+        "answer only Home Assistant's proxy, for an administrator",
     )
     parser.add_argument(
         "--test-email",
