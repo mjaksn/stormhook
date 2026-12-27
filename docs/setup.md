@@ -210,6 +210,64 @@ JSON `POST`, so the automation finds it in `trigger.json`:
 
 The payload never carries your coordinates.
 
+### Ready-made automations
+
+Two blueprints make the automation for you, from a form in Home Assistant. Both call
+stormhook back last, if the trigger expects a callback, and both write a title and a
+message for each kind of weather.
+
+- **Phone alerts** sends to the phones you pick. An update replaces the alert before
+  it, and the end clears it or says that it is over. You choose which triggers ring even
+  on silent, and can add actions of your own, such as turning on a light, for when it
+  starts. It needs Home Assistant 2025.4 or later.
+  [Import it](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2Fstormhook_phone.yaml).
+- **Your own actions** runs the actions you pick when the weather starts, changes and
+  ends. They can use `title`, `message` and the whole of `trigger.json`. It needs Home
+  Assistant 2024.10 or later. [Import it](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2Fstormhook_actions.yaml).
+
+If the links do not open your Home Assistant, go to **Settings**, **Automations &
+scenes**, **Blueprints**, **Import blueprint**, and paste one of these:
+
+```
+https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_phone.yaml
+https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
+```
+
+For the callback, add this to `configuration.yaml` once and restart Home Assistant. A
+blueprint cannot do it for you:
+
+```yaml
+rest_command:
+  stormhook_confirm:
+    url: "{{ url }}"
+    method: post
+```
+
+Then make an automation from the blueprint. Its **Webhook ID** is the last part of the
+target's URL in stormhook. Several triggers can share a target and one automation; use a
+target and an automation of their own for those that should do something else. Do not
+give two automations the same webhook where a callback is expected: the first to finish
+would answer for both.
+
+Send a test from the triggers page to try it. A test alerts the phones, as "Test: ...",
+and rings if that trigger is one that rings on silent. In the other blueprint a test only
+shows a notification in Home Assistant, unless you turn on running the actions for it.
+
+Requests are handled one at a time, in order, so that an end never overtakes its start.
+A wait in your own actions therefore holds back the callback and the next alert. Put
+anything long in a script, and start it with `script.turn_on`, which does not wait.
+
+A callback from the phone blueprint says that Home Assistant knows every phone and tried
+to send to it, not that each phone showed the alert. When Google's or Apple's service
+refuses an alert or cannot be reached, Home Assistant only writes that in its log. The
+same goes for a phone notification among your own actions. Give each phone a device name
+of its own in the Home Assistant app: of two with one name, only one gets the alert.
+
+Home Assistant keeps its own copy of a blueprint. To take a newer one, open it under
+**Blueprints** and choose **Re-import blueprint**.
+
+The rest of this section is for writing the automation by hand.
+
 ### Webhook ids and where the YAML goes
 
 The webhook id is the last part of the target's URL in `secrets.toml`. The examples
