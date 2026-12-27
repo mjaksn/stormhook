@@ -172,9 +172,10 @@ variables:
     {% set left = as_timestamp(end) - as_timestamp(now()) if end else 0 %}
     {{ [[left, 3600] | max, 2419200] | min | int * 1000 }}
   # A phone that is registered but turned off, or without notifications, has no action to
-  # call, and calling it would end the automation before the other phones. Home Assistant
-  # versions that show it give each phone that can be sent to a notify entity; in others
-  # this is empty and every phone is tried.
+  # call, and calling it ends the automation before the other phones. Home Assistant
+  # versions that show it give each phone that can be sent to a notify entity, so those
+  # phones go first. The rest go last: their entity may only have been turned off by hand,
+  # and then the phone still gets the alert. In other versions every phone goes first.
   reachable: >-
     {% set found = namespace(phones=[]) %}
     {% for phone in phones %}
@@ -182,7 +183,7 @@ variables:
     | reject('is_state', 'unavailable') | list %}
     {% if entities %}{% set found.phones = found.phones + [phone] %}{% endif %}
     {% endfor %}
-    {{ found.phones }}
+    {{ found.phones or phones }}
   notification: >-
     {% if transition == 'ended' and not say_when_over %}
     {{ {'message': 'clear_notification', 'data': {'tag': tag}} }}
@@ -208,14 +209,12 @@ actions:
       sent: []
   - alias: Each phone, whether or not the one before it worked
     repeat:
-      for_each: "{{ phones }}"
-      sequence:
+      for_each: "{{ reachable }}"
+      sequence: &send
         - variables:
             phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
         # Two phones with one name share one action, which reaches only one of them.
-        - if:
-            - "{{ phone not in ['', 'unknown'] and phone not in sent }}"
-            - "{{ reachable | length == 0 or repeat.item in reachable }}"
+        - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
           then:
             - continue_on_error: true
               sequence:
@@ -225,6 +224,10 @@ actions:
                     sent: "{{ sent + [phone] }}"
   - if: "{{ transition == 'started' and not is_test }}"
     then: !input also_started
+  - alias: The phones without a notify entity
+    repeat:
+      for_each: "{{ phones | reject('in', reachable) | list }}"
+      sequence: *send
   - alias: Stop before the callback if a phone was missed
     if: "{{ phones | length == 0 or sent | length < phones | length }}"
     then:
