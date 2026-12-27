@@ -218,8 +218,8 @@ class PolledSource(ABC):
         self.ended: dict[str, datetime] = {}
         self.sent: Sent = {}
         # The triggers whose having something started, or nothing, the last good poll
-        # showed: see current.
-        self._shown: set[str] = set()
+        # showed, each with when what it reads was read by then: see current.
+        self._shown: dict[str, float] = {}
         self.items, self.ended, outbox, self.sent = self._load()
         # Not sent before the first good poll: see Sender.settle.
         self.sender.add(outbox)
@@ -273,11 +273,9 @@ class PolledSource(ABC):
             self._unsaved = True
         self.sent = sent
         self._shown = {
-            t.id
+            t.id: self.fresh_at(t)
             for t in self._settings.config.triggers
-            if self.reads(t)
-            and not self.stale_for(t)
-            and (t.id in sent or not self.doubtful(t, self.today(now)))
+            if self.reads(t) and (t.id in sent or not self.doubtful(t, self.today(now)))
         }
         self.sender.add(deliveries)
         if not self._callbacks_started:
@@ -327,13 +325,20 @@ class PolledSource(ABC):
         """Whether what ``trigger`` has started, or that it has nothing, is known now.
 
         It is what the last good poll showed, judged as one with :attr:`items` and
-        :attr:`sent`: a poll under way has read some of its files and judged none.
+        :attr:`sent`: a poll under way has read some of its files and judged none. So it
+        goes stale by when that was read, whatever has been read since.
         """
-        return trigger.id in self._shown and not self.stale_for(trigger)
+        read = self._shown.get(trigger.id)
+        if read is None:
+            return False
+        return self._monotonic() - read <= 60.0 * self.staleness_minutes
 
-    def stale_for(self, trigger: Trigger) -> bool:
-        """Whether what ``trigger`` reads is stale: by default, whether the source is."""
-        return self.stale
+    def fresh_at(self, trigger: Trigger) -> float:
+        """Return since when, on the monotonic clock, what ``trigger`` reads is ageing.
+
+        By default the last good poll. Asked as a poll is judged.
+        """
+        return self._fresh_at
 
     def doubtful(self, trigger: Trigger, today: date | None) -> bool:
         """Whether the last fetch left out something ``trigger`` could have started for.

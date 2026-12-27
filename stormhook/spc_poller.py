@@ -184,17 +184,16 @@ class SpcOutlookPoller(PolledSource):
         """
         return super().stale or (not self.retired and bool(self._stale_hazards()))
 
-    def stale_for(self, trigger: Trigger) -> bool:
-        """Whether the files ``trigger`` reads are stale, a hazard's on their own.
+    def fresh_at(self, trigger: Trigger) -> float:
+        """Return when the files ``trigger`` reads were last read, a hazard's on their own.
 
         A hazard's can fail while the categorical outlook is read, and the other way
         round only when the whole poll fails.
         """
-        if super().stale:
-            return True
-        return isinstance(trigger, SpcProbabilityTrigger) and (
-            trigger.product in self._stale_hazards()
-        )
+        fresh = super().fresh_at(trigger)
+        if isinstance(trigger, SpcProbabilityTrigger):
+            fresh = min(fresh, self._hazard_fresh.get(trigger.product, self._started_at))
+        return fresh
 
     def doubtful(self, trigger: Trigger, today: date | None) -> bool:
         """Whether ``trigger``'s files are unread, or none covers its day yet.

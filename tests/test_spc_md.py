@@ -1331,3 +1331,53 @@ async def test_a_trigger_is_not_current_while_a_recent_text_cannot_be_read(
     current = poller.current(trigger)
     await poller.aclose()
     assert not current
+
+
+@pytest.mark.anyio
+async def test_a_stale_text_read_again_does_not_make_a_trigger_current_before_it_is_judged(
+    data_dir: Path, target: Target
+) -> None:
+    # On, then with a later text unread for too long, which may be its correction.
+    api = Api({"aaaa-0001": (ISSUED, text())})
+    (trigger,) = [t for t in config.load(data_dir).config.triggers if t.source == "spc.md"]
+    ticks = [0.0]
+    seen: list[bool] = []
+
+    async def serve(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("aaaa-0006"):
+            while "aaaa-0005" not in poller._read:
+                await asyncio.sleep(0)
+            seen.append(poller.current(trigger))
+        return api(request)
+
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = SpcMdPoller(
+        config.load(data_dir),
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(serve)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    api.products["aaaa-0005"] = (ISSUED, text(2485))
+    api.failing = {"aaaa-0005"}
+    await poller.poll_once()
+    ticks[0] = 29 * 60.0
+    await poller.poll_once()
+    before = poller.current(trigger)
+    ticks[0] = 31 * 60.0
+    stale = poller.current(trigger)
+    api.failing.clear()
+    api.products["aaaa-0006"] = (ISSUED, text(2486))
+    await poller.poll_once()
+    after = poller.current(trigger)
+    await poller.aclose()
+    assert (before, stale, after) == (True, False, True)
+    assert seen == [False]

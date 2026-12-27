@@ -1106,3 +1106,56 @@ async def test_a_trigger_on_a_day_no_file_covers_yet_is_not_current(
         seen.append(poller.current(trigger))
         await poller.aclose()
     assert seen == [True, False]
+
+
+@pytest.mark.anyio
+async def test_a_stale_hazard_read_again_is_not_current_before_it_is_judged(
+    data_dir: Path, target: Target
+) -> None:
+    # Quiet when last judged, then unread for too long. The poll that reads the tornado
+    # files again, now at 10%, has the wind files still to come: what the trigger had
+    # when it went stale is not what it has now.
+    settings = edited(data_dir, "require_conditional_intensity = false\n", WIND)
+    tornado = settings.config.triggers[0]
+    quiet = every_file(day2otlk_torn=chances(2), day2otlk_cigtorn=hatched(None))
+    files = Failing(quiet, set())
+    ticks = [0.0]
+    seen: list[bool] = []
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        if "wind" in request.url.path:
+            seen.append(poller.current(tornado))
+        return files(request)
+
+    service = Service(
+        settings,
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = SpcOutlookPoller(
+        settings,
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(serve)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    before = poller.current(tornado)
+    # The outlook itself is read just before the hazard passes the limit, so that the
+    # trigger is still among those last shown when it does.
+    files.failing.add("day2otlk_torn")
+    ticks[0] = 119 * 60.0
+    await poller.poll_once()
+    ticks[0] = 121 * 60.0
+    stale = poller.current(tornado)
+    seen.clear()
+    files = Failing(every_file(), set())
+    await poller.poll_once()
+    after = (poller.current(tornado), tornado.id in poller.sent)
+    await poller.aclose()
+    assert (before, stale) == (True, False)
+    assert set(seen) == {False}
+    assert after == (True, True)
