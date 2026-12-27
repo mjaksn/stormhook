@@ -79,9 +79,10 @@ trigger send email is a request to break this rule; say so.
 
 **The second is showing the triggers' state on a Home Assistant dashboard.** If the user
 sets an MQTT broker, stormhook publishes to it, and only to it, whether each trigger is
-on and the items it is on for, plus whether a source is stale, as sensors Home Assistant
-finds by MQTT discovery. That is a view of what the triggers already hold: it decides
-nothing, commands nothing, and publishes no item a trigger did not start. MQTT is never
+on and the items it is on for, plus its own health as `/health` has it (the stale sources
+and the counts of failures), as sensors Home Assistant finds by MQTT discovery. That is a
+view of what the triggers already hold: it decides nothing, commands nothing, and
+publishes no item a trigger did not start. MQTT is never
 a target, no trigger can choose it, and stormhook takes no command from it. Webhooks stay
 the way to act on the weather, with their retries, callbacks and history, which the
 sensors have none of. A request to publish anything else, or to act on an MQTT message,
@@ -320,14 +321,19 @@ Two collisions to keep straight:
   trigger reports no `ended`, the late `started` is dropped, since nothing would follow
   it.
 - **The sensors never pass off old data as calm weather.** A sensor is unavailable until
-  its source has been read since the start, while that source is stale or lists something
-  that could not be read (unless the trigger is on already), while its trigger is off and
+  its source has been read since the start, while that source is stale or has something
+  that could not be read or, for an SPC outlook, no file for its day yet (unless the
+  trigger is on already), while its trigger is off and
   while stormhook is not connected, which the broker says for it through the MQTT last
-  will. Every state is said again each minute and expires in Home Assistant after three,
-  for a broker that lost its power and gives back an old `online`. On each connection
-  every message is sent again and `online` is said last, after what the broker kept for
-  removed triggers is cleared, and counts only once it has come back from the broker:
-  one answers in the same way for what the login may not publish. State, availability
+  will. The broker never keeps an `online`, only an `offline`: a kept one would come back
+  with old states after a power cut, or when Home Assistant starts, with stormhook down.
+  So it is said again every ten seconds. Every state is said again each minute and expires
+  in Home Assistant after three. On each connection `offline` is said first, every message
+  is sent again and `online` is said last, after what the broker kept for
+  removed triggers is cleared, and all of it has to come back from the broker, which
+  answers in the same way for what the login may not publish. A goodbye the broker did not
+  answer for ends without an MQTT disconnect, so that the last will still goes. What a
+  sensor shows is judged once per poll, never from one half done. State, availability
   and details go in one message. A trigger is on while it has an item it started,
   whichever transitions it reports. An alert's `description` and `instruction` are left
   out, since Home Assistant's recorder drops details over 16 KB.

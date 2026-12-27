@@ -24,6 +24,7 @@ import httpx2
 
 from stormhook import polled
 from stormhook.config import Settings, SpcCategoricalTrigger, SpcProbabilityTrigger, Trigger
+from stormhook.delivery import DAYS_AHEAD
 from stormhook.masked import Part, as_text, guarded
 from stormhook.polled import DEADLINE_SECONDS, Compared, PolledSource, Unread
 from stormhook.service import Service
@@ -183,19 +184,35 @@ class SpcOutlookPoller(PolledSource):
         """
         return super().stale or (not self.retired and bool(self._stale_hazards()))
 
-    def current(self, trigger: Trigger) -> bool:
-        """Whether the files ``trigger`` reads have been read since the start and are not stale.
+    def stale_for(self, trigger: Trigger) -> bool:
+        """Whether the files ``trigger`` reads are stale, a hazard's on their own.
 
-        A hazard's are judged on their own: they can fail while the categorical outlook
-        is read, and the other way round only when the whole poll fails.
+        A hazard's can fail while the categorical outlook is read, and the other way
+        round only when the whole poll fails.
         """
-        if self.last_success is None or super().stale:
+        if super().stale:
+            return True
+        return isinstance(trigger, SpcProbabilityTrigger) and (
+            trigger.product in self._stale_hazards()
+        )
+
+    def doubtful(self, trigger: Trigger, today: date | None) -> bool:
+        """Whether ``trigger``'s files are unread, or none covers its day yet.
+
+        Each night, from local midnight until SPC's next issue, no file has the new
+        tomorrow, or the day after it, for a trigger on that day. A point in no risk
+        area still has a period, so quiet weather is not taken for that.
+        """
+        if not isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger):
             return False
-        if isinstance(trigger, SpcProbabilityTrigger):
-            return trigger.product in self._hazard_read_at and (
-                trigger.product not in self._stale_hazards()
-            )
-        return True
+        if trigger.product != "categorical" and trigger.product not in self._hazard_read_at:
+            return True
+        if today is None:
+            return True
+        day = today + timedelta(days=DAYS_AHEAD[trigger.day])
+        return not any(
+            i.product == trigger.product and i.local_date == day for i in self.items.values()
+        )
 
     def _stale_hazards(self) -> list[Hazard]:
         limit = 60.0 * self.staleness_minutes

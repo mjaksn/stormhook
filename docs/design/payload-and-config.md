@@ -604,12 +604,12 @@ all; one alone is refused at start, since it would skip the login without saying
 ## The MQTT sensors
 
 With a broker in `[mqtt]`, stormhook publishes the triggers as Home Assistant binary
-sensors, found by MQTT discovery. Every message is retained and QoS 1, and `<topic>` is
-the configured one, `stormhook` unless changed:
+sensors, found by MQTT discovery. Every message is QoS 1 and, but for `online`, retained,
+and `<topic>` is the configured one, `stormhook` unless changed:
 
 | Topic | Holds |
 | --- | --- |
-| `<topic>/status` | `online`, or `offline` when stormhook stops or, by its last will, when its connection is lost |
+| `<topic>/status` | `online`, not retained and said again every 10 seconds; or `offline`, when stormhook connects, when it stops and, by its last will, when its connection is lost |
 | `<topic>/trigger/<trigger id>` | the trigger's sensor |
 | `<topic>/health` | the sources' sensor |
 | `<discovery prefix>/binary_sensor/<topic>/.../config` | the discovery message for each |
@@ -633,14 +633,17 @@ A trigger's message:
 transitions it reports, `OFF` while it has none, and `null` while `available` is `false`:
 until the trigger's source has been read since the start, while that source is stale,
 while the trigger is off, and, for a trigger that has nothing started, while the source
-lists an alert or a discussion that could not be read, since it may be the one. Each of `items` is as the payload's `item`, without an alert's
-`description` and `instruction`. The health message has the same shape: `ON` while a
+has an alert, a discussion or a value of the trigger's metric that could not be read,
+since it may be the one, or, for an outlook, while no file covers the trigger's day yet,
+from local midnight until SPC's next issue. Each of `items` is as the payload's `item`,
+without an alert's `description` and `instruction`. The health message has the same shape: `ON` while a
 source is stale, with `stale_sources`, `failed_deliveries`, `missed_callbacks` and, with
 email set up, `failed_emails`.
 
 Changes are published within about two seconds, and every state again each minute. The
-sensors expire after three minutes without that (`expire_after`), so an old state a
-broker kept through a power cut does not pass for a new one. The sensors are a view, not a delivery:
+sensors expire after three minutes without that (`expire_after`). The broker keeps
+`offline` and never `online`, so an old state it kept does not pass for a new one after a
+power cut, or when Home Assistant starts, while stormhook is down. The sensors are a view, not a delivery:
 nothing is retried, confirmed or kept in the history, and a change that comes and goes
 while the broker is unreachable is never seen there. A lost connection is tried again
 after 5 seconds, then less often, up to once a minute. `/health` has `mqtt_connected`
@@ -650,9 +653,8 @@ while a broker is set; it does not change the status.
 broker's certificate is checked against the system's store, and a broker that offers no
 TLS is refused rather than used in the clear. A broker with access rules has to let the
 login publish and read `<topic>/#` and `<discovery prefix>/binary_sensor/<topic>/#`;
-stormhook listens for its own `online`, and says so if it does not come back. The broker's
-address and login are never
-logged.
+stormhook listens for all it publishes, and says so if any of it does not come back. The
+broker's address and login are never logged.
 
 ## Configuration
 

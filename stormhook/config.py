@@ -142,8 +142,10 @@ class MqttBroker(_Model):
     @classmethod
     def _host(cls, value: str) -> str:
         # One colon is a port written with the host; an IPv6 address has at least two.
-        if not re.fullmatch(r"[^\s\x00-\x1f\x7f/@]+", value) or value.count(":") == 1:
-            raise ValueError("must be a host name or address alone, with no scheme or port")
+        if not re.fullmatch(r"[^\s\x00-\x1f\x7f/@\[\]]+", value) or value.count(":") == 1:
+            raise ValueError(
+                "must be a host name or address alone, with no scheme, port or brackets"
+            )
         return value
 
     @field_validator("topic")

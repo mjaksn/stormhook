@@ -12,9 +12,11 @@ import pytest
 from stormhook import __version__, config
 from stormhook.config import Trigger
 from stormhook.delivery import Item, Opened, Sent, Started
+from stormhook.mail import Mailer
 from stormhook.samples import item_for
 from stormhook.sensors import Sensors
 from stormhook.service import Service, Source
+from stormhook.sources.nws_forecast import ForecastItem
 
 NOW = datetime(2026, 12, 5, 23, 0, tzinfo=UTC)
 
@@ -106,6 +108,9 @@ class Parts:
         """Have ``trigger_id`` start a made-up item it would match."""
         trigger = self.trigger(trigger_id)
         item = item_for(trigger, self.settings, NOW)
+        if isinstance(item, ForecastItem):
+            # As a poller holds it: the unit is the trigger's, put in only on the way out.
+            item = item.model_copy(update={"unit": None})
         stand.items = {**stand.items, item.id: item}
         stand.sent = {
             trigger_id: Started(
@@ -217,7 +222,9 @@ def test_a_trigger_that_reports_only_ends_is_still_on_in_between(parts: Parts) -
     state = parts.state("stormhook/trigger/freeze-24h")
     assert state["state"] == "ON"
     # In the unit the trigger reports in, as its deliveries are.
-    assert state["attributes"]["items"][0]["unit"] == "C"
+    (shown,) = state["attributes"]["items"]
+    assert shown["unit"] == "C"
+    assert shown["value"] < 0  # Below the trigger's 0 C, which in F would be above it.
 
 
 @pytest.mark.parametrize("why", ["not read yet", "stale", "not polled"])
@@ -253,6 +260,8 @@ def test_the_source_problem_is_on_while_any_source_is_stale(parts: Parts) -> Non
     assert (state["available"], state["state"]) == (True, "ON")
     assert state["attributes"]["stale_sources"] == ["nws.forecast"]
     assert state["attributes"]["failed_deliveries"] == 2
+    parts.service.mailer = cast(Mailer, SimpleNamespace(failed=3))
+    assert parts.state("stormhook/health")["attributes"]["failed_emails"] == 3
 
 
 def test_nothing_published_holds_the_location_or_a_target_url(parts: Parts) -> None:
@@ -267,6 +276,7 @@ def test_only_its_own_leftovers_are_known_as_such(parts: Parts) -> None:
     sensors = parts.sensors
     assert sensors.patterns == (
         "stormhook/status",
+        "stormhook/health",
         "homeassistant/binary_sensor/stormhook/+/config",
         "stormhook/trigger/+",
     )

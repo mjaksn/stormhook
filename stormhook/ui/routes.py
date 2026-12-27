@@ -535,6 +535,8 @@ async def _change(
             # What was typed, so a mistake in one field loses no other edit. Never a
             # password or a URL: those stay write-only, even on the way back.
             ctx["form"] = {k: v for k, v in form.items() if k not in ("csrf", "password", "url")}
+            # Said, since the box itself says to leave it blank to keep the saved one.
+            ctx["retype"] = bool(form.get("password"))
             return _page(request, page, ctx, status=400)
         return await _save(request, new)
 
@@ -650,9 +652,15 @@ async def save_mqtt(request: Request) -> Response:
     def login(form: dict[str, Any], data: dict[str, Any]) -> None:
         old = data.pop("mqtt", None) or {}
         username = form.get("mqtt_username", "").strip()
-        if form.get("off") or not username:
-            return
         password = form.get("password", "")
+        if form.get("off"):
+            return
+        if not username:
+            if password:
+                raise forms.FormError(
+                    ["mqtt.username: Enter the username the password is for, or clear both"]
+                )
+            return
         if not password and not moved and old.get("username") == username:
             password = old.get("password", "")
         if not password:

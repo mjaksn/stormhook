@@ -217,6 +217,9 @@ class PolledSource(ABC):
         # Items that have ended, by id, and until when they are not started again.
         self.ended: dict[str, datetime] = {}
         self.sent: Sent = {}
+        # The triggers whose having something started, or nothing, the last good poll
+        # showed: see current.
+        self._shown: set[str] = set()
         self.items, self.ended, outbox, self.sent = self._load()
         # Not sent before the first good poll: see Sender.settle.
         self.sender.add(outbox)
@@ -269,6 +272,13 @@ class PolledSource(ABC):
         if deliveries or sent != self.sent:
             self._unsaved = True
         self.sent = sent
+        self._shown = {
+            t.id
+            for t in self._settings.config.triggers
+            if self.reads(t)
+            and not self.stale_for(t)
+            and (t.id in sent or not self.doubtful(t, self.today(now)))
+        }
         self.sender.add(deliveries)
         if not self._callbacks_started:
             self._callbacks_started = True
@@ -314,8 +324,23 @@ class PolledSource(ABC):
         return self._monotonic() - self._fresh_at > 60.0 * self.staleness_minutes
 
     def current(self, trigger: Trigger) -> bool:
-        """Whether what ``trigger`` reads has been read since the start and is not stale."""
-        return self.last_success is not None and not self.stale
+        """Whether what ``trigger`` has started, or that it has nothing, is known now.
+
+        It is what the last good poll showed, judged as one with :attr:`items` and
+        :attr:`sent`: a poll under way has read some of its files and judged none.
+        """
+        return trigger.id in self._shown and not self.stale_for(trigger)
+
+    def stale_for(self, trigger: Trigger) -> bool:
+        """Whether what ``trigger`` reads is stale: by default, whether the source is."""
+        return self.stale
+
+    def doubtful(self, trigger: Trigger, today: date | None) -> bool:
+        """Whether the last fetch left out something ``trigger`` could have started for.
+
+        By default nothing. Asked as a poll is judged; ``today`` is the local date.
+        """
+        return False
 
     async def run(self) -> None:
         """Poll, and send what the triggers report, until cancelled."""

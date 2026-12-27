@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -131,15 +131,9 @@ class SpcMdPoller(PolledSource):
             return True
         return not self.retired and bool(self._long_failing())
 
-    def current(self, trigger: Trigger) -> bool:
-        """Whether the list and every recent text in it have been read, and are not stale.
-
-        A text not read yet may be of a discussion covering the point, so with one the
-        trigger's having nothing is not known. Its having something is.
-        """
-        if not super().current(trigger):
-            return False
-        return trigger.id in self.sent or not (self._failing or self._overdue_unreadable())
+    def doubtful(self, trigger: Trigger, today: date | None) -> bool:
+        """Whether a recent text has not been read: its discussion may cover the point."""
+        return bool(self._failing or self._overdue_unreadable())
 
     def unread(self) -> Unread | None:
         """Say that texts went unfetched or unread, while the list itself is fetched.

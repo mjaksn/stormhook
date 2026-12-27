@@ -1286,8 +1286,48 @@ async def test_a_trigger_is_current_only_once_every_recent_text_is_read(
     assert poller.current(trigger)
     # One it has started is in effect whatever another text would have said.
     assert trigger.id in poller.sent
-    poller._failing["aaaa-0003"] = (poller._monotonic(), None)
+    api.products["aaaa-0005"] = (ISSUED, text(2485))
+    api.failing = {"aaaa-0005"}
+    await poller.poll_once()
     assert poller.current(trigger)
-    poller.sent = {}
-    assert not poller.current(trigger)
     await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_text_read_halfway_through_a_poll_is_not_current_before_it_is_judged(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api(products())
+    api.failing = {"aaaa-0001"}
+    (trigger,) = [t for t in config.load(data_dir).config.triggers if t.source == "spc.md"]
+    seen: list[bool] = []
+
+    async def serve(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("aaaa-0004"):
+            # Slower than the one that covers the point, read meanwhile.
+            while "aaaa-0001" not in poller._read:
+                await asyncio.sleep(0)
+            seen.append(poller.current(trigger))
+        return api(request)
+
+    poller = poller_for(data_dir, serve, target)
+    await poller.poll_once()
+    api.failing.clear()
+    api.products["aaaa-0004"] = (ISSUED, text(2485, area="30209850 31209850 31209650 30209650"))
+    await poller.poll_once()
+    after = (poller.current(trigger), trigger.id in poller.sent)
+    await poller.aclose()
+    assert seen == [False]
+    assert after == (True, True)
+
+
+@pytest.mark.anyio
+async def test_a_trigger_is_not_current_while_a_recent_text_cannot_be_read(
+    data_dir: Path, target: Target
+) -> None:
+    (trigger,) = [t for t in config.load(data_dir).config.triggers if t.source == "spc.md"]
+    poller = poller_for(data_dir, Api({"aaaa-0001": (ISSUED, "not a discussion")}), target)
+    await poller.poll_once()
+    current = poller.current(trigger)
+    await poller.aclose()
+    assert not current

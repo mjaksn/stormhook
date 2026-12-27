@@ -170,11 +170,11 @@ flowchart TD
     E3 --> E1
   end
   subgraph MQ["publisher.run(), if an MQTT broker is set"]
-    Q1["connect on a thread of its own, 20 s at most, leaving 'offline'<br/>with the broker as the last will"] -->|connected| Q2["publish every sensor's discovery message and state, retained;<br/>clear what the broker kept for removed triggers; then say 'online'<br/>and wait for it to come back from the broker"]
-    Q2 --> Q3["every 2 s: read what the pollers hold and publish what changed;<br/>every 60 s: every state and 'online' again"]
+    Q1["connect on a thread of its own, 20 s at most, leaving 'offline'<br/>with the broker as the last will"] -->|connected| Q2["say 'offline', retained; publish every sensor's discovery message and state, retained;<br/>clear what the broker kept for removed triggers; then say 'online', not retained.<br/>All of it has to come back from the broker"]
+    Q2 --> Q3["every 2 s: read what the pollers hold and publish what changed;<br/>every 10 s: 'online' again; every 60 s: every state too"]
     Q3 --> Q3
     Q1 -->|"unreachable or refused"| Q4
-    Q3 -->|"connection lost, or no answer or no 'online' back for 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
+    Q3 -->|"connection lost, or something not answered for<br/>or not back for 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
     Q4 --> Q1
   end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]
@@ -346,7 +346,7 @@ flowchart TD
   D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer and the publisher cancelled and awaited"]
   D7 --> D8["each source: its staleness timer cancelled; its lanes cancelled<br/>mid-request or mid-wait; its poll cancelled where it is,<br/>mid-fetch or mid-sleep. A state file write already on its thread<br/>runs to the end, and is atomic"]
   D7 --> D9["the mailer: reports not yet emailed are dropped, with<br/>'Stopping with N report(s) not emailed', or, if a send is on its thread,<br/>which nothing waits for, 'Stopping during a send; N report(s) may not have been emailed'"]
-  D7 --> D9M["the publisher, if connected: say 'offline', or clear every sensor if the settings page<br/>turned them off or moved them; at most 2 s for the broker to answer and 2 s to disconnect"]
+  D7 --> D9M["the publisher, if connected: say 'offline', or clear every sensor if the settings page<br/>turned them off or moved them; at most 2 s for the broker to answer and 2 s to disconnect.<br/>Unanswered, it hangs up instead, so the last will says 'offline'"]
   D9M --> D10
   D8 --> D10["service.aclose(): each source closes its fetch client,<br/>then its delivery client. Every source is closed even if one fails;<br/>the first failure is raised after"]
   D9 --> D10

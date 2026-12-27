@@ -522,7 +522,16 @@ def test_a_broker_needs_only_its_host() -> None:
 
 @pytest.mark.parametrize(
     "host",
-    ["", "mqtt://broker", "broker:1883", "user@broker", "bro ker", "broker/x", "bro\nker"],
+    [
+        "",
+        "mqtt://broker",
+        "broker:1883",
+        "[2001:db8::30]",
+        "user@broker",
+        "bro ker",
+        "broker/x",
+        "bro\nker",
+    ],
 )
 def test_a_broker_host_is_a_name_or_address_alone(host: str) -> None:
     with pytest.raises(ConfigError, match=r"mqtt\.host"):

@@ -47,8 +47,9 @@ class SmallBroker:
         self.code = 0
         self.greets = True
         self.answers = True
-        # Whether what is published to a topic goes to who listens to it.
-        self.echoes = True
+        # What the login may not publish to: answered for, and dropped.
+        self.denied: tuple[str, ...] = ()
+        self.hangups = 0
         self.kept: dict[str, bytes] = {}
         self.connects: list[bytes] = []
         self.published: list[tuple[str, bytes, int, bool]] = []
@@ -86,6 +87,7 @@ class SmallBroker:
                         break
                 self._handle(first, await reader.readexactly(length), writer)
         except asyncio.IncompleteReadError, ConnectionError:
+            self.hangups += 1
             writer.close()
 
     def _handle(self, first: int, body: bytes, writer: asyncio.StreamWriter) -> None:
@@ -101,7 +103,7 @@ class SmallBroker:
             self.published.append((topic, rest[2:], qos, bool(first & 1)))
             if self.answers:
                 writer.write(packet(PUBACK, 0, rest[:2]))
-            if self.echoes:
+            if not topic.startswith(self.denied):
                 writer.write(packet(PUBLISH, 0, text(topic) + rest[2:]))
         elif kind == SUBSCRIBE:
             writer.write(packet(SUBACK, 0, body[:2] + b"\1\1"))
@@ -182,11 +184,13 @@ async def test_what_is_published_is_kept_and_arrives_before_the_goodbye(
     await link.open()
     link.publish("stormhook/trigger/tornado", '{"state":"ON"}')
     link.publish("stormhook/trigger/gone", "")
+    link.publish(STATUS, "online", keep=False)
     await link.close()
     await until(lambda: broker.goodbyes == 1)
     assert broker.published == [
         ("stormhook/trigger/tornado", b'{"state":"ON"}', 1, True),
         ("stormhook/trigger/gone", b"", 1, True),
+        (STATUS, b"online", 1, False),
     ]
     await until(lambda: not network_threads())
 
@@ -199,8 +203,7 @@ async def test_what_is_kept_is_heard_by_the_time_what_followed_is_answered(
     link = link_to(broker)
     await link.open()
     link.listen(("homeassistant/binary_sensor/stormhook/+/config", "stormhook/trigger/+"))
-    link.publish("stormhook/trigger/tornado", "{}")
-    await link.flush()
+    await link.confirm({"stormhook/trigger/tornado": "{}"})
     # And not the live one the broker sent with it.
     assert link.heard() == ["stormhook/trigger/gone"]
     assert link.heard() == []
@@ -297,7 +300,7 @@ async def test_a_broker_that_stops_answering_counts_as_lost_and_holds_up_no_clos
     monkeypatch.setattr(mqtt, "ANSWER_SECONDS", 0.0)
     await asyncio.sleep(0.02)
     with pytest.raises(BrokerError, match="stopped answering"):
-        await link.flush()
+        link.check()
     started = time.monotonic()
     assert await link.close() is False
     assert time.monotonic() - started < 2
@@ -315,8 +318,24 @@ async def test_a_close_cut_short_still_hangs_up(broker: SmallBroker) -> None:
     with pytest.raises(asyncio.CancelledError):
         await closing
     # Left open, it would go on keeping the sensors online with nobody updating them.
-    await until(lambda: broker.goodbyes == 1)
+    await until(lambda: broker.hangups == 1)
+    assert broker.goodbyes == 0
     await until(lambda: not network_threads())
+
+
+@pytest.mark.anyio
+async def test_a_goodbye_not_answered_for_leaves_the_last_will_to_say_it(
+    broker: SmallBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mqtt, "CLOSE_SECONDS", 0.1)
+    broker.answers = False
+    link = link_to(broker)
+    await link.open()
+    link.publish(STATUS, "offline")
+    assert await link.close() is False
+    # An orderly end would have the broker throw the will away, and go on saying online.
+    await until(lambda: broker.hangups == 1)
+    assert broker.goodbyes == 0
 
 
 @pytest.mark.anyio
@@ -351,13 +370,15 @@ async def test_what_is_confirmed_came_back_from_the_broker(
     link = link_to(broker)
     await link.open()
     link.listen((STATUS, "homeassistant/binary_sensor/stormhook/+/config"))
-    await link.confirm(STATUS, "online")
-    # One from before is not this one: the broker answers for what it then drops,
-    # where the login may not publish.
-    broker.echoes = False
-    monkeypatch.setattr(mqtt, "ANSWER_SECONDS", 0.05)
+    await link.confirm({STATUS: "online", "homeassistant/x": "{}"})
+    # The broker answers for what it then drops, where the login may not publish. Once
+    # it has answered, only the wait for what will not come back is cut short here.
+    broker.denied = ("homeassistant/",)
+    confirming = asyncio.create_task(link.confirm({"homeassistant/x": "{}", STATUS: "online"}))
+    await until(lambda: link._awaited == {"homeassistant/x"} and link._settled())
+    monkeypatch.setattr(mqtt, "ANSWER_SECONDS", 0.0)
     with pytest.raises(BrokerError, match="may not be allowed to publish"):
-        await link.confirm(STATUS, "online")
+        await confirming
     await link.close()
 
 

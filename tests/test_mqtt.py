@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -38,8 +38,8 @@ class FakeBroker:
         self.refuse: str | None = None
         # Whether it answers for what is published last, on closing.
         self.answers = True
-        # Whether the login may publish: a broker takes and drops what it may not.
-        self.allowed = True
+        # What the login may not publish to: a broker takes and drops it.
+        self.denied: tuple[str, ...] = ()
 
     def connect(self) -> FakeLink:
         link = FakeLink(self)
@@ -70,13 +70,10 @@ class FakeLink:
         heard, self._heard = self._heard, []
         return heard
 
-    async def flush(self) -> None:
-        self.check()
-
-    def publish(self, topic: str, payload: str) -> None:
+    def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
         self.check()
         self.broker.log.append((topic, payload))
-        if not self.broker.allowed:
+        if topic.startswith(self.broker.denied) or not keep:
             return
         if payload:
             self.broker.retained[topic] = payload
@@ -87,9 +84,10 @@ class FakeLink:
         if self.lost is not None:
             raise BrokerError(self.lost)
 
-    async def confirm(self, topic: str, payload: str) -> None:
-        self.publish(topic, payload)
-        if not self.broker.allowed:
+    async def confirm(self, messages: Mapping[str, str], *, keep: bool = True) -> None:
+        for topic, payload in messages.items():
+            self.publish(topic, payload, keep=keep)
+        if any(topic.startswith(self.broker.denied) for topic in messages):
             raise BrokerError("the broker did not pass on what was published")
 
     async def close(self) -> bool:
@@ -131,11 +129,27 @@ async def test_everything_is_published_before_the_sensors_are_called_online(
     broker = FakeBroker()
     await run(parts, broker)
     configs, states = parts.sensors.configs(), parts.sensors.states()
-    count = len(configs) + len(states)
+    count = 1 + len(configs) + len(states)
     # A kept message from before a restart stays hidden until the new ones are in.
-    assert dict(broker.log[: len(configs)]) == configs
-    assert dict(broker.log[len(configs) : count]) == states
+    assert broker.log[0] == (STATUS, "offline")
+    before = broker.log[1:count]
+    assert dict(before) == configs | states
+    # A sensor's config before its state, so Home Assistant is listening for it.
+    order = [topic for topic, _ in before]
+    assert order.index(TORNADO_CONFIG) < order.index(TORNADO)
     assert broker.log[count] == (STATUS, "online")
+
+
+@pytest.mark.anyio
+async def test_the_broker_is_never_left_to_keep_an_online(parts: Parts) -> None:
+    # It would give it back with old states to a Home Assistant that starts, or after
+    # losing its power, with nobody here to say otherwise.
+    broker = FakeBroker()
+    kept: list[str] = []
+    ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
+    await run(parts, broker, *[lambda: kept.append(broker.retained[STATUS])] * (ticks + 1))
+    assert broker.log.count((STATUS, "online")) > 1
+    assert set(kept) == {"offline"}
 
 
 @pytest.mark.anyio
@@ -151,7 +165,8 @@ async def test_only_what_changes_is_published_after_that(parts: Parts) -> None:
         parts.start(parts.alerts, "tornado")
 
     await run(parts, broker, mark, start, mark, mark)
-    assert marks[0] == marks[1]
+    # Online again soon, for sensors Home Assistant had to make before it listened.
+    assert broker.log[marks[0] : marks[1]] == [(STATUS, "online")]
     ((topic, payload),) = broker.log[marks[1] : marks[2]]
     assert (topic, json.loads(payload)["state"]) == (TORNADO, "ON")
     assert marks[2] == marks[3]
@@ -263,17 +278,20 @@ async def test_everything_is_said_again_now_and_then(parts: Parts) -> None:
     broker = FakeBroker()
     ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
     await run(parts, broker, *[nothing] * (2 * ticks))
-    assert broker.log.count((STATUS, "online")) == 3
+    # Oftener, since a Home Assistant that has just started waits for the next one.
+    often = round(mqtt.STEADY_SECONDS / mqtt.ONLINE_SECONDS)
+    assert broker.log.count((STATUS, "online")) == 2 + 2 * often
     assert broker.topics().count(TORNADO) == 3
     assert broker.topics().count(TORNADO_CONFIG) == 1
 
 
 @pytest.mark.anyio
-async def test_a_login_that_may_not_publish_is_not_called_connected(
-    parts: Parts, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("denied", ["stormhook/status", "stormhook/trigger/", "homeassistant/"])
+async def test_a_login_that_may_not_publish_everything_is_not_called_connected(
+    parts: Parts, caplog: pytest.LogCaptureFixture, denied: str
 ) -> None:
     broker = FakeBroker()
-    broker.allowed = False
+    broker.denied = (denied,)
     seen: list[bool] = []
     publisher: Publisher
     publisher = Publisher(
@@ -371,10 +389,36 @@ async def test_a_bug_reading_the_states_leaves_them_offline_and_stops_nothing(
         broken[0] = True
 
     def look() -> None:
-        during.append(broker.retained[STATUS])
+        during.append([p for t, p in broker.log if t == STATUS][-1])
         broken[0] = False
 
     await run(parts, broker, breaks, look, nothing)
     assert during == ["offline"]
     assert len(broker.links) == 2
     assert "RuntimeError" in caplog.text and "quote anything" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_bug_while_clearing_the_sensors_does_not_keep_stormhook_running(
+    parts: Parts, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broker = FakeBroker()
+    publisher: Publisher
+
+    def reading() -> dict[str, str]:
+        raise RuntimeError("text that could quote anything")
+
+    def stop() -> None:
+        publisher.forget = True
+        monkeypatch.setattr(parts.sensors, "states", reading)
+        raise asyncio.CancelledError
+
+    # One wait more than the stop takes: a publisher that lost the cancel would use it.
+    steps = Steps(stop, nothing)
+    publisher = Publisher(parts.sensors, broker.connect, sleep=steps)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert len(steps.waits) == 1
+    assert broker.links[0].closed
+    assert "could not be removed from the MQTT broker" in caplog.text
+    assert "quote anything" not in caplog.text

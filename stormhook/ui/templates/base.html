@@ -32,6 +32,7 @@
     <div class="problems" role="alert">
       <p>Not saved:</p>
       <ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>
+      {% if retype %}<p>The password you typed was not kept: type the password again before you save.</p>{% endif %}
     </div>
     {% endif %}
     {% block main %}{% endblock %}

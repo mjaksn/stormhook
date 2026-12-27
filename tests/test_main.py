@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from stormhook import config
+from stormhook import config, mqtt
 from stormhook.__main__ import load_settings, make_service
 from stormhook.poller import AlertsPoller
 
@@ -333,3 +333,22 @@ def test_a_start_that_fails_inside_uvicorn_exits_with_an_error(
         entry.main(["--data-dir", str(tmp_path), "--port", "0"])
     # uvicorn exits with its own status here; the check in serve backs it up.
     assert caught.value.code not in (0, None)
+
+
+def test_the_sensors_sign_in_with_the_saved_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / config.CONFIG_FILE).write_text('[mqtt]\nhost = "192.0.2.30"\n', encoding="utf-8")
+    (tmp_path / config.SECRETS_FILE).write_text(
+        "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
+        '[contact]\nemail = "someone@example.com"\n'
+        '[mqtt]\nusername = "storm-user"\npassword = "broker-secret"\n',
+        encoding="utf-8",
+    )
+    made: list[tuple[object, ...]] = []
+    monkeypatch.setattr(mqtt, "PahoLink", lambda *args: made.append(args))
+    settings = load_settings(tmp_path)
+    service = make_service(settings, tmp_path)
+    assert service is not None and service.publisher is not None
+    service.publisher._connect()
+    assert made == [(settings.config.mqtt, settings.secrets.mqtt, "stormhook/status")]

@@ -18,11 +18,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import socket
 import ssl
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol
 
 from paho.mqtt import client as paho
@@ -38,6 +39,9 @@ LOOK_SECONDS = 2.0
 # this often, well within stormhook.sensors.EXPIRE_SECONDS, and that finds out a
 # connection that died without a word.
 STEADY_SECONDS = 60.0
+# How often it says it is online, which the broker does not keep: a Home Assistant that
+# has just started shows the sensors as unavailable until the next time.
+ONLINE_SECONDS = 10.0
 # The wait after a failed or lost connection: doubled each time, up to the longest.
 RETRY_SECONDS = 5.0
 RETRY_LONGEST_SECONDS = 60.0
@@ -56,8 +60,8 @@ log = logging.getLogger("stormhook.mqtt")
 def log_left_behind() -> None:
     """Say that sensors turned off or moved are still in the broker."""
     log.warning(
-        "The old sensors could not be removed from the MQTT broker, which stormhook was"
-        " not connected to; delete their device in Home Assistant's MQTT integration"
+        "The old sensors could not be removed from the MQTT broker, or it did not confirm"
+        " it; if their device stays in Home Assistant's MQTT integration, delete it there"
     )
 
 
@@ -80,22 +84,18 @@ class Link(Protocol):
         """Return the topics it was found to keep a message for since the last call."""
         ...
 
-    def publish(self, topic: str, payload: str) -> None:
-        """Send a message for the broker to keep; an empty one clears the topic."""
+    def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
+        """Send a message, for the broker to keep or not; an empty one clears the topic."""
         ...
 
     def check(self) -> None:
         """Raise :class:`BrokerError` if the connection has been lost."""
         ...
 
-    async def flush(self) -> None:
-        """Wait for an answer to all that was published, or raise :class:`BrokerError`."""
-        ...
+    async def confirm(self, messages: Mapping[str, str], *, keep: bool = True) -> None:
+        """Publish to topics listened to, and wait for all to come back from the broker.
 
-    async def confirm(self, topic: str, payload: str) -> None:
-        """Publish to a topic listened to, and wait for it to come back from the broker.
-
-        Raises :class:`BrokerError` if it does not. MQTT 3.1.1 has a broker answer for a
+        Raises :class:`BrokerError` if one does not. MQTT 3.1.1 has a broker answer for a
         message in the same way whether or not the login may publish it.
         """
         ...
@@ -167,15 +167,15 @@ class Publisher:
         sensors = self._sensors
         published = sensors.states()
         link.listen(sensors.patterns)
-        # Online comes last. Until it does the sensors are unavailable, so nothing the
-        # broker kept from before is taken for the weather now.
-        for topic, payload in (sensors.configs() | published).items():
-            link.publish(topic, payload)
-        # The broker answers in order, so by then it has also sent what it kept for a
+        # Online comes last, and is never kept: what the broker keeps is always offline.
+        # So nothing else it kept is taken for the weather now, whether until this is
+        # done or when it starts again, or Home Assistant does, with stormhook down.
+        await link.confirm({sensors.status: OFFLINE})
+        await link.confirm(sensors.configs() | published)
+        # The broker sends in order, so by then it has also sent what it kept for a
         # trigger that is gone, which would otherwise show its last state for a moment.
-        await link.flush()
         self._clear(link)
-        await link.confirm(sensors.status, ONLINE)
+        await link.confirm({sensors.status: ONLINE}, keep=False)
         self.connected = True
         if not self._failures:
             count = len(published) - 1  # All but the sources' own.
@@ -188,14 +188,19 @@ class Publisher:
             looks += 1
             again = looks % round(STEADY_SECONDS / LOOK_SECONDS) == 0
             states = sensors.states()
-            for topic, payload in states.items():
-                if again or published.get(topic) != payload:
-                    link.publish(topic, payload)
+            if again:
+                await link.confirm(states)
+                await link.confirm({sensors.status: ONLINE}, keep=False)
+                self._steady()
+            else:
+                for topic, payload in states.items():
+                    if published.get(topic) != payload:
+                        link.publish(topic, payload)
+                # The first time soon, for sensors Home Assistant had to make first.
+                if looks == 1 or looks % round(ONLINE_SECONDS / LOOK_SECONDS) == 0:
+                    link.publish(sensors.status, ONLINE, keep=False)
             published = states
             self._clear(link)
-            if again:
-                await link.confirm(sensors.status, ONLINE)
-                self._steady()
 
     def _clear(self, link: Link) -> None:
         """Clear what the broker was found to keep for triggers that are gone."""
@@ -211,8 +216,9 @@ class Publisher:
         Return whether it was all said.
         """
         sensors = self._sensors
-        # A lost link says nothing: the broker says offline itself.
-        with contextlib.suppress(BrokerError):
+        # A lost link says nothing: the broker says offline itself. Nor may anything
+        # else that fails here take the place of being cancelled, or leave the link open.
+        with contextlib.suppress(Exception):
             if not self.forget:
                 link.publish(sensors.status, OFFLINE)
                 return True
@@ -270,8 +276,8 @@ class PahoLink:
         self._opened: asyncio.Future[None] | None = None
         self._lost: str | None = None
         self._topics: list[str] = []
-        # The topic confirm waits to hear on, until it does.
-        self._awaited: str | None = None
+        # The topics confirm waits to hear on, each until it does.
+        self._awaited: set[str] = set()
         self._unanswered: deque[tuple[paho.MQTTMessageInfo, float]] = deque()
         # Between the thread that connects and a close that comes before it has.
         self._lock = threading.Lock()
@@ -360,8 +366,8 @@ class PahoLink:
             self._topics.append(topic)
 
     def _echo(self, topic: str | None) -> None:
-        if topic == self._awaited:
-            self._awaited = None
+        if topic is not None:
+            self._awaited.discard(topic)
 
     def listen(self, patterns: tuple[str, ...]) -> None:
         """Ask for what the broker keeps under these topics."""
@@ -374,10 +380,10 @@ class PahoLink:
         heard, self._topics = self._topics, []
         return heard
 
-    def publish(self, topic: str, payload: str) -> None:
-        """Send a message for the broker to keep; an empty one clears the topic."""
+    def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
+        """Send a message, for the broker to keep or not; an empty one clears the topic."""
         self.check()
-        info = self._client.publish(topic, payload, qos=1, retain=True)
+        info = self._client.publish(topic, payload, qos=1, retain=keep)
         self._sent(info.rc)
         self._unanswered.append((info, time.monotonic()))
 
@@ -398,22 +404,15 @@ class PahoLink:
         if not self._settled() and time.monotonic() - self._unanswered[0][1] > ANSWER_SECONDS:
             raise BrokerError("the broker stopped answering")
 
-    async def flush(self) -> None:
-        """Wait for an answer to all that was published, or raise :class:`BrokerError`."""
-        while not self._settled():
+    async def confirm(self, messages: Mapping[str, str], *, keep: bool = True) -> None:
+        """Publish to topics listened to, and wait for all to come back from the broker."""
+        self._awaited = set(messages)
+        for topic, payload in messages.items():
+            self.publish(topic, payload, keep=keep)
+        started = time.monotonic()
+        while self._awaited:
             self.check()
-            await asyncio.sleep(0.01)
-        # What the network thread passed on before the last answer is waiting its turn.
-        await asyncio.sleep(0)
-
-    async def confirm(self, topic: str, payload: str) -> None:
-        """Publish to a topic listened to, and wait for it to come back from the broker."""
-        self._awaited = topic
-        self.publish(topic, payload)
-        deadline = time.monotonic() + ANSWER_SECONDS
-        while self._awaited is not None:
-            self.check()
-            if time.monotonic() > deadline:
+            if time.monotonic() - started > ANSWER_SECONDS:
                 raise BrokerError(
                     "the broker did not pass on what was published; the login may not be"
                     " allowed to publish and read stormhook's topics"
@@ -424,7 +423,9 @@ class PahoLink:
         """Give what was published a moment to arrive, then disconnect.
 
         Cut short, it still disconnects, on a thread of its own: a connection left open
-        would keep the sensors online with nobody updating them.
+        would keep the sensors online with nobody updating them. With something not
+        answered for, which may be the goodbye, it hangs up without the disconnect that
+        has the broker throw the last will away.
         """
         deadline = time.monotonic() + CLOSE_SECONDS
         try:
@@ -432,13 +433,13 @@ class PahoLink:
                 await asyncio.sleep(0.01)
         finally:
             arrived = self._lost is None and self._settled()
-            closed = self._hang_up()
+            closed = self._hang_up(orderly=arrived)
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(CLOSE_SECONDS):
                 await closed.wait()
         return arrived
 
-    def _hang_up(self) -> asyncio.Event:
+    def _hang_up(self, *, orderly: bool) -> asyncio.Event:
         """Disconnect on a thread of its own, and return what is set once that is done."""
         closed = asyncio.Event()
         with self._lock:
@@ -451,7 +452,14 @@ class PahoLink:
         loop, client = asyncio.get_running_loop(), self._client
 
         def work() -> None:
-            client.disconnect()
+            sock = client.socket()
+            if orderly or sock is None:
+                client.disconnect()
+            elif isinstance(sock, socket.socket):
+                # The plain socket's shutdown, even under TLS. The network thread finds
+                # the connection closed, and ends.
+                with contextlib.suppress(OSError):
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
             client.loop_stop()
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(closed.set)

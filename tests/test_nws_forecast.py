@@ -20,6 +20,7 @@ from test_mail import Recorder
 
 from stormhook import config
 from stormhook.__main__ import make_service
+from stormhook.config import NwsForecastTrigger
 from stormhook.delivery import Opened, Started, plan
 from stormhook.forecast_poller import (
     LOOKUP_SECONDS,
@@ -1870,3 +1871,52 @@ async def test_a_poller_retires_only_once_its_state_is_saved(
     await poller.aclose()
     state = json.loads((data_dir / STATE_FILE).read_text(encoding="utf-8"))
     assert state["outbox"] == [] and state["sent"] == {}
+
+
+@pytest.mark.anyio
+async def test_a_trigger_is_current_only_while_the_forecast_it_reads_is(
+    data_dir: Path, target: Target
+) -> None:
+    (trigger,) = config.load(data_dir).config.triggers
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    mild = grid_body([("2026-12-06T01:00:00+00:00/PT14H", 40)])
+    poller = poller_for(data_dir, Api(ok(mild)), target, service=service)
+    seen = [poller.current(trigger)]
+    await poller.poll_once()
+    seen.append(poller.current(trigger))
+    ticks[0] = 181 * 60.0
+    seen.append(poller.current(trigger))
+    await poller.aclose()
+    assert seen == [False, True, False]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_is_not_current_while_one_of_its_values_cannot_be_read(
+    data_dir: Path, target: Target
+) -> None:
+    (low,) = config.load(data_dir).config.triggers
+    assert isinstance(low, NwsForecastTrigger)
+    high = low.model_copy(update={"id": "heat", "metric": "max_temperature"})
+    settings = config.load(data_dir)
+    settings.config.triggers.append(high)
+    damaged = grid_body([("2026-12-06T01:00:00+00:00/PT14H", 40), ("not a time", 20)])
+    poller = ForecastPoller(
+        settings,
+        data_dir,
+        service=service_for(data_dir),
+        client=client(Api(ok(damaged))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    await poller.poll_once()
+    # The low that could not be read may be the freeze. The highs were all read.
+    seen = (poller.current(low), poller.current(high))
+    await poller.aclose()
+    assert seen == (False, True)

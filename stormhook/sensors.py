@@ -50,9 +50,14 @@ class Sensors:
         # when the connection is lost.
         self.status = f"{broker.topic}/status"
         self._health = f"{broker.topic}/health"
-        # What to listen to: the status, to know what is published gets there, and
-        # where this copy's sensors are, whichever triggers it had when it made them.
-        self.patterns = (self.status, f"{self._discovery}/+/config", f"{broker.topic}/trigger/+")
+        # What to listen to: all that is published, to know that it gets there, and
+        # with it this copy's sensors, whichever triggers it had when it made them.
+        self.patterns = (
+            self.status,
+            self._health,
+            f"{self._discovery}/+/config",
+            f"{broker.topic}/trigger/+",
+        )
         self._own = {*self.configs(), *(self._topic(t) for t in self._triggers)}
 
     def _topic(self, trigger: Trigger) -> str:

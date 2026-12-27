@@ -342,8 +342,11 @@ A sensor such as `binary_sensor.stormhook_tornado_warning` is:
   long `description` and `instruction`.
 - **off** while there is nothing.
 - **unavailable** while stormhook cannot say: it is stopped or has not read the source
-  yet, the source is stale or lists something stormhook could not read, the trigger is
-  off, or the broker is unreachable.
+  yet, the source is stale or has something stormhook could not read, the trigger is
+  off, or the broker is unreachable. An SPC outlook trigger on tomorrow or the day after
+  is also unavailable for an hour or more each night, from midnight until SPC first
+  publishes that day, unless it is still on from the day before. After Home Assistant
+  starts, the sensors take up to ten seconds to show.
 
 **Source problem** is on while any source is stale, and counts failed deliveries and
 missed callbacks in its attributes.
@@ -354,7 +357,7 @@ This Markdown card lists what a trigger is on for:
 type: markdown
 content: >-
   {% set sensor = 'binary_sensor.stormhook_tornado_warning' %}
-  {% if is_state(sensor, 'unavailable') %}stormhook cannot say right now.
+  {% if states(sensor) not in ['on', 'off'] %}stormhook cannot say right now.
   {% else %}{% for item in state_attr(sensor, 'items') or [] %}
   **{{ item.event }}** until {{ (item.ends_at or item.expires_at) | as_timestamp
   | timestamp_custom('%-I:%M %p') }}: {{ item.headline }}

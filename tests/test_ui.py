@@ -2215,3 +2215,29 @@ async def test_sensors_turned_off_while_nothing_polls_are_said_to_be_left_behind
     answer = await client.post("/settings/mqtt", data={"csrf": token, "off": "1"})
     assert answer.status_code == 200
     assert "could not be removed from the MQTT broker" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_password_typed_into_a_refused_form_is_said_to_be_gone(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, **MQTT_FORM}
+    await client.post("/settings/mqtt", data=form)
+    refused = await client.post("/settings/mqtt", data={**form, "password": "new", "topic": "a/b"})
+    # The box shows that a password is saved: left blank now, the old one would stay.
+    assert "type the password again" in refused.text
+    blank = await client.post("/settings/mqtt", data={**form, "password": "", "topic": "a/b"})
+    assert blank.status_code == 400 and "type the password again" not in blank.text
+
+
+@pytest.mark.anyio
+async def test_a_broker_password_without_a_username_is_refused_not_dropped(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = {"csrf": token, **MQTT_FORM, "mqtt_username": ""}
+    answer = await client.post("/settings/mqtt", data=form)
+    assert answer.status_code == 400
+    assert problems_in(answer)[0].startswith("mqtt.username:")
+    assert "mqtt" not in saved(data_dir)[0]
