@@ -1,10 +1,8 @@
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -362,13 +360,6 @@ def test_the_sensors_sign_in_with_the_saved_login(
 # The Home Assistant app
 
 
-@pytest.fixture(autouse=True)
-def signals_as_they_were() -> Iterator[None]:
-    before = signal.getsignal(signal.SIGTERM)
-    yield
-    signal.signal(signal.SIGTERM, before)
-
-
 def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -405,41 +396,3 @@ def test_the_app_runs_without_its_token(tmp_path: Path, monkeypatch: pytest.Monk
     ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None
-
-
-def test_a_stop_from_home_assistant_is_not_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Home Assistant shows an app that ends by the signal it sent as failed.
-    import stormhook.__main__ as entry
-
-    class Server:
-        def __init__(self, server_config: object) -> None:
-            self.should_exit = False
-            self.started = True
-
-        def run(self) -> None:
-            # What uvicorn does after a graceful shutdown on SIGTERM.
-            signal.raise_signal(signal.SIGTERM)
-
-    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
-    monkeypatch.setattr("uvicorn.Server", Server)
-    signal.signal(signal.SIGTERM, lambda *_: pytest.fail("the signal was not handled"))
-    with pytest.raises(SystemExit) as caught:
-        entry.main(["--data-dir", str(tmp_path), "--home-assistant"])
-    assert caught.value.code == 0
-
-
-def test_a_stop_while_the_app_is_still_starting_is_not_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import stormhook.__main__ as entry
-
-    def stopped(directory: Path) -> None:
-        signal.raise_signal(signal.SIGTERM)
-
-    monkeypatch.setattr("stormhook.__main__.load_settings", stopped)
-    signal.signal(signal.SIGTERM, lambda *_: pytest.fail("the signal was not handled"))
-    with pytest.raises(SystemExit) as caught:
-        entry.main(["--data-dir", str(tmp_path), "--home-assistant"])
-    assert caught.value.code == 0

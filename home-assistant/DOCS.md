@@ -6,8 +6,9 @@ warnings.
 
 ## Installing
 
-The app comes with stormhook 0.3.0 and cannot be installed before that is released. It
-needs Home Assistant OS on a 64-bit machine, with Home Assistant 2026.12 or later.
+**The app cannot be installed yet**: Home Assistant refuses the address below until its
+first version is out. It needs Home Assistant OS on a 64-bit machine, with Home Assistant
+2026.12 or later.
 
 1. In Home Assistant, go to **Settings** > **Apps** and select **Install app**.
 2. In the menu at the top right, select **Repositories** and add
@@ -26,8 +27,8 @@ of your Home Assistant can open them, and they need no other password.
 3. On **Targets**, add the webhook of an automation, as
    `http://homeassistant:8123/api/webhook/` and the webhook's id. If Home Assistant itself
    serves https on that port, use its usual https address instead. If that is a public
-   address, the automation's webhook trigger also needs `local_only: false`, or Home
-   Assistant drops every call without saying so.
+   address, the automation's webhook trigger also needs `local_only: false`. Without it
+   Home Assistant answers every call as if it had worked and runs nothing.
 4. On **Triggers**, choose what to watch for, then press **Send a test**.
 5. On the app's **Info** tab, turn on **Watchdog**, so that Home Assistant starts stormhook
    again if it ever stops. It is off until you do.
@@ -53,7 +54,8 @@ network.
 
 With the Mosquitto broker app and the MQTT integration, press **Use Home Assistant's
 broker** on the settings page. Each trigger is then a sensor, on a device named
-**stormhook**. For any other broker, enter its address and login there instead.
+**stormhook**. For any other broker, or a topic or discovery prefix of your own, fill in
+the form there instead.
 
 ## Moving from stormhook in Docker
 
@@ -69,19 +71,33 @@ broker** on the settings page. Each trigger is then a sensor, on a device named
 3. Put both files into that folder. It is inside `app_configs`, or `addon_configs`, which
    the Samba share, Studio Code Server and File editor apps can show, and its name ends in
    `_stormhook`.
-4. Start the app. It takes the settings in and deletes both files, because `secrets.toml`
+4. Choose, because two copies that call the same webhooks have you hear everything twice:
+   - To switch over now, stop the old container: `docker stop stormhook`.
+   - To try the app beside it first, change each `url` in the copied `secrets.toml` to the
+     webhook of another automation, one made for the trial.
+5. Start the app. It takes the settings in and deletes both files, because `secrets.toml`
    holds your location, webhooks and passwords. The log says so. Delete your own copies
-   too.
+   too. A warning in effect at that moment is announced again.
 
 The old password and callback address are left out, since the app needs neither. So is
-the MQTT broker, because two copies cannot publish the same sensors at once.
+the MQTT broker, because two copies cannot publish the same sensors at once. Once the old
+container is stopped, turn the sensors on in the app. If you had changed the topic or the
+discovery prefix, fill in the form with the same ones, or Home Assistant makes a second
+device beside the old one.
 
-**Both copies call the same webhooks until you stop one**, so you hear everything twice.
-To try the app beside the old one first, point its targets at other automations. To
-switch over, stop the old container and then turn the sensors on in the app. A warning in
-effect at that moment is announced again.
+To switch over after a trial:
 
-To go back, turn the sensors off in the app, stop it, and start the old container.
+1. On **Targets**, give each target the webhook of your real automation again. **Until
+   you do, the app's warnings reach only the automations of the trial.**
+2. Stop the old container, then turn the sensors on in the app.
+3. Press **Send a test** on a trigger, and check that the real automation runs.
+
+Do it while nothing is in effect: a warning the app has already announced to the trial is
+not announced again to the real automation.
+
+To go back, turn the sensors off in the app, turn off **Start on boot** on its **Info**
+tab, stop it, and start the old container. With **Start on boot** left on, the app is back
+beside the old one the next time the machine restarts.
 
 ## Backups
 
@@ -95,7 +111,8 @@ and passwords included. Keep them somewhere private.
   copied that has a mistake in it.
 - **A webhook seems to do nothing.** The **History** page says whether Home Assistant
   answered. It answers the same way for a webhook id it does not know and for a call that
-  `local_only` turns away, so check both.
+  `local_only` turns away, so check both. For the second, Home Assistant's own log has a
+  warning.
 
 Report a bug at [stormhook's issues](https://github.com/mjaksn/stormhook/issues). Leave out
 your location, webhook ids and county names. stormhook is released under the MIT licence.

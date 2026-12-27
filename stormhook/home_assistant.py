@@ -139,10 +139,13 @@ class OnlyHomeAssistant:
         await self._app(scope, receive, send)
 
 
-def _nothing_set(settings: Settings) -> bool:
-    """Whether nobody has set anything up yet: the callback address fills itself in."""
-    callbacks = settings.config.model_copy(update={"callbacks": Config().callbacks})
-    return callbacks == Config() and settings.secrets == Secrets()
+def _nothing_set(settings: Settings, address: str) -> bool:
+    """Whether nobody has set anything up yet: ``address`` is what fills itself in."""
+    callbacks = settings.config.callbacks
+    if callbacks.base_url == address:
+        callbacks = callbacks.model_copy(update={"base_url": None})
+    left = settings.config.model_copy(update={"callbacks": callbacks})
+    return left == Config() and settings.secrets == Secrets()
 
 
 def take_settings(shared: Path, directory: Path, address: str) -> None:
@@ -163,7 +166,7 @@ def take_settings(shared: Path, directory: Path, address: str) -> None:
     if len(missing) == len(copies):
         unfinished.unlink(missing_ok=True)
         return
-    if not unfinished.exists() and not _nothing_set(config.load(directory)):
+    if not unfinished.exists() and not _nothing_set(config.load(directory), address):
         log.warning(
             "stormhook already has settings, so what is in the app's shared folder was not"
             " taken in. Delete config.toml and secrets.toml there: secrets.toml holds secrets"

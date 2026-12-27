@@ -5,7 +5,6 @@ import contextlib
 import logging
 import os
 import secrets
-import signal
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -128,10 +127,6 @@ def main(argv: list[str] | None = None) -> None:
     server start. The setup code and the login throttle last across those restarts.
     """
     args = build_parser().parse_args(argv)
-    if args.home_assistant:
-        # uvicorn stops in good order and then ends the process by the signal it got,
-        # which Home Assistant shows as a failure.
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
     try:
         settings = load_settings(args.data_dir)

@@ -1,12 +1,15 @@
 """stormhook as a Home Assistant app: its pages under the path Home Assistant gives them."""
 
+import contextlib
 import html
 import logging
+import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -483,6 +486,25 @@ async def test_a_broker_that_cannot_be_had_changes_nothing_and_says_why(
 
 
 @pytest.mark.anyio
+async def test_the_token_never_goes_through_a_proxy(
+    supervisor: Supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked_with: list[object] = []
+    real = httpx2.AsyncClient
+
+    def noted(**options: Any) -> httpx2.AsyncClient:
+        # One set in the environment would be used, unless the client is told not to.
+        asked_with.append(options.get("trust_env", True))
+        return real(**options)
+
+    monkeypatch.setattr("stormhook.home_assistant.httpx2.AsyncClient", noted)
+    await HomeAssistant(
+        TOKEN, address=OWN_ADDRESS, transport=httpx2.MockTransport(supervisor)
+    ).broker()
+    assert asked_with == [False]
+
+
+@pytest.mark.anyio
 async def test_without_a_way_to_ask_only_the_button_fails(
     app_ui: UiContext, supervisor: Supervisor
 ) -> None:
@@ -602,15 +624,103 @@ def test_home_assistant_looks_where_the_app_listens() -> None:
     assert listed("panel_admin") == "true"
 
 
-def test_the_app_gives_root_up_and_runs_as_the_app() -> None:
-    script = (FOLDER / "start.sh").read_text(encoding="utf-8")
-    assert "\r" not in script
-    last = " ".join(script.partition("\nexec ")[2].replace("\\\n", "").split())
-    user, _, command = last.partition(" stormhook --home-assistant ")
-    assert user == ("setpriv --reuid stormhook --regid stormhook --init-groups --no-new-privs")
-    assert command == "--host 0.0.0.0 --data-dir /data"
-    # Stopped while it is still getting ready, it has not failed either.
-    assert script.index("trap 'exit 0' TERM") < script.index("python -P")
+@pytest.fixture
+def started(tmp_path: Path) -> Iterator[Callable[[str], subprocess.Popen[str]]]:
+    """Run start.sh as root would, with everything it calls made up but the shell."""
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    noted = 'echo {0} "$@" >> "$SAID"\n'
+    made_up = {
+        "id": 'echo "${RUNS_AS:-0}"\n',
+        "python": noted.format("python"),
+        "chown": noted.format("chown"),
+        "setpriv": noted.format("setpriv")
+        + 'while [ "$1" != --no-new-privs ]; do shift; done\n'
+        + 'shift\nRUNS_AS=10001 exec "$@"\n',
+    }
+    running: list[subprocess.Popen[str]] = []
+
+    def start(stormhook: str) -> subprocess.Popen[str]:
+        for name, body in {**made_up, "stormhook": stormhook}.items():
+            (commands / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+            (commands / name).chmod(0o755)
+        path = f"{commands}{os.pathsep}{os.environ['PATH']}"
+        app = subprocess.Popen(
+            ["/bin/sh", str(FOLDER / "start.sh")],
+            env={"PATH": path, "SAID": str(tmp_path / "said")},
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        running.append(app)
+        return app
+
+    yield start
+    for app in running:
+        app.kill()
+        app.communicate()
+
+
+def said(tmp_path: Path, last: str) -> list[str]:
+    """Return what start.sh and stormhook did, once ``last`` is among it."""
+    for _ in range(500):
+        with contextlib.suppress(FileNotFoundError):
+            lines = (tmp_path / "said").read_text(encoding="utf-8").splitlines()
+            if any(line.startswith(last) for line in lines):
+                return lines
+        time.sleep(0.02)
+    pytest.fail(f"it never got to {last}")
+
+
+needs_a_shell = pytest.mark.skipif(sys.platform == "win32", reason="start.sh runs on Linux only")
+
+
+@needs_a_shell
+def test_the_app_gives_root_up_before_stormhook_runs(
+    started: Callable[[str], subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    app = started('echo stormhook "$RUNS_AS" "$@" >> "$SAID"\n')
+    assert app.wait(10) == 0
+    script = str(FOLDER / "start.sh")
+    assert said(tmp_path, "stormhook") == [
+        "python -P -m stormhook.home_assistant /config /data",
+        "chown -R stormhook:stormhook /data",
+        "setpriv --reuid stormhook --regid stormhook --init-groups --no-new-privs"
+        f" /bin/sh {script}",
+        "stormhook 10001 --home-assistant --host 0.0.0.0 --data-dir /data",
+    ]
+
+
+@needs_a_shell
+def test_a_stop_before_stormhook_listens_for_one_is_not_an_error(
+    started: Callable[[str], subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    # Home Assistant shows an app that ends by the signal it sent as failed.
+    app = started('echo loading >> "$SAID"\nexec sleep 60\n')
+    said(tmp_path, "loading")
+    app.terminate()
+    assert app.wait(10) == 0
+
+
+@needs_a_shell
+def test_a_stop_waits_for_stormhook_and_is_not_an_error(
+    started: Callable[[str], subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    # What uvicorn does: it stops in good order, then ends by the signal it got.
+    app = started(
+        'stop() { sleep 0.3; echo stopped >> "$SAID"; trap - TERM; kill $$; }\n'
+        'trap stop TERM\necho serving >> "$SAID"\nwhile :; do sleep 0.05; done\n'
+    )
+    said(tmp_path, "serving")
+    app.terminate()
+    assert app.wait(10) == 0
+    assert "stopped" in (tmp_path / "said").read_text(encoding="utf-8")
+
+
+@needs_a_shell
+def test_stormhook_failing_is_an_error(
+    started: Callable[[str], subprocess.Popen[str]],
+) -> None:
+    assert started("exit 3\n").wait(10) == 3
 
 
 # Bringing settings across
@@ -687,6 +797,20 @@ def test_settings_already_there_are_never_replaced(
     assert saved(data_dir) == before
     assert len(list(shared.iterdir())) == 2
     assert "already has settings" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "callbacks", ["timeout_seconds = 900", 'base_url = "http://192.0.2.77:5002"']
+)
+def test_what_was_set_for_callbacks_alone_is_not_replaced_either(
+    shared: Path, empty: Path, callbacks: str
+) -> None:
+    (empty / config.CONFIG_FILE).write_text(f"[callbacks]\n{callbacks}\n", encoding="utf-8")
+    fill_address(empty, OWN_ADDRESS)
+    before = config.load(empty)
+    take_settings(shared, empty, OWN_ADDRESS)
+    assert config.load(empty) == before
+    assert len(list(shared.iterdir())) == 2
 
 
 @pytest.mark.parametrize("missing", [config.CONFIG_FILE, config.SECRETS_FILE])
@@ -768,6 +892,23 @@ def test_a_copy_that_cannot_be_removed_is_said(
         take_settings(shared, empty, OWN_ADDRESS)
     assert config.load(empty).config.triggers
     assert "secrets.toml" in caplog.text and "delete" in caplog.text
+
+
+def test_the_copy_with_secrets_is_removed_first(
+    shared: Path, empty: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path.unlink
+    removed = []
+
+    def noted(self: Path, missing_ok: bool = False) -> None:
+        if self.parent == shared:
+            removed.append(self.name)
+        real(self, missing_ok)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", noted)
+        take_settings(shared, empty, OWN_ADDRESS)
+    assert removed == [config.SECRETS_FILE, config.CONFIG_FILE]
 
 
 def test_copies_that_are_not_valid_stop_the_start_and_stay(shared: Path, empty: Path) -> None:

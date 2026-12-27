@@ -4,9 +4,9 @@
 <h1>Targets</h1>
 <p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here.</p>
 {% if in_app %}
-<p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, so a webhook's URL is <code>http://homeassistant:8123/api/webhook/</code> and its id. If Home Assistant itself serves https on that port, use its usual https address instead, and give the automation's webhook trigger <code>local_only: false</code> if that address is a public one, or Home Assistant drops every call without saying so.</p>
+<p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, so a webhook's URL is <code>http://homeassistant:8123/api/webhook/</code> and its id. If Home Assistant itself serves https on that port, use its usual https address instead, and give the automation's webhook trigger <code>local_only: false</code> if that address is a public one, or Home Assistant answers every call as if it had worked and runs nothing.</p>
 {% else %}
-<p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant drops every call without saying so.</p>
+<p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant answers every call as if it had worked and runs nothing.</p>
 {% endif %}
 {% for t in targets %}
 <section class="card">

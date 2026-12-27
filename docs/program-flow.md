@@ -20,9 +20,10 @@ The charts draw the container. The Home Assistant app runs the same program as
 `stormhook --home-assistant` (`home-assistant/start.sh`), with these differences. Before
 it, as root, `python -m stormhook.home_assistant` takes in settings copied from another
 stormhook and saves the app's callback address if none is set; a copied file that is not
-valid ends the start with exit 1. In chart 1, a SIGTERM ends with exit 0 after the orderly shutdown, since
-Home Assistant shows any other code as a failure. In chart 2 there is no setup code.
-There is no HEALTHCHECK, and Home Assistant restarts it only if its **Watchdog** is on.
+valid ends the start with exit 1. In chart 1, stormhook is not PID 1, so a SIGTERM ends
+it by that signal, and `start.sh`, which waits for it, then exits 0: Home Assistant shows
+any other code as a failure. In chart 2 there is no setup code. There is no HEALTHCHECK,
+and Home Assistant restarts it only if its **Watchdog** is on.
 
 The image in chart 1 is either the one published for each release on the GitHub
 Container Registry or one built locally with `docker build`; both run the same way.

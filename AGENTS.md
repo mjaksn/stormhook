@@ -561,9 +561,20 @@ needs it.
 The Home Assistant app has the version of the image inside it, named in
 `home-assistant/config.yaml`. Home Assistant offers whatever version that file on main
 names, and pulls the image with that tag, so it moves in a pull request of its own after
-the image is out. `release.yml` does not publish that image yet: `mjaksn/workflows` can
-publish only one image for a repository so far. Until the first one is out there is no
-`repository.yaml` at the root, without which Home Assistant does not list the app at all.
+the image is out.
+
+Nobody can install the app yet, whatever version of stormhook is out. What is left, in
+this order:
+
+1. `mjaksn/workflows` can publish only one image for a repository. Let it publish a
+   second, and have `release.yml` publish `ghcr.io/mjaksn/stormhook-home-assistant` for
+   amd64 and arm64 after the image it is built on.
+2. Release a version. A new GHCR package is private, and Home Assistant cannot pull it:
+   make it public.
+3. In one pull request, name that version in `home-assistant/config.yaml`, add
+   `repository.yaml` at the root, without which Home Assistant does not list the app, and
+   take out what says that the app cannot be installed yet: `README.md`, `docs/setup.md`,
+   `home-assistant/DOCS.md`, `home-assistant/CHANGELOG.md` and this list.
 
 For Python packages, Dependabot reads `pyproject.toml` and not the `.lock` files, so it
 proposes bumps for the direct runtime dependencies only. It also proposes bumps for the
