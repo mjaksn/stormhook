@@ -11,7 +11,16 @@ from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__, config, forecast_poller, mail, md_poller, mqtt, spc_poller
+from stormhook import (
+    DEFAULT_PORT,
+    __version__,
+    config,
+    forecast_poller,
+    mail,
+    md_poller,
+    mqtt,
+    spc_poller,
+)
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError, load_key
 from stormhook.forecast_poller import ForecastPoller
@@ -24,9 +33,6 @@ from stormhook.spc_poller import SpcOutlookPoller
 from stormhook.storage import remove_stale
 from stormhook.ui import SetupState, UiContext
 from stormhook.ui.auth import Throttle, new_setup_code, session_key
-
-# Not 5001, which readerboard uses and which is likely to be on the same Pi.
-DEFAULT_PORT = 5002
 
 log = logging.getLogger("stormhook")
 

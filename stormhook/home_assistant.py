@@ -27,7 +27,7 @@ import httpx2
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from stormhook import config
+from stormhook import DEFAULT_PORT, config
 from stormhook.config import Config, Secrets, Settings
 
 # Where Home Assistant's proxy asks an app from, always.
@@ -240,10 +240,9 @@ def fill_address(directory: Path, address: str) -> None:
 
 def main() -> None:
     """Get the data directory ready for the app to start."""
-    from stormhook.__main__ import DEFAULT_PORT
-
     shared, directory = (Path(argument) for argument in sys.argv[1:])
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    # The start script gives stormhook no port, so this is the one it then listens on.
     address = own_address(DEFAULT_PORT)
     try:
         take_settings(shared, directory, address)

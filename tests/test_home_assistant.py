@@ -19,8 +19,7 @@ import httpx2
 import pytest
 from starlette.types import Receive, Scope, Send
 
-from stormhook import config
-from stormhook.__main__ import DEFAULT_PORT
+from stormhook import DEFAULT_PORT, config
 from stormhook.app import create_app
 from stormhook.home_assistant import (
     PROXY,
@@ -1071,4 +1070,21 @@ def test_the_command_takes_settings_in(shared: Path, empty: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+    assert config.load(empty).config.triggers
+
+
+def test_getting_ready_loads_none_of_the_server(shared: Path, empty: Path) -> None:
+    # It runs as root, so it loads no more than it uses.
+    code = (
+        "import sys; from stormhook.home_assistant import main; main();"
+        " print([m for m in ('uvicorn', 'stormhook.__main__', 'stormhook.ui') if m in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(shared), str(empty)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"
     assert config.load(empty).config.triggers

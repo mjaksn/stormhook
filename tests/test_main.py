@@ -10,6 +10,7 @@ import uvicorn
 
 from stormhook import config, mqtt
 from stormhook.__main__ import load_settings, make_service
+from stormhook.home_assistant import main as prepare
 from stormhook.poller import AlertsPoller
 from stormhook.ui import UiContext
 
@@ -379,6 +380,21 @@ def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
     server = seen["server"]
     assert isinstance(server, uvicorn.Config)
     assert server.proxy_headers is False
+
+
+def test_the_app_calls_its_own_the_address_its_first_run_filled_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # start.sh runs the two one after the other and gives neither a port. Copied settings
+    # are taken in only while the address saved is the one the app calls its own.
+    monkeypatch.setattr("socket.gethostname", lambda: "a1b2c3d4-stormhook")
+    monkeypatch.setattr("sys.argv", ["stormhook", str(tmp_path / "nothing-shared"), str(tmp_path)])
+    prepare()
+    filled = config.load(tmp_path).config.callbacks.base_url
+    ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is not None
+    assert filled == ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
 
 
 def test_anywhere_else_there_is_a_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
