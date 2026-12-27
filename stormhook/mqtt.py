@@ -65,6 +65,18 @@ def log_left_behind() -> None:
     )
 
 
+def _log_cleared(gone: set[str], left: set[str]) -> None:
+    """Say how much of ``gone`` was cleared, and what of it is ``left``."""
+    if done := len(gone - left):
+        log.info("Cleared %d MQTT message(s) of triggers that are gone", done)
+    if kept := len(gone & left):
+        log.warning(
+            "%d MQTT message(s) of triggers that are gone could not be cleared; the login"
+            " may not be allowed to. Delete what is left in Home Assistant's MQTT integration",
+            kept,
+        )
+
+
 class BrokerError(Exception):
     """The broker could not be used. The text says why, and never where or as whom."""
 
@@ -88,6 +100,10 @@ class Link(Protocol):
         """Send a message, for the broker to keep or not; an empty one clears the topic."""
         ...
 
+    def uncleared(self) -> set[str]:
+        """Return the topics cleared that have not come back from the broker as such."""
+        ...
+
     def check(self) -> None:
         """Raise :class:`BrokerError` if the connection has been lost."""
         ...
@@ -103,7 +119,8 @@ class Link(Protocol):
     async def close(self) -> bool:
         """Give what was published a moment to arrive, then disconnect.
 
-        Return whether the broker answered for all of it. Raises nothing of its own.
+        Return whether the broker answered for all of it, and passed back what was
+        cleared. Raises nothing of its own.
         """
         ...
 
@@ -174,8 +191,11 @@ class Publisher:
         await link.confirm(sensors.configs() | published)
         # The broker sends in order, so by then it has also sent what it kept for a
         # trigger that is gone, which would otherwise show its last state for a moment.
-        self._clear(link)
+        gone = self._clear(link)
         await link.confirm({sensors.status: ONLINE}, keep=False)
+        # Nor are the others held up for one the broker will not let go of.
+        _log_cleared(gone, link.uncleared())
+        gone = set()
         self.connected = True
         if not self._failures:
             count = len(published) - 1  # All but the sources' own.
@@ -191,6 +211,8 @@ class Publisher:
             if again:
                 await link.confirm(states)
                 await link.confirm({sensors.status: ONLINE}, keep=False)
+                _log_cleared(gone, link.uncleared())
+                gone = set()
                 self._steady()
             else:
                 for topic, payload in states.items():
@@ -200,15 +222,14 @@ class Publisher:
                 if looks == 1 or looks % round(ONLINE_SECONDS / LOOK_SECONDS) == 0:
                     link.publish(sensors.status, ONLINE, keep=False)
             published = states
-            self._clear(link)
+            gone |= self._clear(link)
 
-    def _clear(self, link: Link) -> None:
+    def _clear(self, link: Link) -> set[str]:
         """Clear what the broker was found to keep for triggers that are gone."""
-        gone = [topic for topic in link.heard() if self._sensors.leftover(topic)]
+        gone = {topic for topic in link.heard() if self._sensors.leftover(topic)}
         for topic in gone:
             link.publish(topic, "")
-        if gone:
-            log.info("Cleared %d MQTT message(s) of triggers that are gone", len(gone))
+        return gone
 
     def _goodbye(self, link: Link) -> bool:
         """Leave the sensors unavailable, or take them away if told to forget them.
@@ -278,6 +299,8 @@ class PahoLink:
         self._topics: list[str] = []
         # The topics confirm waits to hear on, each until it does.
         self._awaited: set[str] = set()
+        # The topics cleared, each until that comes back.
+        self._clearing: set[str] = set()
         self._unanswered: deque[tuple[paho.MQTTMessageInfo, float]] = deque()
         # Between the thread that connects and a close that comes before it has.
         self._lock = threading.Lock()
@@ -357,7 +380,7 @@ class PahoLink:
     def _on_message(self, client: paho.Client, userdata: Any, message: paho.MQTTMessage) -> None:
         # What is published now comes back too, but not marked as kept.
         if not message.retain:
-            self._tell(self._echo, message.topic)
+            self._tell(self._echo if message.payload else self._cleared, message.topic)
         elif message.payload:
             self._tell(self._hear, message.topic)
 
@@ -368,6 +391,10 @@ class PahoLink:
     def _echo(self, topic: str | None) -> None:
         if topic is not None:
             self._awaited.discard(topic)
+
+    def _cleared(self, topic: str | None) -> None:
+        if topic is not None:
+            self._clearing.discard(topic)
 
     def listen(self, patterns: tuple[str, ...]) -> None:
         """Ask for what the broker keeps under these topics."""
@@ -383,9 +410,15 @@ class PahoLink:
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
         """Send a message, for the broker to keep or not; an empty one clears the topic."""
         self.check()
+        if not payload:
+            self._clearing.add(topic)
         info = self._client.publish(topic, payload, qos=1, retain=keep)
         self._sent(info.rc)
         self._unanswered.append((info, time.monotonic()))
+
+    def uncleared(self) -> set[str]:
+        """Return the topics cleared that have not come back from the broker as such."""
+        return set(self._clearing)
 
     def _sent(self, code: MQTTErrorCode) -> None:
         if code != MQTTErrorCode.MQTT_ERR_SUCCESS:
@@ -429,7 +462,9 @@ class PahoLink:
         """
         deadline = time.monotonic() + CLOSE_SECONDS
         try:
-            while self._lost is None and not self._settled() and time.monotonic() < deadline:
+            while self._lost is None and time.monotonic() < deadline:
+                if self._settled() and not self._clearing:
+                    break
                 await asyncio.sleep(0.01)
         finally:
             arrived = self._lost is None and self._settled()
@@ -437,7 +472,7 @@ class PahoLink:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(CLOSE_SECONDS):
                 await closed.wait()
-        return arrived
+        return arrived and not self._clearing
 
     def _hang_up(self, *, orderly: bool) -> asyncio.Event:
         """Disconnect on a thread of its own, and return what is set once that is done."""

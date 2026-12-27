@@ -57,6 +57,7 @@ class FakeLink:
         self.lost: str | None = None
         self.closed = False
         self._heard: list[str] = []
+        self._uncleared: set[str] = set()
 
     async def open(self) -> None:
         if self.broker.refuse is not None:
@@ -74,6 +75,8 @@ class FakeLink:
         self.check()
         self.broker.log.append((topic, payload))
         if topic.startswith(self.broker.denied) or not keep:
+            if not payload:
+                self._uncleared.add(topic)
             return
         if payload:
             self.broker.retained[topic] = payload
@@ -84,6 +87,9 @@ class FakeLink:
         if self.lost is not None:
             raise BrokerError(self.lost)
 
+    def uncleared(self) -> set[str]:
+        return self._uncleared
+
     async def confirm(self, messages: Mapping[str, str], *, keep: bool = True) -> None:
         for topic, payload in messages.items():
             self.publish(topic, payload, keep=keep)
@@ -92,7 +98,7 @@ class FakeLink:
 
     async def close(self) -> bool:
         self.closed = True
-        return self.broker.answers
+        return self.broker.answers and not self._uncleared
 
 
 class Steps:
@@ -422,3 +428,39 @@ async def test_a_bug_while_clearing_the_sensors_does_not_keep_stormhook_running(
     assert broker.links[0].closed
     assert "could not be removed from the MQTT broker" in caplog.text
     assert "quote anything" not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("denied", [(), ("stormhook/trigger/gone",)])
+async def test_a_removed_sensor_is_called_cleared_only_once_the_broker_says_so(
+    parts: Parts, caplog: pytest.LogCaptureFixture, denied: tuple[str, ...]
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook.mqtt")
+    broker = FakeBroker()
+    broker.denied = denied
+    broker.retained["stormhook/trigger/gone"] = "{}"
+    ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
+    publisher = await run(parts, broker, *[nothing] * ticks)
+    logged = [r.getMessage() for r in caplog.records]
+    # Once each, not again each minute.
+    assert sum("Cleared 1 MQTT message(s)" in line for line in logged) == (not denied)
+    assert sum("could not be cleared" in line for line in logged) == bool(denied)
+    # The sensors there are go on: one left over is no reason to have none.
+    assert (STATUS, "online") in broker.log and not publisher.connected
+
+
+@pytest.mark.anyio
+async def test_a_removal_the_broker_may_have_refused_is_mentioned(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    publisher: Publisher
+
+    def forget() -> None:
+        publisher.forget = True
+        broker.denied = (TORNADO_CONFIG,)
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(forget))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert "could not be removed from the MQTT broker" in caplog.text

@@ -1,6 +1,7 @@
 """The real MQTT client against a small broker on this machine, over a real socket."""
 
 import asyncio
+import contextlib
 import logging
 import socket
 import threading
@@ -63,9 +64,13 @@ class SmallBroker:
 
     async def stop(self) -> None:
         assert self._server is not None
+        writers = self._writers
         self.drop()
         self._server.close()
         await self._server.wait_closed()
+        for writer in writers:
+            with contextlib.suppress(ConnectionError):
+                await writer.wait_closed()
 
     def drop(self) -> None:
         """Close every connection without a word."""
@@ -392,3 +397,34 @@ async def test_nothing_is_logged_by_the_library(
     link.publish("stormhook/status", "online")
     await link.close()
     assert [r for r in caplog.records if r.name != "asyncio"] == []
+
+
+@pytest.mark.anyio
+async def test_a_topic_counts_as_cleared_once_that_comes_back(
+    broker: SmallBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = link_to(broker)
+    await link.open()
+    broker.denied = ("homeassistant/",)
+    link.publish("stormhook/trigger/gone", "")
+    link.publish("homeassistant/gone", "")
+    await until(lambda: link._settled() and link.uncleared() == {"homeassistant/gone"})
+    monkeypatch.setattr(mqtt, "CLOSE_SECONDS", 0.1)
+    # Answered for, so the broker is there: an orderly end, and not all of it done.
+    assert await link.close() is False
+    await until(lambda: broker.goodbyes == 1)
+
+
+@pytest.mark.anyio
+async def test_a_message_from_before_is_not_taken_for_a_topic_being_cleared(
+    broker: SmallBroker,
+) -> None:
+    link = link_to(broker)
+    await link.open()
+    link._clearing.add("stormhook/trigger/gone")
+    link.publish("stormhook/trigger/gone", "{}", keep=False)
+    link._awaited.add("stormhook/trigger/gone")
+    await until(lambda: not link._awaited)
+    assert link.uncleared() == {"stormhook/trigger/gone"}
+    link._clearing.clear()
+    await link.close()
