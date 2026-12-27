@@ -347,6 +347,12 @@ a slow disk holds up no poll or delivery, and carries a strict Content Security 
 `no-store` and a refusal to be framed. An error shows as a page to a browser and as JSON
 to anything else.
 
+In the Home Assistant app the signing in is Home Assistant's: `/setup`, `/login`,
+`/logout` and `/account` do not exist, and every request but those for `/health` and
+`/callbacks/{token}` is refused with a 403 unless it comes from Home Assistant's proxy.
+A form there passes the checks below but the one on `Origin`, which is `null` because of
+Home Assistant's own headers, and Home Assistant may show the pages in its frame.
+
 **At each start, and on every page**
 
 ```mermaid
@@ -516,7 +522,9 @@ flowchart TD
 The MQTT form, `POST /settings/mqtt`, treats its login the same way: a blank password
 keeps the saved one only for the same broker, port, security and username. Turning the
 sensors off, or changing the broker, the port, the topic or the discovery prefix, also
-has the running service clear its sensors from the broker as it stops.
+has the running service clear its sensors from the broker as it stops. In the Home
+Assistant app, `POST /settings/mqtt/home-assistant` asks Home Assistant for its broker and
+login, and saves those.
 
 **Starting again in the same process, and the page that moves on**
 

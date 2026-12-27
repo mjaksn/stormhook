@@ -107,6 +107,11 @@ and how to upgrade.
 
 ### Other ways to run it
 
+From 0.3.0 on, stormhook is also a Home Assistant app, for Home Assistant OS on a 64-bit
+machine, set up from its sidebar. [Its
+documentation](https://github.com/mjaksn/stormhook/blob/main/home-assistant/DOCS.md)
+includes moving there from Docker.
+
 The image is also on Docker Hub, as `mjaksn/stormhook:0.2.0`. To build it yourself, run
 `docker build -t stormhook .` in a clone.
 

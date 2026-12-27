@@ -28,6 +28,11 @@ assumes that network is trusted.
   data directory except `config.toml`, which holds nothing private, is readable by its
   owner only, and the image's `/data` volume is its user's alone; keep backups as
   private as the files themselves.
+- **In the Home Assistant app the UI has no password of its own.** Home Assistant signs
+  people in, only its administrators can open the pages, and stormhook answers only the
+  address Home Assistant's proxy has on its internal network. The app opens no port on
+  yours. Home Assistant lets other apps be installed on that internal network, so install
+  only ones you trust. Its backups hold `secrets.toml` with everything else, so keep them private.
 - **The MQTT sensors can be read by anyone who can sign in to the broker.** They carry no
   coordinates, but an alert names the counties around your home, as a webhook's payload
   does. Give the broker a login, and use `tls` if it is not on a network you trust:

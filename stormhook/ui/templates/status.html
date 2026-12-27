@@ -9,7 +9,7 @@
 </section>
 {% endif %}
 {% if not polling %}
-<p class="bad">Not polling. stormhook needs a location and a contact address first: set them on the <a href="/settings">settings page</a>.</p>
+<p class="bad">Not polling. stormhook needs a location and a contact address first: set them on the <a href="{{ root }}/settings">settings page</a>.</p>
 {% endif %}
 <h2>Sources</h2>
 {% include "_sources.html" %}
@@ -21,7 +21,7 @@
   </div>
   <div id="data-body"></div>
 </dialog>
-<script src="/static/data.js" defer></script>
+<script src="{{ root }}/static/data.js" defer></script>
 {% if counts %}
 <h2>Since the start</h2>
 <dl class="counts">
@@ -30,9 +30,9 @@
 {% endif %}
 {% if publishing is not none %}
 <h2>Home Assistant</h2>
-<p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="/settings">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
+<p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="{{ root }}/settings">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
 {% endif %}
 <h2>Configuration</h2>
 <p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on; {{ targets }} target{{ "s" if targets != 1 }} set up.
-<a href="/triggers">Triggers</a> · <a href="/targets">Targets</a> · <a href="/history">Delivery history</a></p>
+<a href="{{ root }}/triggers">Triggers</a> · <a href="{{ root }}/targets">Targets</a> · <a href="{{ root }}/history">Delivery history</a></p>
 {% endblock %}

@@ -2,7 +2,7 @@
 {% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
 {% block main %}
 <h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
-<form method="post" action="/triggers" class="stack">
+<form method="post" action="{{ root }}/triggers" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="kind" value="{{ kind }}">
   {% if new %}
@@ -83,19 +83,19 @@
       </select>
     </label>
     {% else %}
-    <p class="bad">Add a <a href="/targets">target</a> first.</p>
+    <p class="bad">Add a <a href="{{ root }}/targets">target</a> first.</p>
     {% endif %}
     <p>Report when it</p>
     {% for t in transitions %}
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
     {% endfor %}
     <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Expect a callback</label>
-    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed.{% if not base_url_set %} It needs the callback address on the <a href="/settings">settings page</a>.{% endif %}</p>
+    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed.{% if not base_url_set %} It needs the callback address on the <a href="{{ root }}/settings">settings page</a>.{% endif %}</p>
   </fieldset>
   <div class="actions"><button type="submit">Save the trigger</button></div>
 </form>
 {% if not new %}
-<form method="post" action="/triggers/{{ v.id }}/delete" class="danger-zone">
+<form method="post" action="{{ root }}/triggers/{{ v.id }}/delete" class="danger-zone">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button type="submit" class="danger">Remove this trigger</button>
   <span class="hint">Anything it started is still ended at its target, if it reported both started and ended.</span>

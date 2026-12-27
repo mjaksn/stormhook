@@ -3,7 +3,11 @@
 {% block main %}
 <h1>Targets</h1>
 <p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here.</p>
+{% if in_app %}
+<p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, so a webhook's URL is <code>http://homeassistant:8123/api/webhook/</code> and its id. If Home Assistant itself serves https on that port, use its usual https address instead, and give the automation's webhook trigger <code>local_only: false</code> if that address is a public one, or Home Assistant drops every call without saying so.</p>
+{% else %}
 <p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant drops every call without saying so.</p>
+{% endif %}
 {% for t in targets %}
 <section class="card">
   <h2>{{ t.name }} <span class="muted">{{ t.id }}</span></h2>
@@ -11,7 +15,7 @@
   <p>Used by: {{ t.used_by | join(", ") if t.used_by else "no trigger" }}</p>
   <details>
     <summary>Change</summary>
-    <form method="post" action="/targets" class="stack">
+    <form method="post" action="{{ root }}/targets" class="stack">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="id" value="{{ t.id }}">
       <input type="hidden" name="existing" value="1">
@@ -20,7 +24,7 @@
       <button type="submit">Save</button>
     </form>
     {% if not t.used_by %}
-    <form method="post" action="/targets/{{ t.id }}/delete">
+    <form method="post" action="{{ root }}/targets/{{ t.id }}/delete">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit" class="danger">Remove {{ t.name }}</button>
     </form>
@@ -32,12 +36,12 @@
 {% endfor %}
 <section>
   <h2>Add a target</h2>
-  <form method="post" action="/targets" class="stack">
+  <form method="post" action="{{ root }}/targets" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ form.id if form is defined and form and not form.existing else '' }}" required></label>
     <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
     <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
-    <label>URL <input name="url" autocomplete="off" placeholder="http://192.0.2.20:8123/api/webhook/..." required></label>
+    <label>URL <input name="url" autocomplete="off" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/..." required></label>
     <button type="submit">Add the target</button>
   </form>
 </section>

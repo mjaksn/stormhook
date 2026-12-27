@@ -1,0 +1,33 @@
+# The Home Assistant app: what Home Assistant lists, and what it lets the app have.
+# https://contributors.home-assistant.io/apps/reference/configuration/
+name: stormhook
+# Home Assistant pulls the image with this tag, so it names the newest one published,
+# and moves only after a release has put the image there.
+version: "0.3.0"
+slug: stormhook
+stage: experimental
+description: Weather alerts, outlooks and forecasts for your home, as webhooks and sensors
+url: https://github.com/mjaksn/stormhook
+image: ghcr.io/mjaksn/stormhook-home-assistant
+arch:
+  - aarch64
+  - amd64
+# The first version that says which path the settings pages are under in a header no
+# browser can set.
+homeassistant: "2026.12.0"
+# The settings pages, for administrators only, behind Home Assistant's own sign-in. No
+# port is opened on the network: callbacks come over Home Assistant's internal one.
+ingress: true
+ingress_port: 5002
+panel_admin: true
+panel_icon: mdi:weather-lightning
+# Only whether it answers. /health also fails while a weather source is stale, and
+# restarting for that would lose the failure email that says so.
+watchdog: tcp://[HOST]:[PORT:5002]
+# Where settings from another stormhook are copied to, and removed from once taken in.
+map:
+  - type: app_config
+    read_only: false
+# The MQTT broker's address and login, if there is a broker app.
+services:
+  - mqtt:want

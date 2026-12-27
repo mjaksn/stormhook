@@ -1,15 +1,19 @@
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import uvicorn
 
 from stormhook import config, mqtt
 from stormhook.__main__ import load_settings, make_service
 from stormhook.poller import AlertsPoller
+from stormhook.ui import UiContext
 
 # Invented, like everything in the configuration tests.
 WEBHOOK_ID = "stormhook-test-3f6a9d2e7b1c4085"
@@ -181,7 +185,7 @@ events = ["Tornado Warning"]
 """
 
 
-def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> dict[str, object]:
     import stormhook.__main__ as entry
     from stormhook.app import create_app as real_create_app
 
@@ -193,6 +197,7 @@ def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
 
     class Server:
         def __init__(self, server_config: object) -> None:
+            seen["server"] = server_config
             self.should_exit = False
             self.started = True
 
@@ -201,7 +206,7 @@ def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
 
     monkeypatch.setattr("stormhook.__main__.create_app", capture)
     monkeypatch.setattr("uvicorn.Server", Server)
-    entry.main(["--data-dir", str(tmp_path)])
+    entry.main(["--data-dir", str(tmp_path), *args])
     return seen
 
 
@@ -352,3 +357,74 @@ def test_the_sensors_sign_in_with_the_saved_login(
     assert service is not None and service.publisher is not None
     service.publisher._connect()
     assert made == [(settings.config.mqtt, settings.secrets.mqtt, "stormhook/status")]
+
+
+# The Home Assistant app
+
+
+@pytest.fixture(autouse=True)
+def signals_as_they_were() -> Iterator[None]:
+    before = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, before)
+
+
+def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+    monkeypatch.setattr("socket.gethostname", lambda: "a1b2c3d4-stormhook")
+    seen = _serve_once(tmp_path, monkeypatch, "--home-assistant")
+    ui = seen["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is not None
+    assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
+    assert ui.setup.code is None
+    assert "setup code" not in caplog.text
+    assert "made-up-supervisor-token" not in caplog.text
+    # Which address a request comes from is what keeps the pages private, so uvicorn
+    # must not take another from a header.
+    server = seen["server"]
+    assert isinstance(server, uvicorn.Config)
+    assert server.proxy_headers is False
+
+
+def test_anywhere_else_there_is_a_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+    seen = _serve_once(tmp_path, monkeypatch)
+    ui = seen["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is None
+    assert ui.setup.code is not None
+
+
+def test_the_app_runs_without_its_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Home Assistant means to stop giving it. The weather does not depend on it.
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is not None
+
+
+def test_a_stop_from_home_assistant_is_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Home Assistant shows an app that ends by the signal it sent as failed.
+    import stormhook.__main__ as entry
+
+    class Server:
+        def __init__(self, server_config: object) -> None:
+            self.should_exit = False
+            self.started = True
+
+        def run(self) -> None:
+            # What uvicorn does after a graceful shutdown on SIGTERM.
+            signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+    monkeypatch.setattr("uvicorn.Server", Server)
+    signal.signal(signal.SIGTERM, lambda *_: pytest.fail("the signal was not handled"))
+    with pytest.raises(SystemExit) as caught:
+        entry.main(["--data-dir", str(tmp_path), "--home-assistant"])
+    assert caught.value.code == 0

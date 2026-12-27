@@ -36,6 +36,9 @@ PASSWORD_MAX = 256
 
 SESSION_COOKIE = "stormhook_session"
 CSRF_COOKIE = "stormhook_csrf"
+# The Home Assistant app's, apart from that of a stormhook in Docker on the same machine:
+# cookies go by the host and not by the port.
+APP_CSRF_COOKIE = "stormhook_app_csrf"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 _KEY_LABEL = b"stormhook ui session v1"
 

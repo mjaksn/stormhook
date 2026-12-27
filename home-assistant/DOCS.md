@@ -1,0 +1,91 @@
+# stormhook
+
+stormhook watches public weather data for one location and calls a webhook when a
+condition you set is met. It is not an official warning system: keep another way to get
+warnings.
+
+## Setting up
+
+The app has no options on its **Configuration** tab. Everything is on its own pages, which
+**Open Web UI** shows, or the sidebar once **Show in sidebar** is on. Only administrators
+of your Home Assistant can open them, and they need no other password.
+
+1. Start the app and open its pages.
+2. On **Settings**, enter your location and a contact address. The National Weather
+   Service asks for the address, and nothing is watched until both are set.
+3. On **Targets**, add the webhook of an automation, as
+   `http://homeassistant:8123/api/webhook/` and the webhook's id. If Home Assistant itself
+   serves https on that port, use its usual https address instead. If that is a public
+   address, the automation's webhook trigger also needs `local_only: false`, or Home
+   Assistant drops every call without saying so.
+4. On **Triggers**, choose what to watch for, then press **Send a test**.
+5. On the app's **Info** tab, turn on **Watchdog**, so that Home Assistant starts stormhook
+   again if it ever stops. It is off until you do.
+
+stormhook has two blueprints to make those automations from, one that alerts phones and
+one that runs actions of yours. The
+[setup guide](https://github.com/mjaksn/stormhook/blob/main/docs/setup.md) has them, with
+examples to copy.
+
+## Failure email
+
+Weather data that stops arriving looks just like calm weather. Under **Failure email** on
+the settings page, give stormhook a mail server to tell you when that happens. It works
+while Home Assistant restarts, but not while the machine they share is off.
+
+## Callbacks
+
+A trigger can expect its automation to call back, to confirm that it ran. The address for
+that is filled in already. It works inside Home Assistant only, so no port is open on your
+network.
+
+## Sensors for dashboards
+
+With the Mosquitto broker app and the MQTT integration, press **Use Home Assistant's
+broker** on the settings page. Each trigger is then a sensor, on a device named
+**stormhook**. For any other broker, enter its address and login there instead.
+
+## Moving from stormhook in Docker
+
+1. Copy `config.toml` and `secrets.toml` out of the old container:
+
+   ```
+   docker cp stormhook:/data/config.toml .
+   docker cp stormhook:/data/secrets.toml .
+   ```
+
+2. Install the app, but do not set anything up in it yet. Start it once, which makes its
+   folder, and stop it again.
+3. Put both files into that folder. It is inside `app_configs`, or `addon_configs`, which
+   the Samba share, Studio Code Server and File editor apps can show, and its name ends in
+   `_stormhook`.
+4. Start the app. It takes the settings in and deletes both files, because `secrets.toml`
+   holds your location, webhooks and passwords. The log says so. Delete your own copies
+   too.
+
+The old password and callback address are left out, since the app needs neither. So is
+the MQTT broker, because two copies cannot publish the same sensors at once.
+
+**Both copies call the same webhooks until you stop one**, so you hear everything twice.
+To try the app beside the old one first, point its targets at other automations. To
+switch over, stop the old container and then turn the sensors on in the app. A warning in
+effect at that moment is announced again.
+
+To go back, turn the sensors off in the app, stop it, and start the old container.
+
+## Backups
+
+Home Assistant's backups of this app hold everything it has saved: your location, webhooks
+and passwords included. Keep them somewhere private.
+
+## If something is wrong
+
+- **"Open stormhook from Home Assistant's sidebar."** The pages answer to nobody else.
+- **The app starts and stops at once.** Its **Log** tab says why, such as a file you
+  copied that has a mistake in it.
+- **A webhook seems to do nothing.** The **History** page says whether Home Assistant
+  answered. It answers the same way for a webhook id it does not know and for a call that
+  `local_only` turns away, so check both.
+
+Report a bug at [stormhook's issues](https://github.com/mjaksn/stormhook/issues). Leave out
+your location, webhook ids and county names. stormhook is released under the MIT licence.

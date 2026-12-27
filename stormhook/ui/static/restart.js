@@ -4,10 +4,10 @@
   var note = document.getElementById("restart");
   if (!note) { return; }
   var before = note.dataset.boot;
-  var next = note.dataset.next || "/";
+  var next = note.dataset.next;
   var started = Date.now();
   function check() {
-    fetch("/ui/boot", { cache: "no-store" })
+    fetch(note.dataset.bootUrl, { cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (body) {
         if (body && body.boot && body.boot !== before) {

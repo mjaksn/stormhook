@@ -3,7 +3,9 @@
 This takes stormhook from nothing to a running container on a Raspberry Pi that calls
 Home Assistant automations. It assumes Docker is already installed on the Pi (see
 Docker's own instructions for Raspberry Pi OS) and that Home Assistant runs somewhere
-on the same network.
+on the same network. From 0.3.0 on, stormhook is also a Home Assistant app, which needs
+none of this: [its documentation](../home-assistant/DOCS.md) covers it, moving there from
+Docker included.
 
 stormhook has a settings UI, served on the same port as everything else, where you set
 the location, the email, the targets and the triggers, test a trigger's target and see

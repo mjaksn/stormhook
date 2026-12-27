@@ -4,6 +4,16 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
+## Unreleased
+
+### Added
+
+- stormhook as a Home Assistant app, in `home-assistant/`. Its settings pages open from
+  Home Assistant's sidebar, behind Home Assistant's own sign-in, for administrators only.
+  It opens no port on the network, fills in its own callback address, can take the MQTT
+  broker's login from Home Assistant, and takes in the settings of a stormhook that runs
+  in Docker. It needs Home Assistant 2026.12 or later on a 64-bit machine.
+
 ## 0.2.0 - 2026-12-27
 
 Sensors for Home Assistant dashboards, and blueprints for its automations. The payload

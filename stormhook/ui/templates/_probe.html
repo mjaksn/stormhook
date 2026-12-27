@@ -5,5 +5,5 @@
 {% elif probe.finished %}
 <span class="probe {{ 'good' if probe.state == 'succeeded' else 'bad' }}" role="status">{{ probe.message }}</span>
 {% else %}
-<span class="probe" role="status" hx-get="/probes/{{ probe.id }}" hx-trigger="load delay:1s" hx-swap="outerHTML">{{ probe.message }}</span>
+<span class="probe" role="status" hx-get="{{ root }}/probes/{{ probe.id }}" hx-trigger="load delay:1s" hx-swap="outerHTML">{{ probe.message }}</span>
 {% endif %}
