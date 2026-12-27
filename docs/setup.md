@@ -8,8 +8,8 @@ on the same network.
 stormhook has a settings UI, served on the same port as everything else, where you set
 the location, the email, the targets and the triggers, test a trigger's target and see
 the delivery history. The settings live in two files, `config.toml`, which holds nothing
-private, and `secrets.toml`, which holds the location, the webhook URLs, the email login
-and the settings UI's password hash. You can also write the files by hand, and
+private, and `secrets.toml`, which holds the location, the webhook URLs, the email and
+MQTT logins and the settings UI's password hash. You can also write the files by hand, and
 `examples/` has a working pair to start from; step 2 is only for that.
 
 ## 1. Get the image
@@ -319,6 +319,60 @@ automation stormhook prep:
 
 These are illustrations: check the syntax against your Home Assistant version, and
 replace `notify.notify` with your own notification action.
+
+### Sensors for your dashboards
+
+If Home Assistant has the MQTT integration set up, stormhook can show each trigger as a
+sensor there. This is optional, and webhooks go out with or without it.
+
+1. In the broker, make a login for stormhook. With the Mosquitto app (add-on), that can
+   be a Home Assistant user made for it.
+2. On stormhook's settings page, under **Home Assistant sensors (MQTT)**, enter the
+   broker's address and the login. With the Mosquitto app the address is Home
+   Assistant's own, and the port is 1883. Save.
+3. In Home Assistant, a device named **stormhook** appears under the MQTT integration,
+   with a sensor for each trigger. The status page says whether they are being
+   published.
+
+A sensor such as `binary_sensor.stormhook_tornado_warning` is:
+
+- **on** while something the trigger watches for is in effect, whichever of `started`,
+  `updated` and `ended` the trigger reports. Its attributes have the `count`, and the
+  `items` with the same fields as `trigger.json.item` in a webhook, except an alert's
+  long `description` and `instruction`.
+- **off** while there is nothing.
+- **unavailable** while stormhook cannot say: it is stopped or has not read the source
+  yet, the source is stale or lists something stormhook could not read, the trigger is
+  off, or the broker is unreachable.
+
+**Source problem** is on while any source is stale, and counts failed deliveries and
+missed callbacks in its attributes.
+
+This Markdown card lists what a trigger is on for:
+
+```yaml
+type: markdown
+content: >-
+  {% set sensor = 'binary_sensor.stormhook_tornado_warning' %}
+  {% if is_state(sensor, 'unavailable') %}stormhook cannot say right now.
+  {% else %}{% for item in state_attr(sensor, 'items') or [] %}
+  **{{ item.event }}** until {{ (item.ends_at or item.expires_at) | as_timestamp
+  | timestamp_custom('%-I:%M %p') }}: {{ item.headline }}
+
+  {% else %}Nothing in effect.{% endfor %}{% endif %}
+```
+
+Keep automations that matter on webhooks, which are retried, can be confirmed by a
+callback, and are listed on the history page. A sensor has none of that. If you do use
+one in an automation, give the trigger `from: "off"` as well as `to: "on"`: without it, a
+sensor that comes back from unavailable while a warning is still in effect runs the
+automation again.
+
+A second copy of stormhook on the same broker, such as one you are trying out, needs a
+**Topic** of its own, which also names its device. Removing a trigger, changing the topic
+or turning the sensors off on the settings page removes the sensors it leaves behind. If
+the broker is unreachable or nothing is being polled just then, which the log says, or you made the change by hand in the files, delete
+the old device from the MQTT integration in Home Assistant.
 
 ## What stormhook emails about
 

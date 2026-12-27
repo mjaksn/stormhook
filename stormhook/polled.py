@@ -313,6 +313,10 @@ class PolledSource(ABC):
             return False
         return self._monotonic() - self._fresh_at > 60.0 * self.staleness_minutes
 
+    def current(self, trigger: Trigger) -> bool:
+        """Whether what ``trigger`` reads has been read since the start and is not stale."""
+        return self.last_success is not None and not self.stale
+
     async def run(self) -> None:
         """Poll, and send what the triggers report, until cancelled."""
         tasks = {

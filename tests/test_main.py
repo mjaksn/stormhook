@@ -97,6 +97,25 @@ def test_a_service_polling_alerts_once_both_are_set(
     assert caplog.records[-1].getMessage() == "Polling nws.alerts"
 
 
+def test_the_sensors_are_published_only_with_a_broker_set(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / config.SECRETS_FILE).write_text(
+        "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
+        '[contact]\nemail = "someone@example.com"\n'
+        '[mqtt]\nusername = "storm-user"\npassword = "broker-secret"\n',
+        encoding="utf-8",
+    )
+    caplog.set_level(logging.INFO, logger="stormhook")
+    without = make_service(load_settings(tmp_path), tmp_path)
+    assert without is not None and without.publisher is None
+    (tmp_path / config.CONFIG_FILE).write_text('[mqtt]\nhost = "192.0.2.30"\n', encoding="utf-8")
+    service = make_service(load_settings(tmp_path), tmp_path)
+    assert service is not None and service.publisher is not None
+    for private in ("192.0.2.30", "storm-user", "broker-secret"):
+        assert private not in caplog.text
+
+
 def test_stopped_polling_ends_the_process_with_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

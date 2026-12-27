@@ -193,7 +193,7 @@ def create_app(
         mount(app, ui)
 
     @app.get("/health", summary="Is the service up")
-    async def health(response: Response) -> dict[str, str | int | list[str]]:
+    async def health(response: Response) -> dict[str, str | int | bool | list[str]]:
         """Say whether the service is up and polling, and which version it is.
 
         It answers 503 once polling has stopped, and while any source polled is stale
@@ -206,8 +206,9 @@ def create_app(
         With a service it also counts, since the start, the deliveries that have failed
         (after their retries, or at once for an error a retry cannot fix), the
         callbacks that did not come within the timeout, and, if email is set up, the
-        failure emails that could not be sent after their retries. None of them
-        changes the status: the service itself is still working.
+        failure emails that could not be sent after their retries. With an MQTT broker
+        set, ``mqtt_connected`` says whether the sensors are being published to it.
+        None of them changes the status: the service itself is still working.
         """
         if service is None and needs_polling:
             response.status_code = 503
@@ -222,7 +223,7 @@ def create_app(
             status = "stale"
         if service is None:
             return {"status": status, "version": __version__}
-        body: dict[str, str | int | list[str]] = {
+        body: dict[str, str | int | bool | list[str]] = {
             "status": status,
             "version": __version__,
             "stale_sources": service.stale_sources,
@@ -231,6 +232,8 @@ def create_app(
         }
         if service.mailer is not None:
             body["failed_emails"] = service.mailer.failed
+        if service.publisher is not None:
+            body["mqtt_connected"] = service.publisher.connected
         return body
 
     @app.post(

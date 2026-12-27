@@ -1268,3 +1268,26 @@ async def test_a_saved_start_a_correction_moved_away_is_never_sent(
     await drain(again.sender)
     await again.aclose()
     assert target.bodies == []
+
+
+@pytest.mark.anyio
+async def test_a_trigger_is_current_only_once_every_recent_text_is_read(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api(products())
+    api.failing = {"aaaa-0001", "aaaa-0002"}
+    poller = poller_for(data_dir, api, target)
+    (trigger,) = [t for t in config.load(data_dir).config.triggers if t.source == "spc.md"]
+    await poller.poll_once()
+    # The list was read, but one of the texts it names may cover the point.
+    assert not poller.current(trigger)
+    api.failing.clear()
+    await poller.poll_once()
+    assert poller.current(trigger)
+    # One it has started is in effect whatever another text would have said.
+    assert trigger.id in poller.sent
+    poller._failing["aaaa-0003"] = (poller._monotonic(), None)
+    assert poller.current(trigger)
+    poller.sent = {}
+    assert not poller.current(trigger)
+    await poller.aclose()

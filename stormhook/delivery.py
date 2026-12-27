@@ -297,7 +297,7 @@ def _moment(item: Item, now: datetime | None) -> datetime | None:
     return now
 
 
-def _in_unit(item: Item, unit: Unit | None) -> Item:
+def in_unit(item: Item, unit: Unit | None) -> Item:
     """Return the copy of ``item`` a delivery carries, a forecast in the given unit."""
     if isinstance(item, ForecastItem) and unit is not None:
         return item.model_copy(update={"unit": unit})
@@ -368,7 +368,7 @@ def plan(
                     trigger=trigger,
                     target=target,
                     transition=transition,
-                    item=_in_unit(item, unit),
+                    item=in_unit(item, unit),
                     end_reason=reason,
                     trigger_name=name,
                     day=day,

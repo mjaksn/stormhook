@@ -15,6 +15,7 @@ from test_nws_alerts import NOW, collection
 from stormhook import config
 from stormhook.callbacks import CALLBACKS_FILE
 from stormhook.delivery import Sender
+from stormhook.mqtt import Publisher
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service, Source
 
@@ -221,3 +222,37 @@ def test_a_fault_timing_one_source_leaves_the_others_timed(
         "Could not time the callbacks kept for nws.forecast, which nothing polls (RuntimeError)"
         in caplog.text
     )
+
+
+class Publishing:
+    """A stand-in for the MQTT publisher: runs until cancelled, and says it stopped."""
+
+    connected = True
+
+    def __init__(self, log: list[str]) -> None:
+        """Record to ``log``."""
+        self.log = log
+
+    async def run(self) -> None:
+        try:
+            await forever()
+        finally:
+            await asyncio.sleep(0)  # Its goodbye to the broker.
+            self.log.append("sensors stopped")
+
+
+@pytest.mark.anyio
+async def test_the_sensors_are_published_beside_the_sources_and_say_goodbye(
+    data_dir: Path,
+) -> None:
+    service = service_in(data_dir)
+    log: list[str] = []
+    service.sources.append(cast(Source, Stand("steady", log)))
+    service.publisher = cast(Publisher, Publishing(log))
+    running = asyncio.create_task(service.run())
+    await asyncio.sleep(0.01)
+    assert log == []
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert sorted(log) == ["sensors stopped", "steady stopped"]

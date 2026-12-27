@@ -183,6 +183,20 @@ class SpcOutlookPoller(PolledSource):
         """
         return super().stale or (not self.retired and bool(self._stale_hazards()))
 
+    def current(self, trigger: Trigger) -> bool:
+        """Whether the files ``trigger`` reads have been read since the start and are not stale.
+
+        A hazard's are judged on their own: they can fail while the categorical outlook
+        is read, and the other way round only when the whole poll fails.
+        """
+        if self.last_success is None or super().stale:
+            return False
+        if isinstance(trigger, SpcProbabilityTrigger):
+            return trigger.product in self._hazard_read_at and (
+                trigger.product not in self._stale_hazards()
+            )
+        return True
+
     def _stale_hazards(self) -> list[Hazard]:
         limit = 60.0 * self.staleness_minutes
         now = self._monotonic()

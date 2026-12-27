@@ -456,8 +456,8 @@ flowchart TD
 
 ## 6. Editing settings, targets and triggers
 
-The settings page sets the location and contact address, the failure email, the
-callbacks, the units and the staleness limits; the targets page adds, renames and
+The settings page sets the location and contact address, the failure email, the MQTT
+sensors, the callbacks, the units and the staleness limits; the targets page adds, renames and
 removes webhooks; the triggers page adds, edits, turns on and off and removes triggers.
 Every form is checked by the same models that load the files, so the page cannot save
 what the loader would refuse, and a save starts everything again in the same process.
@@ -466,7 +466,7 @@ what the loader would refuse, and a save starts everything again in the same pro
 
 ```mermaid
 flowchart TD
-    F(["POST /settings/location, /settings/email,<br/>/settings/general, /targets, /targets/{id}/delete,<br/>/triggers, /triggers/{id}/enabled or<br/>/triggers/{id}/delete"]) --> FC["The form checks pass"]
+    F(["POST /settings/location, /settings/email,<br/>/settings/mqtt, /settings/general, /targets, /targets/{id}/delete,<br/>/triggers, /triggers/{id}/enabled or<br/>/triggers/{id}/delete"]) --> FC["The form checks pass"]
     FC --> LK["Take the save lock: one save at a time,<br/>since each reads both files and writes them back"]
     LK --> RD["Read both files from disk"]
     RD -.->|"a file the loader refuses"| X500A["500: the configuration cannot be read,<br/>naming the file and the setting"]
@@ -475,7 +475,7 @@ flowchart TD
     SI -->|"yes"| DATA["Both files as plain data, secrets included"]
     DATA --> CH["Apply the form to one file or both. A trigger's<br/>fields are gathered as text, for the models<br/>to check, a number included"]
     CH --> REF{"Refused by the page's own rule?"}
-    REF -->|"an id already used, one that no longer<br/>exists, a target a trigger still uses,<br/>a new target with no URL, or the SMTP<br/>password not entered again"| X400
+    REF -->|"an id already used, one that no longer<br/>exists, a target a trigger still uses,<br/>a new target with no URL, or the SMTP<br/>or MQTT password not entered again"| X400
     REF -->|"no"| VAL{"Accepted by the models that load<br/>config.toml and secrets.toml?"}
     VAL -->|"no"| X400["400: the form again with what was typed<br/>kept, never a password or a URL; each<br/>problem named by its setting, never by<br/>the value given, which may be a secret"]
     VAL -->|"yes"| SAVE["config.save() on a thread, off the event loop:<br/>secrets.toml, then config.toml,<br/>each written to a temporary file, synced and<br/>renamed. URLs for targets no longer configured<br/>are left out; comments and layout are not kept"]
@@ -496,7 +496,7 @@ A saved secret can be replaced from the page, never read back in full.
 flowchart TD
     subgraph SHOW["What the pages show"]
         TU["A target URL: its scheme, host and port and<br/>the last four characters, nothing more"]
-        SP["The SMTP password: never, only<br/>a note that one is saved"]
+        SP["The SMTP and MQTT passwords: never, only<br/>a note that one is saved"]
     end
     TF(["POST /targets: id, name, URL"]) --> TB{"URL field blank?"}
     TB -->|"no"| TR["The new URL replaces the saved one"]
@@ -513,6 +513,11 @@ flowchart TD
     SAME -->|"no"| PX["400: enter the password again for a new<br/>server, port, security or username, so a<br/>session cannot send the saved password<br/>somewhere new, or in the clear"]
 ```
 
+The MQTT form, `POST /settings/mqtt`, treats its login the same way: a blank password
+keeps the saved one only for the same broker, port, security and username. Turning the
+sensors off, or changing the broker, the port, the topic or the discovery prefix, also
+has the running service clear its sensors from the broker as it stops.
+
 **Starting again in the same process, and the page that moves on**
 
 A save asks for a restart rather than changing the running service. The process stays,
@@ -522,7 +527,7 @@ start, section 2 included.
 ```mermaid
 flowchart TD
     R(["A save succeeded: ui.restart(),<br/>1 s after the saved page is answered"]) --> EX["The server is told to exit: uvicorn stops<br/>taking connections and lets open requests<br/>finish, the saved page among them"]
-    EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed are<br/>dropped with a log line, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
+    EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed are<br/>dropped with a log line, the MQTT sensors are left<br/>unavailable or cleared, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
     LS --> LOOP{"main(): asked to start again?"}
     LOOP -->|"no: stopped by a signal"| QUIT(["Return"])
     LOOP -->|"polling stopped by itself"| ERR(["Exit with an error, so a<br/>restart policy starts it again"])

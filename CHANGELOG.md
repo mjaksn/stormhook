@@ -4,6 +4,20 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
+## Unreleased
+
+### Added
+
+- Each trigger can be shown in Home Assistant as a sensor, for dashboards, through an
+  MQTT broker. It is on while something the trigger watches for is in effect, with the
+  details as attributes, and unavailable, never off, while its source is stale or
+  stormhook is not running. One more sensor shows a stale source. It is off until a
+  broker is set on the settings page, or under `[mqtt]` in `config.toml` and
+  `secrets.toml`; webhooks work as before either way.
+- `/health` has `mqtt_connected` while a broker is set, and the status page says whether
+  the sensors are being published.
+- A new dependency, `paho-mqtt`.
+
 ## 0.1.2 - 2026-12-26
 
 Clearer messages and documentation, with no change to the configuration, the payload or

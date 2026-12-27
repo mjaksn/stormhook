@@ -601,6 +601,59 @@ all; one alone is refused at start, since it would skip the login without saying
   set up it also counts, in `failed_emails`, the failure emails that could not be sent
   after their retries, which does not change the status either.
 
+## The MQTT sensors
+
+With a broker in `[mqtt]`, stormhook publishes the triggers as Home Assistant binary
+sensors, found by MQTT discovery. Every message is retained and QoS 1, and `<topic>` is
+the configured one, `stormhook` unless changed:
+
+| Topic | Holds |
+| --- | --- |
+| `<topic>/status` | `online`, or `offline` when stormhook stops or, by its last will, when its connection is lost |
+| `<topic>/trigger/<trigger id>` | the trigger's sensor |
+| `<topic>/health` | the sources' sensor |
+| `<discovery prefix>/binary_sensor/<topic>/.../config` | the discovery message for each |
+
+A trigger's message:
+
+```json
+{
+  "available": true,
+  "state": "ON",
+  "attributes": {
+    "trigger": "tornado-warning",
+    "source": "nws.alerts",
+    "count": 1,
+    "items": [{"source": "nws.alerts", "event": "Tornado Warning", "...": "..."}]
+  }
+}
+```
+
+`state` is `ON` while the trigger has an item it started and has not ended, whichever
+transitions it reports, `OFF` while it has none, and `null` while `available` is `false`:
+until the trigger's source has been read since the start, while that source is stale,
+while the trigger is off, and, for a trigger that has nothing started, while the source
+lists an alert or a discussion that could not be read, since it may be the one. Each of `items` is as the payload's `item`, without an alert's
+`description` and `instruction`. The health message has the same shape: `ON` while a
+source is stale, with `stale_sources`, `failed_deliveries`, `missed_callbacks` and, with
+email set up, `failed_emails`.
+
+Changes are published within about two seconds, and every state again each minute. The
+sensors expire after three minutes without that (`expire_after`), so an old state a
+broker kept through a power cut does not pass for a new one. The sensors are a view, not a delivery:
+nothing is retried, confirmed or kept in the history, and a change that comes and goes
+while the broker is unreachable is never seen there. A lost connection is tried again
+after 5 seconds, then less often, up to once a minute. `/health` has `mqtt_connected`
+while a broker is set; it does not change the status.
+
+`username` and `password` are set together or not at all. With `security = "tls"` the
+broker's certificate is checked against the system's store, and a broker that offers no
+TLS is refused rather than used in the clear. A broker with access rules has to let the
+login publish and read `<topic>/#` and `<discovery prefix>/binary_sensor/<topic>/#`;
+stormhook listens for its own `online`, and says so if it does not come back. The broker's
+address and login are never
+logged.
+
 ## Configuration
 
 Three kinds of thing, all written by the UI to two local files a person can still read.
@@ -622,8 +675,8 @@ run.
 
 - `config.toml` holds everything that is neither a secret nor personal data. It is safe
   to back up anywhere and to share when asking for help.
-- `secrets.toml` holds the rest: target URLs, the SMTP credentials, the contact and
-  email addresses, and the location, which is the user's home. It is written readable by
+- `secrets.toml` holds the rest: target URLs, the SMTP and MQTT credentials, the contact
+  and email addresses, and the location, which is the user's home. It is written readable by
   the service's user only, and nothing stormhook logs or displays prints it in full.
 
 Each setting lives in exactly one of the two; a setting in the wrong file is a
@@ -646,6 +699,17 @@ timeout_seconds = 300
 smtp_host = "smtp.example.com"
 smtp_port = 587
 security = "starttls"   # "starttls", "tls" or "none"
+
+[mqtt]
+# Optional. The broker the triggers are published to as Home Assistant sensors.
+host = "192.0.2.20"
+port = 1883
+security = "none"       # "none" or "tls"
+# The first level of every topic, and the device's name. One word, lower case; a second
+# copy of stormhook on the same broker needs its own.
+topic = "stormhook"
+# Change only if Home Assistant's MQTT discovery prefix is changed too.
+discovery_prefix = "homeassistant"
 
 [units]
 # US customary by default; a trigger can still name its own unit.
@@ -680,6 +744,11 @@ email = "someone@example.com"
 to = "someone@example.com"
 from = "stormhook@example.com"
 username = "stormhook@example.com"
+password = "..."
+
+[mqtt]
+# Leave the section out for a broker that needs no login.
+username = "stormhook"
 password = "..."
 
 [targets.ha-tornado]
@@ -800,8 +869,8 @@ forecast metrics other than the minimum and maximum temperature.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18 and 2026-12-19, and recorded
-in `AGENTS.md`:
+Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19 and 2026-12-26,
+and recorded in `AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
    trigger choosing which it reports, in place of two kinds of trigger.
@@ -863,3 +932,5 @@ in `AGENTS.md`:
     until the period is over or a later issue lowers the category below its level, so
     tomorrow's risk is not ended at midnight when it becomes today's. A lowered
     category ends it with `forecast_changed`, as for forecasts.
+26. **The triggers show on Home Assistant dashboards through MQTT**, rather than by
+    writing to Home Assistant's API, as a second exception to the one action.

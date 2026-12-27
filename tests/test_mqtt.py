@@ -1,0 +1,380 @@
+"""Publishing the sensors: connecting, changes, lost connections and saying goodbye."""
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from test_sensors import Parts
+
+from stormhook import mqtt
+from stormhook.mqtt import BrokerError, Publisher
+
+STATUS = "stormhook/status"
+TORNADO = "stormhook/trigger/tornado"
+TORNADO_CONFIG = "homeassistant/binary_sensor/stormhook/trigger_tornado/config"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def parts(tmp_path: Path) -> Parts:
+    return Parts(tmp_path)
+
+
+class FakeBroker:
+    """A broker that keeps retained messages, and links that can fail as told."""
+
+    def __init__(self) -> None:
+        """Start up, empty."""
+        self.retained: dict[str, str] = {}
+        self.log: list[tuple[str, str]] = []
+        self.links: list[FakeLink] = []
+        self.refuse: str | None = None
+        # Whether it answers for what is published last, on closing.
+        self.answers = True
+        # Whether the login may publish: a broker takes and drops what it may not.
+        self.allowed = True
+
+    def connect(self) -> FakeLink:
+        link = FakeLink(self)
+        self.links.append(link)
+        return link
+
+    def topics(self) -> list[str]:
+        return [topic for topic, _ in self.log]
+
+
+class FakeLink:
+    def __init__(self, broker: FakeBroker) -> None:
+        """Belong to ``broker``, not yet open."""
+        self.broker = broker
+        self.lost: str | None = None
+        self.closed = False
+        self._heard: list[str] = []
+
+    async def open(self) -> None:
+        if self.broker.refuse is not None:
+            raise BrokerError(self.broker.refuse)
+
+    def listen(self, patterns: tuple[str, ...]) -> None:
+        starts = tuple(p.split("+")[0] for p in patterns if "+" in p)
+        self._heard = [t for t in self.broker.retained if t.startswith(starts)]
+
+    def heard(self) -> list[str]:
+        heard, self._heard = self._heard, []
+        return heard
+
+    async def flush(self) -> None:
+        self.check()
+
+    def publish(self, topic: str, payload: str) -> None:
+        self.check()
+        self.broker.log.append((topic, payload))
+        if not self.broker.allowed:
+            return
+        if payload:
+            self.broker.retained[topic] = payload
+        else:
+            self.broker.retained.pop(topic, None)
+
+    def check(self) -> None:
+        if self.lost is not None:
+            raise BrokerError(self.lost)
+
+    async def confirm(self, topic: str, payload: str) -> None:
+        self.publish(topic, payload)
+        if not self.broker.allowed:
+            raise BrokerError("the broker did not pass on what was published")
+
+    async def close(self) -> bool:
+        self.closed = True
+        return self.broker.answers
+
+
+class Steps:
+    """A sleep that runs one step of the test each time, then stops the publisher."""
+
+    def __init__(self, *steps: Callable[[], None]) -> None:
+        """Run ``steps`` in turn, one for each wait."""
+        self.steps = list(steps)
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        if not self.steps:
+            raise asyncio.CancelledError
+        self.steps.pop(0)()
+
+
+def nothing() -> None:
+    pass
+
+
+async def run(parts: Parts, broker: FakeBroker, *steps: Callable[[], None]) -> Publisher:
+    """Publish until ``steps`` run out, and return the publisher as it was stopped."""
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(*steps))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    return publisher
+
+
+@pytest.mark.anyio
+async def test_everything_is_published_before_the_sensors_are_called_online(
+    parts: Parts,
+) -> None:
+    broker = FakeBroker()
+    await run(parts, broker)
+    configs, states = parts.sensors.configs(), parts.sensors.states()
+    count = len(configs) + len(states)
+    # A kept message from before a restart stays hidden until the new ones are in.
+    assert dict(broker.log[: len(configs)]) == configs
+    assert dict(broker.log[len(configs) : count]) == states
+    assert broker.log[count] == (STATUS, "online")
+
+
+@pytest.mark.anyio
+async def test_only_what_changes_is_published_after_that(parts: Parts) -> None:
+    broker = FakeBroker()
+    marks: list[int] = []
+
+    def mark() -> None:
+        marks.append(len(broker.log))
+
+    def start() -> None:
+        mark()
+        parts.start(parts.alerts, "tornado")
+
+    await run(parts, broker, mark, start, mark, mark)
+    assert marks[0] == marks[1]
+    ((topic, payload),) = broker.log[marks[1] : marks[2]]
+    assert (topic, json.loads(payload)["state"]) == (TORNADO, "ON")
+    assert marks[2] == marks[3]
+
+
+@pytest.mark.anyio
+async def test_a_first_connection_is_logged_since_silence_could_mean_anything(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook.mqtt")
+    await run(parts, FakeBroker(), nothing)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Publishing 3 triggers as sensors to the MQTT broker"
+    ]
+
+
+@pytest.mark.anyio
+async def test_stopping_says_offline_and_closes_the_link(parts: Parts) -> None:
+    broker = FakeBroker()
+    publisher = await run(parts, broker, nothing)
+    assert broker.log[-1] == (STATUS, "offline")
+    assert broker.links[0].closed
+    assert not publisher.connected
+
+
+@pytest.mark.anyio
+async def test_a_lost_link_is_replaced_and_everything_is_published_again(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    seen: list[bool] = []
+    publisher: Publisher
+
+    def lose() -> None:
+        seen.append(publisher.connected)
+        broker.links[-1].lost = "the connection was lost"
+        broker.retained.clear()  # As a broker that keeps nothing across a restart.
+
+    steps = Steps(lose, lambda: seen.append(publisher.connected), nothing)
+    publisher = Publisher(parts.sensors, broker.connect, sleep=steps)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert seen == [True, False]
+    assert len(broker.links) == 2 and broker.links[0].closed
+    assert set(parts.sensors.configs()) <= set(broker.retained)
+    assert steps.waits[1] == mqtt.RETRY_SECONDS
+    assert "MQTT sensors are not being published: the connection was lost" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_broker_that_refuses_is_tried_less_often_and_logged_once(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    broker.refuse = "the broker refused the login"
+    steps = Steps(*[nothing] * 7)
+    publisher = Publisher(parts.sensors, broker.connect, sleep=steps)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    first, longest = mqtt.RETRY_SECONDS, mqtt.RETRY_LONGEST_SECONDS
+    assert steps.waits[:3] == [first, 2 * first, 4 * first]
+    assert steps.waits[-1] == longest == max(steps.waits)
+    assert caplog.text.count("the broker refused the login") == 1
+
+
+@pytest.mark.anyio
+async def test_a_link_that_lasts_is_logged_as_working_and_starts_the_waits_over(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook.mqtt")
+    broker = FakeBroker()
+    broker.refuse = "it could not be reached (TimeoutError)"
+    ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
+
+    def allow() -> None:
+        broker.refuse = None
+
+    def lose() -> None:
+        broker.links[-1].lost = "the connection was lost"
+
+    steps = Steps(nothing, allow, *[nothing] * ticks, lose, nothing)
+    publisher = Publisher(parts.sensors, broker.connect, sleep=steps)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert "works again after 2 failed attempts" in caplog.text
+    assert steps.waits[-2] == mqtt.RETRY_SECONDS
+
+
+@pytest.mark.anyio
+async def test_a_link_that_keeps_dropping_is_not_logged_each_time(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook.mqtt")
+    broker = FakeBroker()
+
+    def lose() -> None:
+        broker.links[-1].lost = "the connection was lost"
+
+    await run(parts, broker, *[lose, nothing] * 4)
+    assert len(broker.links) == 5
+    assert caplog.text.count("the connection was lost") == 1
+    assert "works again" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_everything_is_said_again_now_and_then(parts: Parts) -> None:
+    # So a link that died without a word is noticed, and Home Assistant, which takes a
+    # state not said again for three minutes as gone, does not.
+    broker = FakeBroker()
+    ticks = round(mqtt.STEADY_SECONDS / mqtt.LOOK_SECONDS)
+    await run(parts, broker, *[nothing] * (2 * ticks))
+    assert broker.log.count((STATUS, "online")) == 3
+    assert broker.topics().count(TORNADO) == 3
+    assert broker.topics().count(TORNADO_CONFIG) == 1
+
+
+@pytest.mark.anyio
+async def test_a_login_that_may_not_publish_is_not_called_connected(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    broker.allowed = False
+    seen: list[bool] = []
+    publisher: Publisher
+    publisher = Publisher(
+        parts.sensors,
+        broker.connect,
+        sleep=Steps(lambda: seen.append(publisher.connected), nothing),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert seen == [False]
+    assert "did not pass on what was published" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_removed_triggers_sensor_is_cleared_and_no_one_elses(parts: Parts) -> None:
+    broker = FakeBroker()
+    gone = "homeassistant/binary_sensor/stormhook/trigger_gone/config"
+    other = "homeassistant/binary_sensor/other/trigger_gone/config"
+    broker.retained = {gone: "{}", "stormhook/trigger/gone": "{}", other: "{}"}
+    await run(parts, broker, nothing)
+    assert gone not in broker.retained and "stormhook/trigger/gone" not in broker.retained
+    assert broker.retained[other] == "{}"
+    # Before online, or a trigger that is gone would show its last state for a moment.
+    online = broker.log.index((STATUS, "online"))
+    assert broker.log.index((gone, "")) < online
+    assert broker.log.index(("stormhook/trigger/gone", "")) < online
+    assert TORNADO_CONFIG in broker.retained and TORNADO in broker.retained
+
+
+@pytest.mark.anyio
+async def test_told_to_forget_it_clears_every_sensor_as_it_stops(parts: Parts) -> None:
+    broker = FakeBroker()
+    publisher: Publisher
+
+    def forget() -> None:
+        publisher.forget = True
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(forget))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert broker.retained == {}
+
+
+@pytest.mark.anyio
+async def test_sensors_that_could_not_be_cleared_are_mentioned(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    broker.refuse = "it could not be reached (TimeoutError)"
+    publisher: Publisher
+
+    def forget() -> None:
+        publisher.forget = True
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(forget))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert "could not be removed from the MQTT broker" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_removal_the_broker_did_not_answer_for_is_mentioned(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    publisher: Publisher
+
+    def forget() -> None:
+        publisher.forget = True
+        broker.answers = False
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(forget))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert "could not be removed from the MQTT broker" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_bug_reading_the_states_leaves_them_offline_and_stops_nothing(
+    parts: Parts, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broker = FakeBroker()
+    broken = [False]
+    states = parts.sensors.states
+
+    def reading() -> dict[str, str]:
+        if broken[0]:
+            raise RuntimeError("text that could quote anything")
+        return states()
+
+    monkeypatch.setattr(parts.sensors, "states", reading)
+    during: list[str] = []
+
+    def breaks() -> None:
+        broken[0] = True
+
+    def look() -> None:
+        during.append(broker.retained[STATUS])
+        broken[0] = False
+
+    await run(parts, broker, breaks, look, nothing)
+    assert during == ["offline"]
+    assert len(broker.links) == 2
+    assert "RuntimeError" in caplog.text and "quote anything" not in caplog.text

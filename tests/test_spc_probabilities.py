@@ -980,3 +980,60 @@ def test_the_service_reads_the_outlook_for_a_probability_trigger_alone(data_dir:
     service = make_service(config.load(data_dir), data_dir)
     assert service is not None
     assert [s.source for s in service.sources] == ["nws.alerts"]
+
+
+@pytest.mark.anyio
+async def test_a_hazard_is_current_on_its_own_reads_and_not_the_outlooks(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    settings = edited(
+        data_dir,
+        "require_conditional_intensity = false\n",
+        """require_conditional_intensity = false
+
+[[triggers]]
+id = "enhanced"
+name = "Enhanced tomorrow"
+target = "ha-prep"
+report = ["started"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"
+at_least = "ENH"
+""",
+    )
+    tornado, categorical = settings.config.triggers
+    service = Service(
+        settings, data_dir, clock=lambda: NOW, monotonic=lambda: ticks[0], callback_key=b"k" * 32
+    )
+    spc = Failing(every_file(), {"day2otlk_cigtorn"})
+    poller = SpcOutlookPoller(
+        settings,
+        data_dir,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(spc)),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+    seen = []
+
+    def now_current() -> tuple[bool, bool]:
+        return poller.current(categorical), poller.current(tornado)
+
+    seen.append(now_current())
+    await poller.poll_once()
+    # The outlook is read; the tornado files are not, so nothing is known of them yet.
+    seen.append(now_current())
+    spc.failing.clear()
+    await poller.poll_once()
+    seen.append(now_current())
+    spc.failing.add("day2otlk_cigtorn")
+    ticks[0] = 121 * 60.0
+    await poller.poll_once()
+    # The tornado figures have gone stale; the outlook was read just now.
+    seen.append(now_current())
+    ticks[0] = 300 * 60.0
+    seen.append(now_current())
+    await poller.aclose()
+    assert seen == [(False, False), (True, False), (True, True), (True, False), (False, False)]

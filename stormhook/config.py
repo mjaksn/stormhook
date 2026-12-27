@@ -1,8 +1,8 @@
 """The configuration: two TOML files the UI owns, read, validated and written back.
 
 ``config.toml`` holds nothing secret or personal and is safe to back up or share.
-``secrets.toml`` holds target URLs, SMTP credentials, the contact and email addresses,
-the location and the settings UI's password hash. Each setting lives in exactly one of
+``secrets.toml`` holds target URLs, SMTP and MQTT credentials, the contact and email
+addresses, the location and the settings UI's password hash. Each setting lives in exactly one of
 them, so a key in the wrong file is an error rather than something to merge.
 
 The two files are written one after the other, so a crash can leave them out of step.
@@ -115,6 +115,60 @@ class SmtpServer(_Model):
     smtp_host: Annotated[str, StringConstraints(min_length=1)]
     smtp_port: int = Field(default=587, ge=1, le=65_535)
     security: Literal["starttls", "tls", "none"] = "starttls"
+
+
+# One word of a topic. Lower case, as it is also the sensors' ids in Home Assistant.
+_TOPIC = r"[a-z0-9][a-z0-9_-]{0,62}"
+# One or more levels, none of them a wildcard.
+_PREFIX = r"[A-Za-z0-9_-]{1,63}(?:/[A-Za-z0-9_-]{1,63}){0,3}"
+
+
+class MqttBroker(_Model):
+    """The broker the triggers are published to as Home Assistant sensors.
+
+    The login is in ``secrets.toml``. ``topic`` is the first level of every topic
+    stormhook publishes to, and names its device in Home Assistant, so two copies on one
+    broker need different ones. ``discovery_prefix`` is where Home Assistant looks for
+    new devices.
+    """
+
+    host: Annotated[str, StringConstraints(max_length=253)]
+    port: int = Field(default=1883, ge=1, le=65_535)
+    security: Literal["none", "tls"] = "none"
+    topic: str = "stormhook"
+    discovery_prefix: str = "homeassistant"
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, value: str) -> str:
+        # One colon is a port written with the host; an IPv6 address has at least two.
+        if not re.fullmatch(r"[^\s\x00-\x1f\x7f/@]+", value) or value.count(":") == 1:
+            raise ValueError("must be a host name or address alone, with no scheme or port")
+        return value
+
+    @field_validator("topic")
+    @classmethod
+    def _topic(cls, value: str) -> str:
+        if not re.fullmatch(_TOPIC, value):
+            raise ValueError(
+                "must be one word of up to 63 lower case letters, digits, hyphens and underscores"
+            )
+        return value
+
+    @field_validator("discovery_prefix")
+    @classmethod
+    def _discovery_prefix(cls, value: str) -> str:
+        if not re.fullmatch(_PREFIX, value):
+            raise ValueError("must be letters, digits, hyphens and underscores, between slashes")
+        return value
+
+    @model_validator(mode="after")
+    def _own_topic(self) -> Self:
+        # Home Assistant says its own status on homeassistant/status unless told
+        # otherwise, and other devices act on it.
+        if self.topic in ("homeassistant", self.discovery_prefix.split("/")[0]):
+            raise ValueError("topic must not be Home Assistant's own")
+        return self
 
 
 class Units(_Model):
@@ -262,6 +316,7 @@ class Config(_Model):
 
     callbacks: Callbacks = Field(default_factory=Callbacks)
     email: SmtpServer | None = None
+    mqtt: MqttBroker | None = None
     units: Units = Field(default_factory=Units)
     staleness: Staleness = Field(default_factory=Staleness)
     targets: list[Target] = Field(default_factory=list)
@@ -330,6 +385,21 @@ class EmailAccount(_Model):
         return self
 
 
+class MqttLogin(_Model):
+    """The account stormhook signs in to the MQTT broker with."""
+
+    username: Annotated[str, StringConstraints(min_length=1)] | None = Field(
+        default=None, repr=False
+    )
+    password: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _login(self) -> Self:
+        if (self.username is None) != (self.password is None):
+            raise ValueError("username and password go together: set both or neither")
+        return self
+
+
 class TargetSecret(_Model):
     """A target's URL. For Home Assistant the webhook id in it is the whole of its key."""
 
@@ -354,6 +424,7 @@ class Secrets(_Model):
     location: Location | None = None
     contact: Contact | None = None
     email: EmailAccount | None = None
+    mqtt: MqttLogin | None = None
     targets: dict[Id, TargetSecret] = Field(default_factory=dict)
     ui: UiLogin | None = None
 

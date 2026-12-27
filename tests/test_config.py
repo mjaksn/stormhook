@@ -503,3 +503,91 @@ def test_a_contact_address_must_be_ascii(tmp_path: Path) -> None:
 def test_a_contact_address_with_a_control_character_is_refused(tmp_path: Path, bad: str) -> None:
     text = SECRETS_TOML.replace('email = "someone@example.com"', f'email = "{bad}"', 1)
     assert "contact.email" in str(error_for(write(tmp_path, secrets_text=text)))
+
+
+# The MQTT broker
+
+
+def mqtt_config(**changed: object) -> dict[str, object]:
+    return {"mqtt": {"host": "192.0.2.30", **changed}}
+
+
+def test_a_broker_needs_only_its_host() -> None:
+    broker = config.parse_config(mqtt_config()).mqtt
+    assert broker is not None
+    assert (broker.host, broker.port, broker.security) == ("192.0.2.30", 1883, "none")
+    assert (broker.topic, broker.discovery_prefix) == ("stormhook", "homeassistant")
+    assert config.parse_config({}).mqtt is None
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["", "mqtt://broker", "broker:1883", "user@broker", "bro ker", "broker/x", "bro\nker"],
+)
+def test_a_broker_host_is_a_name_or_address_alone(host: str) -> None:
+    with pytest.raises(ConfigError, match=r"mqtt\.host"):
+        config.parse_config(mqtt_config(host=host))
+
+
+@pytest.mark.parametrize("host", ["core-mosquitto", "broker.example.com", "2001:db8::30"])
+def test_a_broker_host_can_be_a_name_or_either_kind_of_address(host: str) -> None:
+    broker = config.parse_config(mqtt_config(host=host)).mqtt
+    assert broker is not None and broker.host == host
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        # A wildcard, another level or a space would publish somewhere unexpected.
+        ("topic", "storm/hook"),
+        ("topic", "storm#"),
+        ("topic", "+"),
+        ("topic", ""),
+        ("topic", "Storm hook"),
+        ("topic", "storm\n"),
+        ("discovery_prefix", "home/#"),
+        ("discovery_prefix", "/homeassistant"),
+        ("discovery_prefix", ""),
+        ("discovery_prefix", "homeassistant\n"),
+        ("security", "starttls"),
+        ("port", 0),
+    ],
+)
+def test_a_broker_setting_that_would_misplace_the_sensors_is_refused(
+    field: str, value: object
+) -> None:
+    with pytest.raises(ConfigError, match=rf"mqtt\.{field}"):
+        config.parse_config(mqtt_config(**{field: value}))
+
+
+def test_a_broker_login_is_kept_out_of_reprs_and_survives_a_save(tmp_path: Path) -> None:
+    settings = config.Settings(
+        config.parse_config(mqtt_config()),
+        config.parse_secrets({"mqtt": {"username": "storm-user", "password": "broker-secret"}}),
+    )
+    assert "storm-user" not in repr(settings) and "broker-secret" not in repr(settings)
+    config.save(tmp_path, settings)
+    loaded = config.load(tmp_path)
+    assert loaded == settings
+    assert "broker-secret" not in (tmp_path / config.CONFIG_FILE).read_text(encoding="utf-8")
+
+
+def test_a_broker_login_needs_both_halves() -> None:
+    for half in ({"username": "storm-user"}, {"password": "broker-secret"}):
+        with pytest.raises(ConfigError, match="set both or neither") as e:
+            config.parse_secrets({"mqtt": half})
+        assert "storm-user" not in str(e.value) and "broker-secret" not in str(e.value)
+
+
+def test_a_broker_without_a_login_section_has_none() -> None:
+    assert config.parse_secrets({}).mqtt is None
+
+
+@pytest.mark.parametrize(
+    "names",
+    [{"topic": "homeassistant"}, {"topic": "ha", "discovery_prefix": "ha/found"}],
+)
+def test_a_topic_cannot_be_home_assistants_own(names: dict[str, str]) -> None:
+    # <topic>/status would be the one Home Assistant says its own status on.
+    with pytest.raises(ConfigError, match="topic must not be Home Assistant's own"):
+        config.parse_config(mqtt_config(**names))

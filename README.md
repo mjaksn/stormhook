@@ -44,7 +44,8 @@ payload.
    as its last step to confirm that it ran.
 
 That request is the only thing stormhook does about the weather. Lights, speakers, phone
-notifications and reminders are up to whatever receives it.
+notifications and reminders are up to whatever receives it. If you use MQTT, stormhook
+can also show each trigger as a sensor on your Home Assistant dashboards.
 
 ## What a trigger can watch
 
@@ -99,8 +100,8 @@ It takes a moment to start, so run the last line again if it prints nothing. The
 4. Use **Send a test** on the triggers page to try it.
 
 The [setup guide](https://github.com/mjaksn/stormhook/blob/main/docs/setup.md) goes
-through each step in more detail, with Home Assistant automations to copy, setup by hand
-from the files in [`examples/`](https://github.com/mjaksn/stormhook/tree/main/examples),
+through each step in more detail, with Home Assistant automations to copy, dashboard
+sensors, setup by hand from the files in [`examples/`](https://github.com/mjaksn/stormhook/tree/main/examples),
 and how to upgrade.
 
 ### Other ways to run it
@@ -146,8 +147,9 @@ or unhealthy:
 | 503 | `polling stopped` | polling ended, and stormhook exits with an error so that Docker can start it again |
 
 Once sources are polled, it also counts failed deliveries, missed callbacks and, with
-email set up, failed emails since the start. The counts do not change the status. The
-limits are on the settings page.
+email set up, failed emails since the start, and with an MQTT broker set,
+`mqtt_connected` says whether the sensors are being published. None of these changes the
+status. The limits are on the settings page.
 
 **The clock.** A Raspberry Pi's clock can be wrong until it has synced over the network.
 While it is more than five minutes off the time the weather servers give, stormhook goes
@@ -161,7 +163,7 @@ Everything is in the data directory: `/data` in the container, and otherwise the
 | File | Holds |
 | --- | --- |
 | `config.toml` | the triggers, the targets' names and other settings; nothing secret, so it is safe to share |
-| `secrets.toml` | the location, webhook URLs, contact and email addresses, email login and the password's hash |
+| `secrets.toml` | the location, webhook URLs, contact and email addresses, email and MQTT logins and the password's hash |
 | `nws-alerts`, `nws-forecast`, `spc-outlook` and `spc-md`, each as `.json` and `.point` | what each source is tracking with the deliveries not yet made, and the location that was kept for |
 | `callback.key`, `callbacks.json` | the key callback URLs are made with, and the callbacks still awaited |
 | `history.json` | the newest delivery outcomes |
