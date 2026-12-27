@@ -55,7 +55,9 @@ link shows it in a dialog with Copy and Close. No other source is read. `docs/se
 walks through a Raspberry Pi install with Home Assistant, from the example files in
 `examples/`, which `tests/test_examples.py` keeps loadable, or with the two Home
 Assistant blueprints in `blueprints/`, whose wording `tests/test_blueprints.py` renders
-from the test payloads. The research round is recorded in `docs/research/`. The
+from the test payloads. `home-assistant/` makes a Home Assistant app of the published
+image, and `stormhook/home_assistant.py` is what the code does differently there. The
+research round is recorded in `docs/research/`. The
 decisions below are the design that 0.1.0 was built to. Where one is not built yet, as with the `speed` and `length` units, which are saved
 but not yet used, it still says what is to be built. The Commands section covers what
 was run.
@@ -373,6 +375,39 @@ Two collisions to keep straight:
   other session out. Five wrong passwords or setup codes from one address make it
   wait, doubling up to 15 minutes. The UI serves plain HTTP, like the rest of
   stormhook, so on a network that is not trusted it belongs behind a TLS proxy.
+- **The Home Assistant app is the one place without that password.** Home Assistant signs
+  people in and shows an app's pages through its own proxy, which always asks from
+  172.30.32.2. With `--home-assistant` the setup, login and password pages do not exist,
+  and everything but `/health` and `/callbacks/` answers that address alone, going by the
+  connection and never by a header, so uvicorn's reading of proxy headers is off. Those
+  pages are for Home Assistant's administrators, which is checked twice. The Supervisor
+  refuses every request made for anyone else, from 2026.10.2 on, because
+  `home-assistant/config.yaml` sets `panel_admin`. stormhook refuses a request from the
+  proxy unless its one `X-Remote-User-Groups` header names `system-admin`, which the
+  Supervisor sends from 2026.10.4 on, for the owner too. That version is also the first to
+  take off such a header a request brought, so the app needs it: with an older one the
+  pages open for nobody, and a header made by hand would pass. `config.yaml` can require a
+  version of Home Assistant but not of its Supervisor, so `SECURITY.md` and the app's
+  `DOCS.md` ask for it. The proxy says in `X-Forwarded-Prefix` which path the pages are
+  under; every link, redirect and cookie carries it. That header can be trusted from Home
+  Assistant 2026.12 on, which `home-assistant/config.yaml` therefore requires. Home
+  Assistant puts `no-referrer` on every page, so a browser posts each form with
+  `Origin: null`: there the CSRF token decides, with `Sec-Fetch-Site` where a browser
+  sends it. Any other `Origin` still has to be Home Assistant's. The pages may be framed
+  by the same site and no other.
+- **The app is the published image, started another way.** `home-assistant/Dockerfile`
+  adds only a start script, which begins as root because Home Assistant makes `/data` for
+  root, hands it to the service's user and gives root up for good. The app asks for
+  no access to Home Assistant's own API, which would be an administrator's: it asks the
+  Supervisor for the MQTT broker, when somebody presses the button for it, and nothing
+  else. Home Assistant means to replace the token it asks with by a socket only root can
+  open, so nothing but that button may ever depend on it. The app's own health check
+  replaces the image's and asks only whether the port answers, since a restart for a stale
+  source would lose the failure email that reports it. There has to be one: Home
+  Assistant waits for a check to pass before it opens the pages, and takes `HEALTHCHECK
+  NONE` for one that never does. Settings copied
+  from another stormhook are taken in at a start only while nothing is set, without the
+  password, the callback address and the MQTT broker, which belong to the other one.
 - **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host,
   port and the last four characters of the webhook id) and the SMTP and MQTT passwords
   not at all.
@@ -508,11 +543,13 @@ both change with ordinary work, and CI shows the current result.
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Distributions | `python scripts/build_dists.py`, after installing `requirements-build.lock` | on 2026-12-23, the sdist and the wheel built from it; the wheel installed with `requirements.lock` in a fresh environment ran `stormhook --version` from outside the checkout, with its templates and static files |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
+| Home Assistant app | `docker build --build-arg STORMHOOK=stormhook --build-arg BUILD_VERSION=latest -t stormhook-home-assistant home-assistant`, after the image | on 2026-12-27, run as Home Assistant runs it (its network, a `/data` made by root, without the four capabilities it is about to stop giving): stormhook ran as its own user with none, its pages worked through Home Assistant 2026.12.3's own proxy code, and it stopped with exit code 0 |
 
 CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lint, the
-test matrix on Ubuntu and Windows, the image probe, a build and install of the wheel,
-and a rehearsal of the release's image build with nothing pushed, all summarised by one
-job named `gate`, which is the only check the ruleset on `main` should require.
+test matrix on Ubuntu and Windows, the image and Home Assistant app probes, a build and
+install of the wheel, and a rehearsal of the release's image build with nothing pushed,
+all summarised by one job named `gate`, which is the only check the ruleset on `main`
+should require.
 
 A release is cut by bumping the version in `pyproject.toml` and
 `stormhook/__init__.py` together, adding its entry to `CHANGELOG.md` as
@@ -530,6 +567,25 @@ reports that version, and then creates the GitHub release with that version's
 `CHANGELOG.md` section as its notes. CI builds and installs the wheel and rehearses
 the image build on every pull request, so the release path is exercised before a tag
 needs it.
+
+The Home Assistant app has the version of the image inside it, named in
+`home-assistant/config.yaml`. Home Assistant offers whatever version that file on main
+names, and pulls the image with that tag, so it moves in a pull request of its own after
+the image is out.
+
+Nobody can install the app yet, whatever version of stormhook is out. What is left, in
+this order:
+
+1. `mjaksn/workflows` can publish only one image for a repository. Let it publish a
+   second, and have `release.yml` publish `ghcr.io/mjaksn/stormhook-home-assistant` for
+   amd64 and arm64 after the image it is built on.
+2. Release a version. A new GHCR package is private, and Home Assistant cannot pull it:
+   make it public.
+3. In one pull request, name that version in `home-assistant/config.yaml`, add
+   `repository.yaml` at the root, without which Home Assistant does not list the app, and
+   take out what says that the app cannot be installed yet: `README.md`, `docs/setup.md`,
+   `home-assistant/DOCS.md`, `home-assistant/CHANGELOG.md`, the comment in
+   `home-assistant/config.yaml` and this list.
 
 For Python packages, Dependabot reads `pyproject.toml` and not the `.lock` files, so it
 proposes bumps for the direct runtime dependencies only. It also proposes bumps for the

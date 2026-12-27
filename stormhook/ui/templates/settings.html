@@ -13,7 +13,7 @@
 <section>
   <h2>Location and contact</h2>
   <p class="hint">The point stormhook watches, usually your home. It is kept in secrets.toml and never sent to a target. The contact address goes to the NWS API only, which asks for one; no source is polled without it.</p>
-  <form method="post" action="/settings/location" class="stack">
+  <form method="post" action="{{ root }}/settings/location" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="row">
       <label>Latitude <input name="latitude" inputmode="decimal" value="{{ v('latitude', location.latitude if location else '') }}"></label>
@@ -27,7 +27,7 @@
 <section>
   <h2>Failure email</h2>
   <p class="hint">Where stormhook reports its own failures: a stale source, a callback that did not come or reported a failure, or a failed delivery for a trigger that expects a callback.</p>
-  <form method="post" action="/settings/email" class="stack">
+  <form method="post" action="{{ root }}/settings/email" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="row">
       <label>SMTP server <input name="smtp_host" value="{{ v('smtp_host', cfg.email.smtp_host if cfg.email else '') }}"></label>
@@ -48,10 +48,10 @@
       <label>Username <input name="username" autocomplete="off" value="{{ v('username', account.username if account and account.username else '') }}"></label>
       <label>Password <input type="password" name="password" autocomplete="new-password" placeholder="{{ 'Saved; leave blank to keep it' if has_password else '' }}"></label>
     </div>
-    <p class="hint">Leave the username blank for a server that needs no login. Send a test email tries the saved settings, so save any change first; <code>stormhook --test-email</code> does the same from the command line.</p>
+    <p class="hint">Leave the username blank for a server that needs no login. Send a test email tries the saved settings, so save any change first{% if not in_app %}; <code>stormhook --test-email</code> does the same from the command line{% endif %}.</p>
     <div class="actions">
       <button type="submit">Save email</button>
-      {% if cfg.email and account %}<button type="button" class="secondary" hx-post="/settings/email/test" hx-params="csrf" hx-target="#email-test" hx-swap="innerHTML">Send a test email</button><span id="email-test"></span>{% endif %}
+      {% if cfg.email and account %}<button type="button" class="secondary" hx-post="{{ root }}/settings/email/test" hx-params="csrf" hx-target="#email-test" hx-swap="innerHTML">Send a test email</button><span id="email-test"></span>{% endif %}
       {% if cfg.email or account %}<button type="submit" name="off" value="1" class="secondary">Turn email off</button>{% endif %}
     </div>
   </form>
@@ -60,7 +60,16 @@
 <section>
   <h2>Home Assistant sensors (MQTT)</h2>
   <p class="hint">Optional. Shows each trigger as an on or off sensor in Home Assistant, for dashboards, through the MQTT broker Home Assistant uses. Webhooks go out with or without it. The sensors hold what a webhook does, except an alert's long texts, and anyone who can sign in to the broker can read them.</p>
-  <form method="post" action="/settings/mqtt" class="stack">
+  {% if in_app %}
+  <form method="post" action="{{ root }}/settings/mqtt/home-assistant" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p class="hint">With the Mosquitto broker app, Home Assistant gives stormhook the address and login itself. Press this again if that login ever changes. For any other broker, fill in the form below.</p>
+    <div class="actions">
+      <button type="submit">Use Home Assistant's broker</button>
+    </div>
+  </form>
+  {% endif %}
+  <form method="post" action="{{ root }}/settings/mqtt" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="row">
       <label>Broker <input name="mqtt_host" placeholder="192.0.2.20" value="{{ v('mqtt_host', cfg.mqtt.host if cfg.mqtt else '') }}"></label>
@@ -92,10 +101,10 @@
 
 <section>
   <h2>Callbacks, units and staleness</h2>
-  <form method="post" action="/settings/general" class="stack">
+  <form method="post" action="{{ root }}/settings/general" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Address receivers call back to <input name="base_url" placeholder="http://192.0.2.10:5002" value="{{ v('base_url', cfg.callbacks.base_url or '') }}"></label>
-    <p class="hint">How Home Assistant reaches stormhook, as scheme, host and port. Needed by any trigger that expects a callback.</p>
+    <p class="hint">How Home Assistant reaches stormhook, as scheme, host and port. Needed by any trigger that expects a callback.{% if in_app %} Leave it blank for the app's own address, which Home Assistant reaches without any port open on your network.{% endif %}</p>
     <label>Callback timeout, in seconds <input name="timeout_seconds" inputmode="numeric" value="{{ v('timeout_seconds', cfg.callbacks.timeout_seconds) }}"></label>
     <div class="row">
       <label>Temperature

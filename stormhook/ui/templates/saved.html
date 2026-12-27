@@ -3,8 +3,8 @@
 {% block main %}
 <h1>Saved</h1>
 {% if boot %}
-<p id="restart" data-boot="{{ boot }}" data-next="{{ next }}">stormhook is starting again with the new settings. This page moves on by itself in a moment.</p>
-<script src="/static/restart.js" defer></script>
+<p id="restart" data-boot="{{ boot }}" data-boot-url="{{ root }}/ui/boot" data-next="{{ next }}">stormhook is starting again with the new settings. This page moves on by itself in a moment.</p>
+<script src="{{ root }}/static/restart.js" defer></script>
 {% else %}
 <p>The new settings are saved.</p>
 {% endif %}

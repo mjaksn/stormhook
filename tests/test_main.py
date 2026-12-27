@@ -6,10 +6,13 @@ import time
 from pathlib import Path
 
 import pytest
+import uvicorn
 
 from stormhook import config, mqtt
 from stormhook.__main__ import load_settings, make_service
+from stormhook.home_assistant import main as prepare
 from stormhook.poller import AlertsPoller
+from stormhook.ui import UiContext
 
 # Invented, like everything in the configuration tests.
 WEBHOOK_ID = "stormhook-test-3f6a9d2e7b1c4085"
@@ -181,7 +184,7 @@ events = ["Tornado Warning"]
 """
 
 
-def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> dict[str, object]:
     import stormhook.__main__ as entry
     from stormhook.app import create_app as real_create_app
 
@@ -193,6 +196,7 @@ def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
 
     class Server:
         def __init__(self, server_config: object) -> None:
+            seen["server"] = server_config
             self.should_exit = False
             self.started = True
 
@@ -201,7 +205,7 @@ def _serve_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, ob
 
     monkeypatch.setattr("stormhook.__main__.create_app", capture)
     monkeypatch.setattr("uvicorn.Server", Server)
-    entry.main(["--data-dir", str(tmp_path)])
+    entry.main(["--data-dir", str(tmp_path), *args])
     return seen
 
 
@@ -352,3 +356,59 @@ def test_the_sensors_sign_in_with_the_saved_login(
     assert service is not None and service.publisher is not None
     service.publisher._connect()
     assert made == [(settings.config.mqtt, settings.secrets.mqtt, "stormhook/status")]
+
+
+# The Home Assistant app
+
+
+def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="stormhook")
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+    monkeypatch.setattr("socket.gethostname", lambda: "a1b2c3d4-stormhook")
+    seen = _serve_once(tmp_path, monkeypatch, "--home-assistant")
+    ui = seen["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is not None
+    assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
+    assert ui.setup.code is None
+    assert "setup code" not in caplog.text
+    assert "made-up-supervisor-token" not in caplog.text
+    # Which address a request comes from is what keeps the pages private, so uvicorn
+    # must not take another from a header.
+    server = seen["server"]
+    assert isinstance(server, uvicorn.Config)
+    assert server.proxy_headers is False
+
+
+def test_the_app_calls_its_own_the_address_its_first_run_filled_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # start.sh runs the two one after the other and gives neither a port. Copied settings
+    # are taken in only while the address saved is the one the app calls its own.
+    monkeypatch.setattr("socket.gethostname", lambda: "a1b2c3d4-stormhook")
+    monkeypatch.setattr("sys.argv", ["stormhook", str(tmp_path / "nothing-shared"), str(tmp_path)])
+    prepare()
+    filled = config.load(tmp_path).config.callbacks.base_url
+    ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is not None
+    assert filled == ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
+
+
+def test_anywhere_else_there_is_a_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+    seen = _serve_once(tmp_path, monkeypatch)
+    ui = seen["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is None
+    assert ui.setup.code is not None
+
+
+def test_the_app_runs_without_its_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Home Assistant means to stop giving it. The weather does not depend on it.
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
+    assert isinstance(ui, UiContext)
+    assert ui.home_assistant is not None

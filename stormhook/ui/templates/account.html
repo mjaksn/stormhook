@@ -4,7 +4,7 @@
 <h1>Change the password</h1>
 <p>Changing it signs out every other browser.</p>
 {% if problem %}<p class="problem" role="alert">{{ problem }}</p>{% endif %}
-<form method="post" action="/account" class="stack">
+<form method="post" action="{{ root }}/account" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
   <label>New password <input type="password" name="password" autocomplete="new-password" minlength="10" required></label>

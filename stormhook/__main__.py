@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import logging
+import os
 import secrets
 import sys
 from datetime import UTC, datetime
@@ -10,10 +11,20 @@ from pathlib import Path
 
 import uvicorn
 
-from stormhook import __version__, config, forecast_poller, mail, md_poller, mqtt, spc_poller
+from stormhook import (
+    DEFAULT_PORT,
+    __version__,
+    config,
+    forecast_poller,
+    mail,
+    md_poller,
+    mqtt,
+    spc_poller,
+)
 from stormhook.app import create_app, redact_access_log
 from stormhook.callbacks import CallbackKeyError, load_key
 from stormhook.forecast_poller import ForecastPoller
+from stormhook.home_assistant import HomeAssistant, own_address
 from stormhook.md_poller import SpcMdPoller
 from stormhook.poller import AlertsPoller
 from stormhook.sensors import Sensors
@@ -22,9 +33,6 @@ from stormhook.spc_poller import SpcOutlookPoller
 from stormhook.storage import remove_stale
 from stormhook.ui import SetupState, UiContext
 from stormhook.ui.auth import Throttle, new_setup_code, session_key
-
-# Not 5001, which readerboard uses and which is likely to be on the same Pi.
-DEFAULT_PORT = 5002
 
 log = logging.getLogger("stormhook")
 
@@ -62,6 +70,12 @@ def build_parser() -> argparse.ArgumentParser:
             "state, none of which need exist yet (default: the current directory; the "
             "container uses /data)"
         ),
+    )
+    parser.add_argument(
+        "--home-assistant",
+        action="store_true",
+        help="run as the Home Assistant app, where the settings pages ask for no password and "
+        "answer only Home Assistant's proxy, for an administrator",
     )
     parser.add_argument(
         "--test-email",
@@ -135,10 +149,15 @@ def main(argv: list[str] | None = None) -> None:
     except CallbackKeyError as e:
         # The message names the file, never a key.
         sys.exit(f"stormhook: {e}")
+    home_assistant = None
+    if args.home_assistant:
+        home_assistant = HomeAssistant(
+            os.environ.get("SUPERVISOR_TOKEN"), address=own_address(args.port)
+        )
     setup = SetupState()
     throttle = Throttle()
     while True:
-        if not serve(args, settings, key, setup, throttle):
+        if not serve(args, settings, key, setup, throttle, home_assistant):
             return
         log.info("Starting again with the saved settings")
         try:
@@ -153,6 +172,7 @@ def serve(
     key: bytes,
     setup: SetupState,
     throttle: Throttle,
+    home_assistant: HomeAssistant | None = None,
 ) -> bool:
     """Serve until stopped; return True if the settings UI asked to start again."""
     stopped = False
@@ -185,7 +205,7 @@ def serve(
     except CallbackKeyError as e:
         # The message names the file, never a key.
         sys.exit(f"stormhook: {e}")
-    if settings.secrets.ui is None:
+    if settings.secrets.ui is None and home_assistant is None:
         if setup.code is None:
             setup.code = new_setup_code()
         # The code is what lets the first password be set: whoever can read this log
@@ -206,9 +226,19 @@ def serve(
         boot=secrets.token_urlsafe(8),
         service=service,
         throttle=throttle,
+        home_assistant=home_assistant,
     )
     app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui)
-    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=args.host,
+            port=args.port,
+            # In the Home Assistant app the pages answer by the address a request comes
+            # from, which no header may change.
+            proxy_headers=home_assistant is None,
+        )
+    )
     # After the Config, which sets up uvicorn's loggers.
     redact_access_log()
     # uvicorn.run catches this after its graceful shutdown; Server.run does not.

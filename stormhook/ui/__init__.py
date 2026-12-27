@@ -1,5 +1,8 @@
 """The settings UI: server-rendered pages behind a password, with htmx for live parts.
 
+In the Home Assistant app there is no password: Home Assistant signs people in, and only
+its proxy reaches the pages, for an administrator (:mod:`stormhook.home_assistant`).
+
 :func:`mount` adds the pages to the application. They read both configuration files
 from disk on every request and write them back whole through
 :func:`stormhook.config.save`; a save that changes what is polled or delivered then
@@ -17,6 +20,7 @@ from typing import TYPE_CHECKING
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from stormhook.history import History
+from stormhook.home_assistant import HomeAssistant, OnlyHomeAssistant
 from stormhook.ui.auth import Throttle
 from stormhook.ui.email_test import EmailTest
 from stormhook.ui.probes import Probes
@@ -45,6 +49,8 @@ class UiContext:
     ``restart`` asks the process to start again with the saved settings. ``boot``
     names this start, so a page waiting for a restart can tell it happened.
     ``service`` is what is polling, if anything, for the status and history pages.
+    ``home_assistant`` is set when this is the Home Assistant app, where the pages have
+    no password of their own.
     """
 
     data_dir: Path
@@ -56,6 +62,7 @@ class UiContext:
     throttle: Throttle = field(default_factory=Throttle)
     probes: Probes = field(default_factory=Probes)
     email_test: EmailTest = field(default_factory=EmailTest)
+    home_assistant: HomeAssistant | None = None
     # One save at a time, since each reads both files, changes them and writes them
     # back; at most two password checks, since each takes 16 MiB; and at most two
     # reads of the files for pages, since each takes a thread the pollers share. All
@@ -79,9 +86,14 @@ def mount(app: FastAPI, ui: UiContext) -> None:
     """Add the UI's pages and its static files to ``app``."""
     from fastapi.staticfiles import StaticFiles
 
-    from stormhook.ui.routes import error_page, router
+    from stormhook.ui.routes import app_router, error_page, password_router, router
 
     app.state.ui = ui
     app.include_router(router)
+    if ui.home_assistant is None:
+        app.include_router(password_router)
+    else:
+        app.include_router(app_router)
+        app.add_middleware(OnlyHomeAssistant)
     app.add_exception_handler(StarletteHTTPException, error_page)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")

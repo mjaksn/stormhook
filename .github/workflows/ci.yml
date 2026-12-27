@@ -108,6 +108,62 @@ jobs:
             echo "::error::the container is running as $who, not stormhook"
             exit 1
           }
+      - name: the Home Assistant app on top of it, started as Home Assistant starts it
+        # The default builder, because it is the one that can see stormhook:ci. The
+        # network is Home Assistant's own, since the pages answer one address on it, and
+        # there only where Home Assistant says an administrator is asking.
+        # It leads nowhere else, so nothing is fetched or sent. /data belongs to root, and
+        # the settings to take in are the examples.
+        run: |
+          docker buildx build --builder default --load --tag app:ci \
+            --build-arg STORMHOOK=stormhook --build-arg BUILD_VERSION=ci home-assistant
+          docker network create --internal --subnet 172.30.32.0/23 hassio
+          app="$(mktemp --directory)"
+          sudo install --directory --owner root --mode 0755 "$app/data" "$app/config"
+          sudo install --owner root --mode 0600 examples/config.toml "$app/config/config.toml"
+          sudo install --owner root --mode 0600 examples/secrets.example.toml \
+            "$app/config/secrets.toml"
+          docker run --detach --name app --init --network hassio --ip 172.30.33.1 \
+            --cap-drop NET_RAW --cap-drop MKNOD --cap-drop AUDIT_WRITE --cap-drop SETFCAP \
+            --security-opt no-new-privileges --env SUPERVISOR_TOKEN=made-up \
+            --volume "$app/data:/data" --volume "$app/config:/config" app:ci
+          ask() {
+            docker run --rm --network hassio --ip "$1" --entrypoint python stormhook:ci -c '
+          import sys, urllib.error, urllib.request
+          asked = urllib.request.Request(sys.argv[1], headers={"X-Remote-User-Groups": sys.argv[2]})
+          try:
+              print(urllib.request.urlopen(asked, timeout=5).status)
+          except urllib.error.HTTPError as e:
+              print(e.code)
+          except OSError:
+              print("none")' "http://172.30.33.1:5002$2" "$3"
+          }
+          for attempt in $(seq 1 30); do
+            proxy="$(ask 172.30.32.2 /settings system-admin)"
+            [ "$proxy" = "none" ] || break
+            sleep 1
+          done
+          # Home Assistant opens the pages only once the app's own check has passed.
+          for attempt in $(seq 1 15); do
+            health="$(docker inspect --format '{{.State.Health.Status}}' app)"
+            [ "$health" = "starting" ] || break
+            sleep 1
+          done
+          docker logs app
+          user="$(ask 172.30.32.2 /settings system-users)"
+          other="$(ask 172.30.33.7 /settings system-admin)"
+          left="$(ls "$app/config")"
+          who="$(docker top app -o pid,uid,args | awk '/home-assistant --host/ {print $2; exit}')"
+          docker stop app
+          code="$(docker inspect --format '{{.State.ExitCode}}' app)"
+          echo "proxy $proxy, a user $user, others $other, health $health, left behind [$left], uid $who, exit $code"
+          [ "$health" = "healthy" ] || { echo "::error::its health check does not pass"; exit 1; }
+          [ "$proxy" = "200" ] || { echo "::error::Home Assistant cannot open the pages"; exit 1; }
+          [ "$user" = "403" ] || { echo "::error::the pages open for any user"; exit 1; }
+          [ "$other" = "403" ] || { echo "::error::the pages answer others too"; exit 1; }
+          [ -z "$left" ] || { echo "::error::the copied settings were not taken in"; exit 1; }
+          [ "$who" = "10001" ] || { echo "::error::stormhook runs as uid $who"; exit 1; }
+          [ "$code" = "0" ] || { echo "::error::it ended with $code when stopped"; exit 1; }
 
   build:
     name: build and install
