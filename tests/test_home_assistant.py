@@ -650,8 +650,10 @@ def started(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]]:
     }
     running: list[subprocess.Popen[str]] = []
 
-    def start(stormhook: str, script: Path = FOLDER / "start.sh") -> subprocess.Popen[str]:
-        for name, body in {**made_up, "stormhook": stormhook}.items():
+    def start(
+        stormhook: str, script: Path = FOLDER / "start.sh", **others: str
+    ) -> subprocess.Popen[str]:
+        for name, body in {**made_up, "stormhook": stormhook, **others}.items():
             (commands / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
             (commands / name).chmod(0o755)
         path = f"{commands}{os.pathsep}{os.environ['PATH']}"
@@ -701,6 +703,26 @@ def test_the_app_gives_root_up_before_stormhook_runs(
         f" /bin/sh {script}",
         "stormhook 10001 --home-assistant --host 0.0.0.0 --data-dir /data",
     ]
+
+
+@needs_a_shell
+def test_a_stop_does_not_wait_for_what_comes_before_stormhook(
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    app = started('echo stormhook >> "$SAID"\n', python='echo taking >> "$SAID"\nexec sleep 60\n')
+    said(tmp_path, "taking")
+    app.terminate()
+    assert app.wait(5) == 0
+    assert (tmp_path / "said").read_text(encoding="utf-8") == "taking\n"
+
+
+@needs_a_shell
+def test_settings_that_cannot_be_taken_in_keep_stormhook_from_starting(
+    started: Callable[..., subprocess.Popen[str]], tmp_path: Path
+) -> None:
+    app = started('echo stormhook >> "$SAID"\n', python='echo taking >> "$SAID"\nexit 1\n')
+    assert app.wait(5) == 1
+    assert (tmp_path / "said").read_text(encoding="utf-8") == "taking\n"
 
 
 @needs_a_shell

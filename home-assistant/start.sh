@@ -7,30 +7,35 @@
 # importing anything from the directory it happens to start in.
 set -eu
 
-# Told to stop, stormhook ends by the signal it got, before its own handler is in place
-# and after. Home Assistant shows any end but 0 as a failure, so the shell stays, to
-# answer 0 for a stop.
-trap 'exit 0' TERM
+stopping=
+child=
+trap 'stopping=1; [ -z "$child" ] || kill "$child" || :' TERM
+
+# Runs a command, and passes a stop on to it. Told to stop, a command ends by the signal
+# it got, and Home Assistant shows any end but 0 as a failure. So the shell stays, waits
+# until the command has stopped, and answers 0.
+run() {
+    "$@" &
+    child=$!
+    # Told to stop before there was a child to tell.
+    [ -z "$stopping" ] || kill "$child" || :
+    code=0
+    wait "$child" || code=$?
+    if [ -n "$stopping" ]; then
+        # The signal ended that wait at once. This one lasts until the child has stopped.
+        wait "$child" || :
+        exit 0
+    fi
+    child=
+    return "$code"
+}
 
 if [ "$(id -u)" = 0 ]; then
-    python -P -m stormhook.home_assistant /config /data
-    chown -R stormhook:stormhook /data
+    run python -P -m stormhook.home_assistant /config /data
+    run chown -R stormhook:stormhook /data
+    [ -z "$stopping" ] || exit 0
     exec setpriv --reuid stormhook --regid stormhook --init-groups --no-new-privs \
         /bin/sh "$0"
 fi
 
-stopping=
-child=
-trap 'stopping=1; [ -z "$child" ] || kill "$child" || :' TERM
-stormhook --home-assistant --host 0.0.0.0 --data-dir /data &
-child=$!
-# Told to stop before there was a child to tell.
-[ -z "$stopping" ] || kill "$child" || :
-code=0
-wait "$child" || code=$?
-if [ -n "$stopping" ]; then
-    # The signal ended that wait at once. This one lasts until stormhook has stopped.
-    wait "$child" || :
-    code=0
-fi
-exit "$code"
+run stormhook --home-assistant --host 0.0.0.0 --data-dir /data
