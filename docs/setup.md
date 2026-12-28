@@ -238,12 +238,18 @@ https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_phone.yaml
 https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
 ```
 
-Then make an automation from the blueprint. For its **Webhook ID**, make up a long random
-text of letters and digits. In stormhook, the target's URL is Home Assistant's address,
-then `/api/webhook/`, then that same id, character for character. If the Webhook ID in the
-automation is `your-webhook-id`, the URL is
-`http://192.0.2.20:8123/api/webhook/your-webhook-id`, with your own Home Assistant's
-address. Give the target any name no other target has.
+Before you make an automation from the blueprint, add a target on stormhook's targets page.
+Give it any name no other target has and press **Make a Webhook ID**, which makes a long
+random ID and fills in the URL. If stormhook does not know your Home Assistant's address yet,
+type it at the start of the URL, such as `http://192.0.2.20:8123`. Press **Copy the ID** and
+save the target: after that only the ID's last four characters are shown. Then make the
+automation, and paste the ID as its **Webhook ID**.
+
+To do it by hand, make up a long random text of letters and digits as the automation's
+**Webhook ID**. The target's URL is Home Assistant's address, then `/api/webhook/`, then that
+same id, character for character. If the Webhook ID in the automation is `your-webhook-id`,
+the URL is `http://192.0.2.20:8123/api/webhook/your-webhook-id`, with your own Home
+Assistant's address.
 
 Several triggers can share a target and one automation; use a target and an automation of
 their own for those that should do something else. Do not give two automations the same

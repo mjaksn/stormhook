@@ -700,8 +700,23 @@ async def test_the_targets_page_says_where_home_assistant_is_from_the_app(
 ) -> None:
     async with through(app_ui) as client:
         page = (await client.get("/targets")).text
+        form = (await client.get("/triggers/new")).text
     assert "http://homeassistant:8123/api/webhook/" in page
     assert "local_only: false" in page
+    # The target it has goes to another address, which a new one starts from.
+    for text in (page, form):
+        assert 'data-base="http://192.0.2.20:8123"' in text
+
+
+@pytest.mark.anyio
+async def test_a_first_target_in_the_app_starts_from_home_assistants_own_address(
+    app_ui: UiContext, data_dir: Path
+) -> None:
+    (data_dir / config.CONFIG_FILE).write_text(CONFIG.split("[[targets]]")[0], encoding="utf-8")
+    (data_dir / config.SECRETS_FILE).write_text("", encoding="utf-8")
+    async with through(app_ui) as client:
+        page = (await client.get("/targets")).text
+    assert 'data-base="http://homeassistant:8123"' in page
 
 
 # What Home Assistant is told about the app

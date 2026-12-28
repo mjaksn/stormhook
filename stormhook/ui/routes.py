@@ -818,6 +818,11 @@ async def save_general(request: Request) -> Response:
 # Targets
 
 
+def _home_assistant_address(settings: Settings) -> str:
+    urls = (settings.target_url(target.id) for target in settings.config.targets)
+    return forms.home_assistant_address(url for url in urls if url)
+
+
 def _targets_context(settings: Settings, problems: list[str] | None = None) -> dict[str, Any]:
     used: dict[str, list[str]] = {}
     for trigger in settings.config.triggers:
@@ -833,7 +838,12 @@ def _targets_context(settings: Settings, problems: list[str] | None = None) -> d
                 "used_by": used.get(target.id, []),
             }
         )
-    return {"nav": "targets", "problems": problems or [], "targets": rows}
+    return {
+        "nav": "targets",
+        "problems": problems or [],
+        "targets": rows,
+        "ha_address": _home_assistant_address(settings),
+    }
 
 
 @router.get("/targets", response_class=HTMLResponse)
@@ -950,6 +960,7 @@ def _edit_context(
         "kinds": forms.KINDS,
         "v": values,
         "targets": settings.config.targets,
+        "ha_address": _home_assistant_address(settings),
         "days": forms.DAYS,
         "levels": forms.LEVELS,
         "hazards": forms.HAZARDS,

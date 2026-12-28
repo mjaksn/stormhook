@@ -42,6 +42,9 @@ form.inline { display: inline; }
 .card h2 { margin-top: .75rem; }
 .muted, .hint { color: var(--muted); }
 .hint { font-size: .9rem; margin: 0; }
+.webhook-id .made { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; margin-top: .5rem; }
+.webhook-id .made label { align-self: stretch; }
+.webhook-id .made p { margin: 0; }
 .bad { color: var(--bad); } .good { color: var(--good); }
 .problem, .problems { background: var(--bad-bg); border-radius: 6px; padding: .5rem .9rem; }
 .problems p { margin: .25rem 0; font-weight: 600; }

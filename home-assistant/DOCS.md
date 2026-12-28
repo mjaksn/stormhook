@@ -27,22 +27,28 @@ of your Home Assistant can open them, and they need no other password.
    Weather Service asks for the address, and nothing is watched until all are set. If you
    have the Mosquitto broker app, also press **Use Home Assistant's broker** there.
    stormhook starts again after each save, which takes a moment.
-3. **On Targets**, press **Import "Phone alerts"**, or **Import "Your own actions"** to do
-   something else. Home Assistant opens its import page: confirm there.
-4. **In Home Assistant**, make an automation from the blueprint, which is under
-   **Settings** > **Automations & scenes** > **Blueprints**. For **Webhook ID**, make up a
-   long random text of letters and digits, such as a password manager makes, and copy it.
-   Save the automation.
-5. **On Targets** again, add a target. Its **Name** is up to you. Its **URL** is
-   `http://homeassistant:8123/api/webhook/` and then the Webhook ID you copied, exactly as
-   it is in the automation. If that is `your-webhook-id`, the URL is
-   `http://homeassistant:8123/api/webhook/your-webhook-id`. Type `homeassistant` as it
-   stands, whatever address you use yourself. Only if Home Assistant itself serves https on
-   port 8123, use its usual https address instead.
+3. **On Targets**, under **Add a target**, type a name of your own and press **Make a
+   Webhook ID**. It fills in the URL. Press **Copy the ID**, then **Add the target**. The
+   whole ID is not shown again, so keep it until step 5.
+4. **Also on Targets**, press **Import "Phone alerts"**, or **Import "Your own actions"** to
+   do something else. Home Assistant opens its import page: confirm there.
+5. **In Home Assistant**, make an automation from the blueprint, which is under
+   **Settings** > **Automations & scenes** > **Blueprints**. Paste the ID you copied as its
+   **Webhook ID**. Save the automation.
 6. **On Triggers**, choose what to watch for and pick that target. Save it, then press
    **Send a test**. Your phone, or a notification in Home Assistant, says "Test: ...".
 7. **On the app's Info tab**, turn on **Watchdog**, so that Home Assistant starts stormhook
    again if it ever stops. It is off until you do.
+
+If you lose the ID before step 5, make another: open **Change** on that target and press
+**Make a Webhook ID** there, then **Save**.
+
+You can also type the URL yourself, for an automation you already have. It is
+`http://homeassistant:8123/api/webhook/` and then the automation's Webhook ID, exactly as it
+is there. If that is `your-webhook-id`, the URL is
+`http://homeassistant:8123/api/webhook/your-webhook-id`. The button starts the URL with
+`homeassistant` as well, which is right whatever address you use yourself. Only if Home
+Assistant itself serves https on port 8123, use its usual https address instead.
 
 If a test says that Home Assistant answered and nothing else happens, compare the two IDs
 first. **Targets** shows the last four characters of the URL, which must be the last four

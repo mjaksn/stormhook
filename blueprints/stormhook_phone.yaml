@@ -37,9 +37,10 @@ blueprint:
     webhook_id:
       name: Webhook ID
       description: >-
-        Make one up, long and random, such as a password manager makes: whoever knows it
-        can run this automation. In stormhook, on the Targets page, the target's URL must
-        end in exactly this ID, right after `/api/webhook/`.
+        In stormhook, where you add the target, press **Make a Webhook ID**, copy the ID
+        and paste it here. Without that button, make one up, long and random, and end the
+        target's URL in exactly this ID, right after `/api/webhook/`. Whoever knows the ID
+        can run this automation.
       selector:
         text:
     phones:

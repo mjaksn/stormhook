@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
-{% from "_url_hint.html" import url_hint with context %}
+{% from "_url_hint.html" import url_hint, webhook_id with context %}
 {% block main %}
 <h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
 <form method="post" action="{{ root }}/triggers" class="stack">
@@ -107,8 +107,9 @@
       <p class="hint">{% if targets %}It is saved together with this trigger, which then reports there instead of to the target above. Leave both boxes empty to use the one above.{% else %}There is no target yet, so this trigger needs one. The two are saved together.{% endif %}</p>
       <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"></label>
       <p class="hint">Your own words for it, different from every other target's name.</p>
-      <label>Target URL <input name="new_target_url" autocomplete="off" aria-describedby="new-target-url" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id"></label>
-      {% if v.new_target_url %}<p class="bad">The URL you typed was not kept. Type it again before you save.</p>{% endif %}
+      <label>Target URL <input name="new_target_url" id="new-url" autocomplete="off" aria-describedby="new-target-url" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id"></label>
+      {% if v.new_target_url %}<p class="bad">The URL you typed was not kept. Type it again before you save, or make a new Webhook ID.</p>{% endif %}
+      {{ webhook_id("new-url") }}
       {{ url_hint("new-target-url") }}
     </details>
     <p>Report when it</p>
@@ -127,5 +128,6 @@
   <span class="hint">Anything it started is still ended at its target, if it reported both started and ended.</span>
 </form>
 {% endif %}
+<script src="{{ root }}/static/webhook_id.js" defer></script>
 {% if kind == "nws.alerts" %}<script src="{{ root }}/static/events.js" defer></script>{% endif %}
 {% endblock %}

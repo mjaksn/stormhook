@@ -664,6 +664,53 @@ async def test_each_url_box_says_that_it_ends_in_the_automations_webhook_id(
 
 
 @pytest.mark.anyio
+async def test_each_url_box_has_a_button_that_makes_a_webhook_id(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    for path, boxes in (("/targets", 2), ("/triggers/new", 1), ("/triggers/tornado/edit", 1)):
+        page = (await client.get(path)).text
+        makers = re.findall(r'<div class="webhook-id" data-url="([^"]+)" data-base="([^"]*)"', page)
+        assert len(makers) == boxes, path
+        for box, base in makers:
+            assert re.search(rf'<input name="(url|new_target_url)" id="{box}"', page), path
+            # Where the target there is reaches Home Assistant, and nothing past that.
+            assert base == "http://192.0.2.20:8123"
+        assert '<script src="/static/webhook_id.js" defer></script>' in page
+        # Made in the browser, and part of no form: only the URL is sent.
+        assert not re.search(r"<input name=[^>]*readonly", page)
+    assert (await client.get("/static/webhook_id.js")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("urls", "address"),
+    [
+        ([], ""),
+        (["http://192.0.2.20:8123/api/webhook/made-up"], "http://192.0.2.20:8123"),
+        (["https://ha.example.com/api/webhook/made-up"], "https://ha.example.com"),
+        (["http://[2001:db8::5]:8123/api/webhook/made-up"], "http://[2001:db8::5]:8123"),
+        # A login in a URL is a secret too.
+        (["https://me:made-up@ha.example.com/api/webhook/made-up"], ""),
+        # Not Home Assistant's.
+        (["https://hooks.example.com/services/made-up"], ""),
+        (["http://[bad/api/webhook/made-up"], ""),
+        (
+            [
+                "http://192.0.2.9:8123/api/webhook/made-up",
+                "http://192.0.2.20:8123/api/webhook/one",
+                "http://192.0.2.20:8123/api/webhook/two",
+            ],
+            "http://192.0.2.20:8123",
+        ),
+    ],
+)
+def test_home_assistants_address_comes_from_the_targets_there_are(
+    urls: list[str], address: str
+) -> None:
+    assert forms.home_assistant_address(urls) == address
+
+
+@pytest.mark.anyio
 async def test_the_only_id_the_pages_ask_for_a_target_is_the_webhook_id(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:

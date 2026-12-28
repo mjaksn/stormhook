@@ -26,6 +26,8 @@ says how.
   place of a box to type them in. A name that is not in the list can still be typed. What
   is saved does not change.
 - A trigger's form can add a new target, and saves the two together.
+- A button beside each target's URL that makes a long random Webhook ID, fills in the URL
+  and copies the ID, to paste into the automation. A URL can still be typed.
 - The phone alerts blueprint can send to notify groups, both those made as helpers and
   those in `configuration.yaml`, with or without phones picked beside them. Automations
   made from it stay as they are.

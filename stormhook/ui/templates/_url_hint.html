@@ -1,3 +1,17 @@
 {% macro url_hint(box) -%}
 <p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://{{ "homeassistant" if in_app else "192.0.2.20" }}:8123/api/webhook/<strong>your-webhook-id</strong></code>{% if not in_app %}, with your Home Assistant's own address{% endif %}.</p>
 {%- endmacro %}
+{# A button that makes a Webhook ID and puts it in the URL box with the id ``box``. The script
+   shows it, and without the script the URL is typed by hand. #}
+{% macro webhook_id(box) -%}
+<div class="webhook-id" data-url="{{ box }}" data-base="{{ ha_address or ("http://homeassistant:8123" if in_app else "") }}" hidden>
+  <button type="button" class="secondary" data-make>Make a Webhook ID</button>
+  <span class="hint">It fills in the URL.</span>
+  <div class="made" data-made hidden>
+    <label>Webhook ID <input readonly autocomplete="off" spellcheck="false" data-id></label>
+    <button type="button" class="secondary" data-copy>Copy the ID</button>
+    <p data-said role="status"></p>
+    <p class="hint">Paste it as the <strong>Webhook ID</strong> in the blueprint's form in Home Assistant. Copy it before you save: after that only its last four characters are shown.</p>
+  </div>
+</div>
+{%- endmacro %}

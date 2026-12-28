@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -44,6 +45,10 @@ LEVELS = {
 }
 HAZARDS = {"tornado": "Tornado", "wind": "Wind", "hail": "Hail"}
 TRANSITIONS = ("started", "updated", "ended")
+# A Home Assistant webhook's URL, without a login. The first group is where it is reached.
+_WEBHOOK_URL = re.compile(
+    r"(https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::[0-9]+)?)/api/webhook/", re.IGNORECASE
+)
 
 
 class FormError(Exception):
@@ -69,6 +74,17 @@ def mask_url(url: str) -> str:
         return "(not a valid URL)"
     tail = url.rstrip("/")[-4:] if parts.path not in ("", "/") else ""
     return f"{parts.scheme}://{host}{port}" + (f"/…{tail}" if tail else "")
+
+
+def home_assistant_address(urls: Iterable[str]) -> str:
+    """Return where most of these webhook URLs reach Home Assistant, or an empty text.
+
+    It is the scheme, host and port alone, which the pages show already, and only of a URL
+    with no login in it.
+    """
+    found = (_WEBHOOK_URL.match(url) for url in urls)
+    addresses = Counter(match[1] for match in found if match)
+    return addresses.most_common(1)[0][0] if addresses else ""
 
 
 def kind_of(trigger: Trigger) -> str:
