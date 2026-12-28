@@ -1122,6 +1122,13 @@ async def save_trigger(request: Request) -> Response:
             if new:
                 trigger_id = forms.trigger_id(name)
             target = forms.new_target(form, settings.config.targets)
+            if target is None and not settings.config.targets:
+                raise forms.FormError(
+                    [
+                        "Add a target for this trigger to report to: give it a name, then make"
+                        " a Webhook ID or type its URL."
+                    ]
+                )
             if target is not None:
                 data.setdefault("targets", []).append({"id": target.id, "name": target.name})
                 secrets.setdefault("targets", {})[target.id] = {"url": target.url}

@@ -2,7 +2,8 @@
 <p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://{{ "homeassistant" if in_app else "192.0.2.20" }}:8123/api/webhook/<strong>your-webhook-id</strong></code>{% if not in_app %}, with your Home Assistant's own address{% endif %}.</p>
 {%- endmacro %}
 {# A target's URL: a button that makes a Webhook ID and the URL with it, and the box the URL is
-   in, with the id ``box``. The script shows the button, and puts the box away until it is asked
+   in, with the id ``box``. What goes with a box has its name in front of that id, never
+   behind: "home" and "home-part" can both be targets. The script shows the button, and puts the box away until it is asked
    for, unless the page cannot tell where Home Assistant is or ``shown`` is set. Without the
    script the URL is typed by hand. ``lost`` says that one typed before was not kept.
    ``base`` is where the target reaches Home Assistant, for one that has a URL already: a
@@ -22,7 +23,7 @@
     <p class="hint">Paste it as the <strong>Webhook ID</strong> in the blueprint's form in Home Assistant. The <strong>Targets</strong> page can show it again later.</p>
   </div>
 </div>
-<div class="stack" id="{{ box }}-part">
+<div class="stack" id="part-of-{{ box }}">
   <label>{{ label }} <input name="{{ name }}" id="{{ box }}" autocomplete="off" aria-describedby="{{ hint }}" placeholder="{{ placeholder }}"{% if required %} required{% endif %}></label>
   {{ url_hint(hint) }}
 </div>

@@ -858,7 +858,7 @@ async def test_a_url_box_is_there_to_type_in_where_the_page_cannot_make_one(
         page = (await client.get(path)).text
         for box in re.findall(r'data-url="([^"]+)"', page):
             # The script hides the box, so without the script it is there.
-            part = re.search(rf'<div class="stack" id="{box}-part">(.*?)</div>', page, re.S)
+            part = re.search(rf'<div class="stack" id="part-of-{box}">(.*?)</div>', page, re.S)
             assert part, path
             assert f'id="{box}"' in part[1] and "your-webhook-id" in part[1]
         assert page.count("data-by-hand") == page.count('class="webhook-id"')
@@ -3190,3 +3190,50 @@ async def test_a_broker_password_without_a_username_is_refused_not_dropped(
     assert answer.status_code == 400
     assert problems_in(answer)[0].startswith("mqtt.username:")
     assert "mqtt" not in saved(data_dir)[0]
+
+
+@pytest.mark.anyio
+async def test_no_two_things_on_a_page_have_one_id_however_the_names_go_together(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    # What stormhook puts around an id in a page's own ids could be another's whole id.
+    names = ["Home", "Home part", "Home title", "Of home", "For home"]
+    for name in names:
+        url = f"http://ha.example.invalid:8123/api/webhook/invented-{name.replace(' ', '-')}"
+        await client.post("/targets", data={"csrf": token, "name": name, "url": url})
+        form = {"csrf": token, "kind": "nws.alerts", "target": "ha", "report_started": "1"}
+        await client.post("/triggers", data=form | {"name": name, "events": "Tornado Warning"})
+    settings, _ = saved(data_dir)
+    assert {n.lower().replace(" ", "-") for n in names} <= {t["id"] for t in settings["triggers"]}
+    assert len(settings["targets"]) == 1 + len(names)
+    for path in ("/targets", "/triggers"):
+        page = (await client.get(path)).text
+        ids = re.findall(r' id="([^"]+)"', page)
+        assert len(ids) == len(set(ids)), path
+        for name in re.findall(
+            r' (?:data-open|data-copy|data-url|aria-labelledby)="([^"]+)"', page
+        ):
+            assert name in ids, name
+
+
+@pytest.mark.anyio
+async def test_a_first_trigger_with_no_target_is_told_to_add_one(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    boxes = [rf'<input name="{name}"[^>]* required>' for name in NEW_TARGET]
+    # With another to report to, leaving both empty is how to keep that one.
+    page = (await client.get("/triggers/new")).text
+    assert not any(re.search(box, page) for box in boxes)
+    written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
+    (data_dir / config.CONFIG_FILE).write_text(
+        tomli_w.dumps(written | {"targets": [], "triggers": []}), encoding="utf-8"
+    )
+    page = (await client.get("/triggers/new")).text
+    assert all(re.search(box, page) for box in boxes)
+    form = trigger_form(token, "nws.alerts", "two", events="Flood Watch", target="")
+    answer = await client.post("/triggers", data=form)
+    assert answer.status_code == 400
+    assert "Add a target for this trigger to report to" in " ".join(problems_in(answer))
+    assert len(problems_in(answer)) == 1

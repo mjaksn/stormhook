@@ -43,8 +43,8 @@
   </details>
   {% if not t.used_by %}
   <button type="button" class="danger" data-open="delete-{{ t.id }}" hidden>Delete</button>
-  <dialog id="delete-{{ t.id }}" class="ask" aria-labelledby="delete-{{ t.id }}-title">
-    <h2 id="delete-{{ t.id }}-title">Delete the target {{ t.name }}?</h2>
+  <dialog id="delete-{{ t.id }}" class="ask" aria-labelledby="title-of-delete-{{ t.id }}">
+    <h2 id="title-of-delete-{{ t.id }}">Delete the target {{ t.name }}?</h2>
     <p>This cannot be undone: its URL is deleted with it. The automation it calls stays in Home Assistant.</p>
     <form method="post" action="{{ root }}/targets/{{ t.id }}/delete" class="actions">
       <input type="hidden" name="csrf" value="{{ csrf }}">

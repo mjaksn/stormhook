@@ -42,7 +42,7 @@
     var made = maker.querySelector("[data-made]");
     var shown = maker.querySelector("[data-id]");
     var said = maker.querySelector("[data-said]");
-    var part = document.getElementById(url.id + "-part");
+    var part = document.getElementById("part-of-" + url.id);
     var byHand = maker.querySelector("[data-by-hand]");
     var base = maker.getAttribute("data-base");
 
