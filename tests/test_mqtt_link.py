@@ -50,6 +50,8 @@ class SmallBroker:
         self.answers = True
         # What the login may not publish to: answered for, and dropped.
         self.denied: tuple[str, ...] = ()
+        # What it may not listen to: refused, each in its own place in the answer.
+        self.unheard: tuple[str, ...] = ()
         self.hangups = 0
         self.kept: dict[str, bytes] = {}
         self.connects: list[bytes] = []
@@ -111,7 +113,13 @@ class SmallBroker:
             if not topic.startswith(self.denied):
                 writer.write(packet(PUBLISH, 0, text(topic) + rest[2:]))
         elif kind == SUBSCRIBE:
-            writer.write(packet(SUBACK, 0, body[:2] + b"\1\1"))
+            codes, rest = [], body[2:]
+            while rest:
+                size = int.from_bytes(rest[:2], "big")
+                asked = rest[2 : 2 + size].decode()
+                codes.append(0x80 if asked.startswith(self.unheard) else 1)
+                rest = rest[3 + size :]
+            writer.write(packet(SUBACK, 0, body[:2] + bytes(codes)))
             for topic, payload in self.kept.items():
                 writer.write(packet(PUBLISH, 1, text(topic) + payload))
             # And one that is not kept, as stormhook's own come back to it.
@@ -207,7 +215,7 @@ async def test_what_is_kept_is_heard_by_the_time_what_followed_is_answered(
     broker.kept = {"stormhook/trigger/gone": b"{}"}
     link = link_to(broker)
     await link.open()
-    link.listen(("homeassistant/binary_sensor/stormhook/+/config", "stormhook/trigger/+"))
+    await link.listen(("homeassistant/binary_sensor/stormhook/+/config", "stormhook/trigger/+"))
     await link.confirm({"stormhook/trigger/tornado": "{}"})
     # And not the live one the broker sent with it.
     assert link.heard() == {"stormhook/trigger/gone": b"{}"}
@@ -374,7 +382,7 @@ async def test_what_is_confirmed_came_back_from_the_broker(
     broker.kept = {STATUS: b"online"}
     link = link_to(broker)
     await link.open()
-    link.listen((STATUS, "homeassistant/binary_sensor/stormhook/+/config"))
+    await link.listen((STATUS, "homeassistant/binary_sensor/stormhook/+/config"))
     await link.confirm({STATUS: "online", "homeassistant/x": "{}"})
     # The broker answers for what it then drops, where the login may not publish. Once
     # it has answered, only the wait for what will not come back is cut short here.
@@ -438,7 +446,7 @@ async def test_a_callback_is_heard_whether_or_not_the_broker_had_kept_it(
     broker.kept = {f"stormhook/callback/{token}": b"{}"}
     link = link_to(broker)
     await link.open()
-    link.listen(("stormhook/trigger/+", "stormhook/callback/+"))
+    await link.listen(("stormhook/trigger/+", "stormhook/callback/+"))
     # Not a token's: something else a device of the same name keeps there.
     link.publish("stormhook/callback/door", "open")
     # Its own clearing of one comes back too, and says nothing.
@@ -447,4 +455,38 @@ async def test_a_callback_is_heard_whether_or_not_the_broker_had_kept_it(
     await link.confirm({"stormhook/trigger/tornado": "{}"})
     assert link.called() == [(token, b"{}"), (other, b'{"status": "succeeded"}')]
     assert link.called() == [] and link.heard() == {} and link.uncleared() == set()
+    await link.close()
+
+
+@pytest.mark.anyio
+async def test_a_broker_that_will_not_let_it_listen_for_callbacks_is_refused(
+    broker: SmallBroker,
+) -> None:
+    # The sensors' topics would pass every other check, and every callback be lost.
+    broker.unheard = ("stormhook/callback/",)
+    link = link_to(broker)
+    await link.open()
+    with pytest.raises(BrokerError, match="will not let stormhook listen to its topics"):
+        await link.listen(("stormhook/trigger/+", "stormhook/callback/+"))
+    with pytest.raises(BrokerError):
+        link.check()
+    await link.close()
+
+
+@pytest.mark.anyio
+async def test_two_callbacks_for_one_token_are_kept_apart_and_in_order(
+    broker: SmallBroker,
+) -> None:
+    token = "cb_" + "a" * 43
+    link = link_to(broker)
+    await link.open()
+    await link.listen(("stormhook/trigger/+", "stormhook/callback/+"))
+    waiting = asyncio.create_task(link.came())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    link.publish(f"stormhook/callback/{token}", '{"status": "succeeded"}', keep=False)
+    link.publish(f"stormhook/callback/{token}", "not json", keep=False)
+    await link.confirm({"stormhook/trigger/tornado": "{}"})
+    await asyncio.wait_for(waiting, 5)
+    assert link.called() == [(token, b'{"status": "succeeded"}'), (token, b"not json")]
     await link.close()

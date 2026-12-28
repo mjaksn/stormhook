@@ -216,8 +216,19 @@ Two collisions to keep straight:
     for a stormhook that is starting again. stormhook takes it first and clears it after,
     and touches nothing under that topic that is not named like a token. `base_url` is
     required for a callback only where no broker is set.
-  - The blueprints publish only to a topic of that shape. A webhook's caller could
-    otherwise have Home Assistant publish anywhere on its broker.
+  - Callbacks over MQTT do not depend on the sensors. They are taken as they come, in
+    the order they came, from when the broker has said it will send them, and whether or
+    not the sensors can be published. A broker that will not send them is not connected
+    to, so the sensors never show as working while every callback is lost.
+  - Where a URL is set too, the topic is left out of a delivery once stormhook has not
+    been able to listen to the broker for two minutes. The blueprints prefer the topic,
+    and a callback published where nobody listens is lost. With no URL the topic always
+    goes, since the broker keeps the callback until stormhook is back. A test from the
+    UI follows the same rule, and is not sent where there is no way back at all.
+  - The blueprints publish only to a topic of that shape, and so do the examples in the
+    documents. A webhook's caller could otherwise have Home Assistant publish anywhere
+    on its broker. The shape of a token is written once, in `stormhook/callbacks.py`,
+    and `tests/test_blueprints.py` holds the blueprints and the documents to it.
   - Every delivery the trigger makes expects one, its started, updated and ended
     transitions alike, while the trigger is enabled and reports to that target. The
     `ended` it sends when it is disabled or pointed elsewhere expects none, since the
@@ -355,13 +366,17 @@ Two collisions to keep straight:
   one message. A trigger is on while it has an item it started, whichever transitions it
   reports. An alert's `description` and `instruction` are left out, since Home
   Assistant's recorder drops details over 16 KB.
-- **A broker that is down delays nothing.** The publisher only reads what the pollers
-  hold, every two seconds, so no poll or delivery waits for it. It retries by itself, the
-  failure is logged once and shown on the status page and in `/health` as
-  `mqtt_connected`, and neither the status nor the failure email changes with it: the
-  sensors show it themselves, as unavailable. The MQTT client id is fixed for each topic,
-  so a new connection ends a dead one at once, and two copies on one broker need
-  different topics.
+- **A broker that is down delays nothing**, but for one wait at a start. The publisher
+  only reads what the pollers hold, every two seconds, so no poll or delivery waits for
+  it. The exception: a source with a callback still due from before the start gives the
+  broker five seconds at most, before its first poll, to pass on the callbacks it kept,
+  so that a saved delivery whose callback came meanwhile is not sent again. A broker
+  that cannot be reached ends that wait at once. It retries by itself, the failure is
+  logged once and shown on the status page and in `/health` as `mqtt_connected`, and
+  neither the status nor the failure email changes with it: the sensors show it
+  themselves, as unavailable. The MQTT client id is fixed for each topic, so a new
+  connection ends a dead one at once, and two copies on one broker need different
+  topics.
 - **Sensors turned off or moved from the settings page are removed**, not left behind
   unavailable: their retained messages are cleared as stormhook stops to start again.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its

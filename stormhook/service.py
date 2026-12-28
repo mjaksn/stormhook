@@ -13,6 +13,7 @@ or its state file holds something left to finish.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -31,6 +32,9 @@ if TYPE_CHECKING:
     from stormhook.mqtt import Publisher
 
 log = logging.getLogger("stormhook.callbacks")
+
+# The longest a source's first poll waits for the callbacks the MQTT broker kept.
+KEPT_SECONDS = 5.0
 
 
 def _utcnow() -> datetime:
@@ -129,6 +133,7 @@ class Service:
             callback_key if callback_key is not None else load_key(data_dir),
             base_url=settings.config.callbacks.base_url,
             mqtt_topic=settings.config.mqtt.callbacks if settings.config.mqtt else None,
+            mqtt_heard=self._mqtt_heard,
             timeout=settings.config.callbacks.timeout_seconds,
             report=mailer.report if mailer is not None else None,
             # Deadlines are stamped and read by the time sources are judged by, since a
@@ -144,6 +149,27 @@ class Service:
         # Publishes the triggers as Home Assistant sensors, if an MQTT broker is set.
         self.publisher: Publisher | None = None
         self._unpolled_started = False
+
+    def _mqtt_heard(self) -> bool:
+        """Whether a callback published to the broker would be taken before long."""
+        return self.publisher is not None and self.publisher.hears
+
+    async def kept_callbacks(self, source: str) -> None:
+        """Wait a moment for the callbacks the MQTT broker kept while stormhook was away.
+
+        For ``source``'s poller to call before its first poll, which is when what it
+        waited for before a restart is timed and its saved deliveries are sent again:
+        a callback the broker kept says that one of those arrived, and has to be taken
+        first. Only where the source has such a callback due, and for
+        :data:`KEPT_SECONDS` at most, so a broker that does not answer holds a start up
+        by no more, and nothing else ever waits for it.
+        """
+        publisher = self.publisher
+        if publisher is None or not any(r.source == source for r in self.callbacks.records):
+            return
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(KEPT_SECONDS):
+                await publisher.caught_up.wait()
 
     @property
     def stale(self) -> bool:

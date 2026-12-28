@@ -373,6 +373,9 @@ class AlertsPoller:
             log.error("Checking NWS alerts for staleness failed (%s)", type(e).__name__)
 
     async def _poll(self) -> None:
+        # Before the first poll sends again what was saved: a callback the broker kept
+        # may say that it arrived.
+        await self.service.kept_callbacks(nws_alerts.SOURCE)
         while True:
             try:
                 await self.poll_once()

@@ -44,8 +44,10 @@ from stormhook.app import _RedactTokens, create_app, redact_access_log
 from stormhook.callbacks import (
     CALLBACKS_FILE,
     KEY_FILE,
+    TOKEN,
     Callbacks,
     load_key,
+    new_token,
     token_for,
 )
 from stormhook.delivery import Sender
@@ -285,6 +287,71 @@ def test_with_a_broker_a_callback_can_come_over_mqtt(data_dir: Path, base_url: s
     assert said is not None
     assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
     assert said["url"] == (None if base_url is None else f"{BASE}/callbacks/{token(data_dir)}")
+
+
+def test_the_topic_is_left_out_while_nobody_listens_and_a_url_would_do(data_dir: Path) -> None:
+    heard = [True]
+    callbacks = Callbacks(
+        data_dir,
+        load_key(data_dir),
+        base_url=BASE,
+        mqtt_topic="stormhook/callback",
+        mqtt_heard=lambda: heard[0],
+        timeout=30,
+    )
+    said = callbacks.payload(DLV, NOW)
+    assert callbacks.over_mqtt and said is not None and said["mqtt_topic"] is not None
+    # The receiver prefers the topic, and nothing would take what it published there.
+    heard[0] = False
+    said = callbacks.payload(DLV, NOW)
+    assert not callbacks.over_mqtt and said is not None
+    assert said["mqtt_topic"] is None and said["url"] == f"{BASE}/callbacks/{token(data_dir)}"
+
+
+def test_the_topic_stays_where_it_is_the_only_way_back(data_dir: Path) -> None:
+    callbacks = Callbacks(
+        data_dir,
+        load_key(data_dir),
+        base_url=None,
+        mqtt_topic="stormhook/callback",
+        mqtt_heard=lambda: False,
+        timeout=30,
+    )
+    said = callbacks.payload(DLV, NOW)
+    # The broker keeps what is published there until stormhook listens again.
+    assert callbacks.over_mqtt and said is not None
+    assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
+
+
+def test_every_token_has_the_one_shape(data_dir: Path) -> None:
+    made = new_token()
+    assert TOKEN.fullmatch(token(data_dir)) and TOKEN.fullmatch(made)
+    assert made != new_token() and made != token(data_dir)
+    # A name beside a token's is not one, nor is a token with more after it.
+    assert not TOKEN.fullmatch("door") and not TOKEN.fullmatch(made + "/set")
+
+
+@pytest.mark.anyio
+async def test_the_first_poll_waits_for_the_callbacks_the_broker_kept(data_dir: Path) -> None:
+    requests: list[httpx2.Request] = []
+    feed = answering()
+
+    def counted(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return feed(request)
+
+    poller = poller_for(data_dir, counted, Target())
+    asked: list[tuple[str, int]] = []
+
+    async def kept(source: str) -> None:
+        asked.append((source, len(requests)))
+        raise asyncio.CancelledError
+
+    poller.service.kept_callbacks = kept  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        await poller._poll()
+    assert asked == [("nws.alerts", 0)]
+    await poller.aclose()
 
 
 def test_with_no_way_to_call_back_none_is_asked_for(data_dir: Path) -> None:

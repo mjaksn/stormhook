@@ -370,6 +370,9 @@ class PolledSource(ABC):
             self.log.error("Checking %s for staleness failed (%s)", self.name, type(e).__name__)
 
     async def _poll(self) -> None:
+        # Before the first poll sends again what was saved: a callback the broker kept
+        # may say that it arrived.
+        await self.service.kept_callbacks(self.source)
         while True:
             try:
                 await self.poll_once()

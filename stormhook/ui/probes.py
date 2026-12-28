@@ -24,7 +24,7 @@ from typing import Literal
 
 import httpx2
 
-from stormhook.callbacks import ways
+from stormhook.callbacks import new_token, ways
 from stormhook.clock import stamp
 from stormhook.config import Settings, Trigger
 from stormhook.delivery import DEADLINE_SECONDS, TIMEOUT_SECONDS
@@ -38,6 +38,12 @@ KEEP = 20
 SHOWN_SECONDS = 600.0
 # The longest a test waits for its callback, whatever the configured timeout.
 LONGEST_WAIT_SECONDS = 300
+# With a broker and no callback address, while nothing is polled.
+NO_WAY_BACK = (
+    "The test was not sent. This trigger expects a callback, which would come over the MQTT"
+    " broker, and stormhook listens there only while it polls. Set the location and the"
+    " contact address on the settings page first, or an address receivers call back to."
+)
 
 State = Literal["sending", "waiting", "succeeded", "failed"]
 
@@ -97,8 +103,9 @@ class Probes:
     ) -> Probe | None:
         """Start a test of ``trigger``'s target and return it, or None if too many run.
 
-        ``listening`` says that something takes callbacks from the MQTT broker, if one
-        is set: nothing does while no source is polled.
+        ``listening`` says that the test may name the MQTT topic to call back on, if a
+        broker is set: nothing takes callbacks there while no source is polled, and see
+        :attr:`stormhook.callbacks.Callbacks.over_mqtt`.
         ``zone`` is the point's time zone, for the made-up item's dates, if known.
         """
         self._prune()
@@ -232,15 +239,19 @@ class Probes:
         wait = min(settings.config.callbacks.timeout_seconds, LONGEST_WAIT_SECONDS)
         callback = None
         if trigger.expect_callback:
-            # In the shape of a delivery's.
-            token = "cb_" + secrets.token_urlsafe(32)
+            token = new_token()
             callback = ways(
                 token,
                 stamp(now + timedelta(seconds=wait)),
                 base_url=settings.config.callbacks.base_url,
                 mqtt_topic=broker.callbacks if broker is not None else None,
             )
-            probe.token = token if callback is not None else None
+            if callback is None:
+                # Sent without one, the receiver's answer alone would pass for a
+                # callback, which this trigger is there to tell apart.
+                self._finish(probe, "failed", NO_WAY_BACK)
+                return
+            probe.token = token
         payload = sample_payload(trigger, settings, now, callback, zone=zone)
         client = self._client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
         try:

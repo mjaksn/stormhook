@@ -13,6 +13,7 @@ from test_delivery import CONFIG_TOML, SECRETS_TOML
 from test_nws_alerts import NOW, collection
 
 from stormhook import config
+from stormhook import service as service_module
 from stormhook.callbacks import CALLBACKS_FILE
 from stormhook.delivery import Sender
 from stormhook.mqtt import Publisher
@@ -256,3 +257,26 @@ async def test_the_sensors_are_published_beside_the_sources_and_say_goodbye(
     with pytest.raises(asyncio.CancelledError):
         await running
     assert sorted(log) == ["sensors stopped", "steady stopped"]
+
+
+@pytest.mark.anyio
+async def test_a_source_with_a_callback_due_waits_for_what_the_broker_kept(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records_file(data_dir)
+    service = service_in(data_dir)
+    publisher = SimpleNamespace(caught_up=asyncio.Event(), hears=True)
+    service.publisher = cast(Publisher, publisher)
+    # Nothing of this source's is due, so its first poll waits for nothing.
+    await service.kept_callbacks("spc.outlook")
+    waiting = asyncio.create_task(service.kept_callbacks("nws.alerts"))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    publisher.caught_up.set()
+    await waiting
+    # Nor is a broker that never answers waited for long.
+    publisher.caught_up.clear()
+    monkeypatch.setattr(service_module, "KEPT_SECONDS", 0.01)
+    await service.kept_callbacks("nws.alerts")
+    service.publisher = None
+    await service.kept_callbacks("nws.alerts")

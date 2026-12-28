@@ -1920,3 +1920,22 @@ async def test_a_trigger_is_not_current_while_one_of_its_values_cannot_be_read(
     seen = (poller.current(low), poller.current(high))
     await poller.aclose()
     assert seen == (False, True)
+
+
+@pytest.mark.anyio
+async def test_the_first_poll_waits_for_the_callbacks_the_broker_kept(
+    data_dir: Path, target: Target
+) -> None:
+    api = Api(ok(grid_body()))
+    poller = poller_for(data_dir, api, target)
+    asked: list[tuple[str, int]] = []
+
+    async def kept(source: str) -> None:
+        asked.append((source, len(api.requests)))
+        raise asyncio.CancelledError
+
+    poller.service.kept_callbacks = kept  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        await poller._poll()
+    assert asked == [("nws.forecast", 0)]
+    await poller.aclose()

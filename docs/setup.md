@@ -270,7 +270,9 @@ A callback from the phone blueprint says that Home Assistant knows every phone a
 to send to it, not that each phone showed the alert. When Google's or Apple's service
 refuses an alert or cannot be reached, Home Assistant only writes that in its log. The
 same goes for a phone notification among your own actions. Give each phone a device name
-of its own in the Home Assistant app: of two with one name, only one gets the alert.
+of its own in the Home Assistant app: of two with one name, only one gets the alert. The
+blueprint cannot tell which, so stormhook gets no callback where both were picked, or
+where they are in different groups.
 
 Phone alerts takes both kinds of notify group, with or without phones picked beside them:
 
@@ -281,7 +283,9 @@ Phone alerts takes both kinds of notify group, with or without phones picked bes
 - **A group in `configuration.yaml`**, with `platform: group` under `notify:`. Type its
   name, such as `notify.my_devices`. Home Assistant does not say who is in it, so a phone
   that you also picked is alerted twice. Nor does it say when a member was missed: it only
-  writes that in its log, and the callback goes out if the group exists.
+  writes that in its log, and the callback goes out if the group exists. A name that is
+  not such a group stops the automation there, after the phones it could send to: your
+  own actions do not run and stormhook gets no callback. Send a test after adding one.
 
 #### The callback
 
@@ -385,15 +389,28 @@ this the last action instead. `retain` has the broker keep it for a stormhook th
 starting again just then:
 
 ```yaml
-      - if: "{{ trigger.json.delivery.callback is not none }}"
+      - variables:
+          topic: >-
+            {{ (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) }}
+      - if: "{{ topic is match('^stormhook/callback/cb_[A-Za-z0-9_-]{43}$') }}"
         then:
           - action: mqtt.publish
             data:
-              topic: "{{ trigger.json.delivery.callback.mqtt_topic }}"
+              topic: "{{ topic }}"
               payload: '{"status": "succeeded"}'
               qos: 1
               retain: true
 ```
+
+Keep the check on the topic. The request names it, so without the check somebody who
+learned the webhook id could have Home Assistant publish to any topic on your broker.
+If you changed the **Topic** on stormhook's settings page, put it there in place of
+`stormhook`.
+
+If stormhook has an **Address receivers call back to** as well, a request leaves the
+topic out once stormhook has not been able to listen to the broker for two minutes, and
+this action then does nothing. Keep the `rest_command` action after it for that case,
+under `if: "{{ topic == '' }}"`.
 
 `local_only: true` makes Home Assistant take the request only from an address it counts
 as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x, or IPv6's
@@ -509,6 +526,11 @@ MQTT off on the settings page removes the sensors it leaves behind, and only
 sensors stormhook made. If the broker is unreachable or nothing is being polled just
 then, which the log says, or you made the change by hand in the files, delete the old
 device from the MQTT integration in Home Assistant.
+
+Change the topic or the broker, or turn MQTT off, while no alert has just gone out. An
+automation that has yet to call back was told the old topic, and stormhook no longer
+listens there: the callback is reported as missed though the automation ran, and what it
+published stays in the old broker until you delete it there.
 
 ## What stormhook emails about
 

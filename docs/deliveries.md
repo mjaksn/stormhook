@@ -171,9 +171,10 @@ holding a token, and the `expires_at` of that try. The token is `cb_` and the
 HMAC-SHA256 of `delivery.id` under the key in `callback.key`, in URL-safe base64, so
 every try of one delivery carries the same token and a callback for a try whose answer
 was lost still counts. The automation's last action posts to it. With an MQTT broker set
-there is also a topic holding the token, to publish to instead. What is awaited is kept
-in `callbacks.json`, owner-only, so a restart neither forgets a wait nor turns away its
-callback.
+there is also a topic holding the token, to publish to instead. Where both are set, the
+topic is left out once stormhook has not been able to listen to the broker for two
+minutes. What is awaited is kept in `callbacks.json`, owner-only, so a restart neither
+forgets a wait nor turns away its callback.
 
 **A callback arrives: `POST /callbacks/{token}`**
 
@@ -204,8 +205,11 @@ flowchart TD
 
 **A callback arrives over MQTT**
 
-The publisher that keeps the sensors listens under `<topic>/callback/` too, and looks
-every two seconds. From there on the call is the same one.
+The publisher that keeps the sensors listens under `<topic>/callback/` too, and takes
+each message as it comes, in the order they came, whether or not the sensors can be
+published. From there on the call is the same one. At a start, a source with a callback
+still due gives the broker up to five seconds, before its first poll, to pass on what it
+kept.
 
 ```mermaid
 flowchart TD
@@ -597,7 +601,8 @@ flowchart TD
     START --> FRAG["200: the test's line, which asks<br/>GET /probes/{id} a second after each<br/>answer until the test has ended"]
     START --> URL{"The target's URL?"}
     URL -->|"none"| FNO["Failed: the target has no URL"]
-    URL -->|"yes"| CBQ{"The trigger expects a callback, and<br/>base_url is set or the MQTT<br/>publisher is running?"}
+    URL -->|"yes"| CBQ{"The trigger expects a callback?"}
+    CBQ -->|"yes, and there is no way to call back:<br/>no base_url, and nothing polls, so<br/>nothing listens to the MQTT broker"| FNW["Failed: the test was not sent"]
     CBQ -->|"yes"| TOK["A random token, in memory only, good for one call.<br/>The wait is timeout_seconds, at most 300 s,<br/>and starts before the request, so a fast<br/>automation's callback counts"]
     CBQ -->|"no"| PAY
     TOK --> PAY["samples.sample_payload(): a made-up item the trigger<br/>would match, saying it is a test, as a started<br/>with attempt 1 and a fresh delivery id, and<br/>delivery.test true. Its dates are the point's,<br/>in its time zone once a poller has looked<br/>that up, in UTC until then"]

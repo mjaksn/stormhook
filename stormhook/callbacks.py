@@ -43,6 +43,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import Callable, Iterable
@@ -69,6 +70,9 @@ BODY_LIMIT = 16 * 1024
 LATE_WINDOW = timedelta(hours=24)
 # The source of a record saved before records named one.
 DEFAULT_SOURCE = nws_alerts.SOURCE
+# A callback's token, as :func:`token_for` and :func:`new_token` make it. An MQTT topic
+# is one of stormhook's only if it ends in this; the blueprints check a topic by the same.
+TOKEN = re.compile(r"cb_[A-Za-z0-9_-]{43}")
 
 log = logging.getLogger("stormhook.callbacks")
 
@@ -156,6 +160,11 @@ def token_for(key: bytes, delivery_id: str) -> str:
     return "cb_" + base64.urlsafe_b64encode(mac).rstrip(b"=").decode("ascii")
 
 
+def new_token() -> str:
+    """Return a token in a delivery's shape that belongs to none: a test's, held in memory."""
+    return "cb_" + secrets.token_urlsafe(32)
+
+
 class Record(BaseModel):
     """One delivery whose callback is due, in the names the owner configured."""
 
@@ -194,6 +203,7 @@ class Callbacks:
         *,
         base_url: str | None,
         mqtt_topic: str | None = None,
+        mqtt_heard: Callable[[], bool] | None = None,
         timeout: float,
         report: Callable[[mail.Event], None] | None = None,
         clock: Callable[[], datetime] = _utcnow,
@@ -201,7 +211,9 @@ class Callbacks:
     ) -> None:
         """Load what was waited for before a restart. Nothing is timed until :meth:`start`.
 
-        ``mqtt_topic`` is the topic callbacks come under, if an MQTT broker is set.
+        ``mqtt_topic`` is the topic callbacks come under, if an MQTT broker is set, and
+        ``mqtt_heard`` says whether one published there would be taken: see
+        :attr:`over_mqtt`.
         ``report`` raises a failure email, if email is set up. ``clock`` is the wall
         clock the sender stamps its tries with. A restored record's callback is taken
         before :meth:`start`, but is not judged late until then.
@@ -210,6 +222,7 @@ class Callbacks:
         self._key = key
         self._base_url = base_url
         self._mqtt_topic = mqtt_topic
+        self._mqtt_heard = mqtt_heard
         self._timeout = timeout
         self.report = report
         self._clock = clock
@@ -236,6 +249,19 @@ class Callbacks:
         """What is waited for, or still taken late, in no particular order."""
         return list(self._records.values())
 
+    @property
+    def over_mqtt(self) -> bool:
+        """Whether a delivery sent now is given the MQTT topic to call back on.
+
+        Not while there is a URL to call back and stormhook has not been able to listen
+        to the broker for a while: the receiver prefers the topic, and a callback
+        published where nobody listens is a callback lost. With no URL the topic is the
+        only way, and the broker keeps what is published there until stormhook is back.
+        """
+        if self._mqtt_topic is None:
+            return False
+        return self._base_url is None or self._mqtt_heard is None or self._mqtt_heard()
+
     def payload(self, delivery: str, sent_at: datetime) -> dict[str, str | None] | None:
         """Return the payload's ``delivery.callback`` for a try sent at ``sent_at``.
 
@@ -246,7 +272,7 @@ class Callbacks:
             token_for(self._key, delivery),
             stamp(sent_at + timedelta(seconds=self._timeout)),
             base_url=self._base_url,
-            mqtt_topic=self._mqtt_topic,
+            mqtt_topic=self._mqtt_topic if self.over_mqtt else None,
         )
 
     def confirmed(self, delivery: str) -> bool:

@@ -84,7 +84,7 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
 | `delivery.id` | Unique per delivery and **the same on every retry of it**, so it is the idempotency key. |
 | `delivery.attempt` | 1 on the first send, counting up on retries. |
 | `delivery.test` | `true` for a test sent from the UI. A receiver should do something visible but harmless. |
-| `delivery.callback` | `null` unless the trigger expects a callback. `url` and `mqtt_topic` are two ways to make the same one call, each `null` while it is not set up. Both hold a single-use token and are secrets; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
+| `delivery.callback` | `null` unless the trigger expects a callback. `url` and `mqtt_topic` are two ways to make the same one call, each `null` while it is not set up. Where a `url` is set, `mqtt_topic` is also `null` once stormhook has not been able to listen to the broker for two minutes. Both hold a single-use token and are secrets; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
 | `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people, and can change. |
 | `transition` | `started`, `updated` or `ended`. |
 | `item` | The thing the trigger is about, as of this delivery. `item.source` says which of the shapes below it has. |
@@ -441,7 +441,18 @@ With an MQTT broker set, the automation can publish the same JSON to
 says nothing there, so `{"status": "succeeded"}` has to be written out. Publish it with
 QoS 1 and retained: the broker then keeps it for a stormhook that is starting again just
 then, and stormhook clears it once it has it. One call is enough, whichever way it comes,
-and a second finds the token used up.
+and a second finds the token used up. Messages for one token are read in the order they
+came, so one that cannot be read does not take the place of one before it that can.
+stormhook takes them as they come, whether or not its sensors can be published. It does
+not connect to a broker that will not let it listen for them.
+
+A receiver given both ways uses the topic first, as the blueprints do. So where a `url` is
+set, stormhook leaves `mqtt_topic` out once it has not been able to listen to the broker for
+two minutes: a callback published where nobody listens is lost, and the `url` still works.
+With no `url` the topic always goes, since the broker keeps the callback until stormhook is
+back. At a start, a source with a callback still due waits up to five seconds before its
+first poll for what the broker kept, so that a saved delivery whose callback came meanwhile
+is not sent again.
 
 Silence until the timeout is a failure too. An explicit `failed` is optional: it only
 makes a known failure immediate and says why. The failure email goes out at once and
@@ -505,12 +516,20 @@ automation:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
-With a broker, the last action needs no `rest_command`:
+With a broker, the last action needs no `rest_command`. It publishes only to a topic in
+stormhook's own shape, here under the default `stormhook`: the request names the topic, so
+whoever knows the webhook id could otherwise have Home Assistant publish anywhere on its
+broker.
 
 ```yaml
+      - variables:
+          topic: >-
+            {{ (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) }}
+      - if: "{{ topic is match('^stormhook/callback/cb_[A-Za-z0-9_-]{43}$') }}"
+        then:
           - action: mqtt.publish
             data:
-              topic: "{{ trigger.json.delivery.callback.mqtt_topic }}"
+              topic: "{{ topic }}"
               payload: '{"status": "succeeded"}'
               qos: 1
               retain: true
@@ -812,8 +831,8 @@ and a new trigger's id is that name in lower case with hyphens for the spaces: "
 `tornado-alert`. The id is shown to copy, never typed, and stays when the trigger is renamed,
 since blueprints, automations, sensors and the history know the trigger by it. A name is refused
 if another trigger has it, or has the id that goes with it. In the files a name can be any text,
-and one the pages would refuse still loads; it has to change when that trigger is next saved from
-its page.
+and so can one saved by the pages of a version before 0.3.0. Such a name still loads, and the
+trigger keeps it through any other change made from its page; only a new name is checked.
 
 ```toml
 [[triggers]]

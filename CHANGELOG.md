@@ -18,7 +18,9 @@ says how.
   `delivery.callback` has an `mqtt_topic` beside its `url`, and a message there counts as
   the `POST` does. Both blueprints use it when it is there, so Home Assistant needs no
   `rest_command` for them. Import them again to have that: **Blueprints**, then
-  **Re-import blueprint**. Without a broker nothing changes.
+  **Re-import blueprint**. Without a broker nothing changes. With a callback address set
+  as well, the topic is left out once stormhook has not been able to listen to the broker
+  for two minutes, so that the address is used.
 - Buttons on the targets page that open Home Assistant's import page for each blueprint.
 - The targets page says beside each URL that it has to end in the automation's Webhook ID,
   with an example.
@@ -46,8 +48,8 @@ says how.
   only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
   you have keep their ids, so automations, sensors and the history go on as they were, and a
   `config.toml` written by hand is read as before. A trigger with another kind of name works
-  as it did, and is asked for a new one when you next change it. The status page and the
-  failure email name both by their names.
+  as it did, and keeps it until you rename it. The status page and the failure email name
+  both by their names.
 - On the settings page the failure email, MQTT and the callbacks, units and staleness are each
   closed until you open them, and say whether they are set.
 - The form to add a target is closed until you open it. It shows the button that makes the
