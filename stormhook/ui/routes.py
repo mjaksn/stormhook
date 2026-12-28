@@ -471,14 +471,19 @@ def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict
 def _first_steps(settings: Settings, history: History) -> dict[str, bool]:
     """Tell which steps of a first setup are done, for the status page to list the rest.
 
-    Nothing here can see into Home Assistant, so its automation counts as made once
-    anything sent, a test included, has been answered.
+    Nothing here can see into Home Assistant, which answers for a Webhook ID it does not
+    know as well. So its automation counts as made once it has called back, or, for a
+    trigger that expects no callback, once anything sent, a test included, was answered.
     """
+    expecting = {t.id for t in settings.config.triggers if t.expect_callback}
     return {
         "location": not settings.polling_problems(),
         "target": any(settings.target_url(t.id) for t in settings.config.targets),
         "trigger": bool(settings.config.triggers),
-        "sent": any(e.result == "sent" for e in history.entries),
+        "sent": any(
+            e.result == "sent" and (e.settled or e.test or e.trigger not in expecting)
+            for e in history.entries
+        ),
     }
 
 
@@ -892,6 +897,11 @@ async def targets_page(request: Request) -> Response:
     return _page(request, "targets.html", _targets_context(settings))
 
 
+def _owed(request: Request) -> set[str]:
+    service = _ui(request).service
+    return service.owed if service is not None else set()
+
+
 @router.post("/targets", response_class=HTMLResponse)
 async def save_target(request: Request) -> Response:
     """Add a target, or change one. A blank URL keeps the saved one.
@@ -907,7 +917,7 @@ async def save_target(request: Request) -> Response:
         known = [Target.model_validate(t) for t in targets]
         if not form.get("existing"):
             forms.distinct_name(name, known, "target")
-            target_id = forms.target_id(name, {t.id for t in known})
+            target_id = forms.target_id(name, {t.id for t in known} | _owed(request))
             targets.append({"id": target_id, "name": name})
             return
         target_id = form.get("id", "").strip()
@@ -1116,12 +1126,14 @@ async def save_trigger(request: Request) -> Response:
             was = None if new else next(t.name for t in known if t.id == trigger_id)
             name = form.get("name", "")
             # A name it has already can stay: an earlier version's pages took any.
-            if name != was:
+            if was is not None and forms.same_name(name, was):
+                name = was
+            else:
                 name = forms.trigger_name(name)
                 forms.distinct_trigger(name, others)
             if new:
                 trigger_id = forms.trigger_id(name)
-            target = forms.new_target(form, settings.config.targets)
+            target = forms.new_target(form, settings.config.targets, _owed(request))
             if target is None and not settings.config.targets:
                 raise forms.FormError(
                     [

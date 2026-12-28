@@ -201,6 +201,14 @@ def trigger_name(typed: str) -> str:
     return name
 
 
+def same_name(typed: str, name: str) -> bool:
+    """Whether a form's name is the one it was filled in with.
+
+    A browser takes the line breaks out of a box of one line.
+    """
+    return typed == re.sub(r"[\r\n]", "", name)
+
+
 def plain_name(name: str) -> bool:
     """Whether ``name`` is one the pages take for a trigger that is new or renamed."""
     return re.fullmatch(r"[A-Za-z0-9 ]{1,63}", name) is not None
@@ -228,8 +236,12 @@ def distinct_trigger(name: str, others: Sequence[Trigger]) -> None:
             )
 
 
-def new_target(form: Mapping[str, Any], targets: Sequence[config.Target]) -> NewTarget | None:
+def new_target(
+    form: Mapping[str, Any], targets: Sequence[config.Target], owed: Iterable[str] = ()
+) -> NewTarget | None:
     """Return the target a trigger's form adds, or None where its boxes are both empty.
+
+    Its id is none of ``owed``: see :attr:`stormhook.service.Service.owed`.
 
     Raises :class:`FormError` for one that is not whole, or named as one of ``targets``.
     The models check the values.
@@ -242,7 +254,7 @@ def new_target(form: Mapping[str, Any], targets: Sequence[config.Target]) -> New
     if not url:
         raise FormError(["The new target needs a URL."])
     distinct_name(name, targets, "target")
-    return NewTarget(target_id(name, {t.id for t in targets}), name, url)
+    return NewTarget(target_id(name, {t.id for t in targets} | set(owed)), name, url)
 
 
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:

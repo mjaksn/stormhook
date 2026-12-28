@@ -174,6 +174,21 @@ class Service:
                 await publisher.caught_up.wait()
 
     @property
+    def owed(self) -> set[str]:
+        """The ids of the targets that something is still to be sent to.
+
+        One can be gone from the settings by now: its last delivery then fails, and must
+        not go to a new target instead.
+        """
+        started = {
+            was.target
+            for source in self.sources
+            for memo in source.sent.values()
+            for was in memo.items.values()
+        }
+        return started | {d.target for source in self.sources for d in source.sender.pending}
+
+    @property
     def stale(self) -> bool:
         """Whether any source has gone too long without being fetched and read whole."""
         return any(source.stale for source in self.sources)

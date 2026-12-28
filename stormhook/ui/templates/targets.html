@@ -21,7 +21,7 @@
   <h2>{{ t.name }}</h2>
   <p>URL: {% if t.url %}<code>{{ t.url }}</code>{% else %}<span class="bad">none saved</span>{% endif %}</p>
   {% if t.has_webhook_id %}
-  <form hx-post="{{ root }}/targets/{{ t.id }}/webhook-id" hx-swap="outerHTML">
+  <form method="post" action="{{ root }}/targets/{{ t.id }}/webhook-id" hx-post="{{ root }}/targets/{{ t.id }}/webhook-id" hx-swap="outerHTML">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button type="submit" class="secondary">Show the Webhook ID</button>
   </form>

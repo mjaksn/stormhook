@@ -2874,6 +2874,17 @@ async def test_the_status_page_gives_the_first_steps_in_order(tmp_path: Path) ->
         # A test that went through is the last of them, and the list goes.
         ui.history.add(an_entry("failed"))
         assert len(steps_in((await client.get("/")).text)) == 5
+        # Home Assistant answers for a Webhook ID it does not know too, so one that is
+        # still to be called back for says nothing of the automation.
+        general = {"base_url": BASE_URL, "temperature": "F", "speed": "mph", "length": "in"}
+        await client.post("/settings/general", data={"csrf": token, **general})
+        change = form | {"existing": "1", "id": "two", "expect_callback": "1"}
+        response = await client.post("/triggers", data=change)
+        assert response.status_code == 200, problems_in(response)
+        ui.history.add(an_entry("sent").model_copy(update={"test": False, "delivery": "dlv_1"}))
+        assert len(steps_in((await client.get("/")).text)) == 5
+        ui.history.settle("dlv_1", "Sent; no callback came in time", "failed")
+        assert len(steps_in((await client.get("/")).text)) == 5
         ui.history.add(an_entry("sent"))
         assert steps_in((await client.get("/")).text) == []
 
@@ -3149,7 +3160,10 @@ async def test_the_status_page_says_whether_the_sensors_are_published(data_dir: 
         publisher.hears_callbacks = False
         assert "Callbacks over MQTT do not arrive" in (await client.get("/")).text
         publisher.connected = False
-        assert "MQTT sensors are not being published" in (await client.get("/")).text
+        page = (await client.get("/")).text
+        assert "MQTT sensors are not being published" in page
+        # The one says nothing of the other.
+        assert "Callbacks over MQTT do not arrive" in page
 
 
 @pytest.mark.anyio
@@ -3237,3 +3251,49 @@ async def test_a_first_trigger_with_no_target_is_told_to_add_one(
     assert answer.status_code == 400
     assert "Add a target for this trigger to report to" in " ".join(problems_in(answer))
     assert len(problems_in(answer)) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/targets", "/triggers", "/settings"])
+async def test_no_form_puts_its_token_in_an_address_without_the_script(
+    session: tuple[httpx2.AsyncClient, str, UiContext], path: str
+) -> None:
+    client, _, _ = session
+    page = (await client.get(path)).text
+    forms_there = [f for f in re.findall(r"<form.*?</form>", page, re.S) if 'name="csrf"' in f]
+    assert forms_there
+    for form in forms_there:
+        (tag,) = re.findall(r"<form[^>]*>", form)
+        assert ' method="post"' in tag and re.search(r' action="/[^"]+"', tag), tag
+
+
+@pytest.mark.anyio
+async def test_a_new_target_never_gets_the_id_of_one_that_is_still_owed_something(
+    data_dir: Path,
+) -> None:
+    # Sent to by its id, the end of what the old one was told would go to the new one.
+    service = cast(Service, SimpleNamespace(owed={"gone"}, publisher=None, history=None))
+    async for client, token in signed_in(ui_for(data_dir, service=service)):
+        await client.post("/targets", data={"csrf": token, "name": "Gone", "url": NEW_URL})
+        fields = {"new_target_name": "Gone 2", "new_target_url": NEW_URL}
+        form = trigger_form(token, "nws.alerts", "two", events="Flood Watch", **fields)
+        await client.post("/triggers", data=form)
+    ids = {t["name"]: t["id"] for t in saved(data_dir)[0]["targets"]}
+    assert ids["Gone"] == "gone-2" and ids["Gone 2"] == "gone-2-2"
+
+
+@pytest.mark.anyio
+async def test_a_name_with_a_line_break_in_it_survives_a_change_of_something_else(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
+    written["triggers"][0]["name"] = "Tornado\r\nat home"
+    (data_dir / config.CONFIG_FILE).write_text(tomli_w.dumps(written), encoding="utf-8")
+    kept = saved(data_dir)[0]["triggers"][0]["name"]
+    # A browser takes the line break out of the box.
+    form = trigger_form(token, "nws.alerts", "tornado", existing="1", events="Tornado Watch")
+    response = await client.post("/triggers", data=form | {"name": "Tornadoat home"})
+    assert response.status_code == 200, problems_in(response)
+    (trigger,) = [t for t in saved(data_dir)[0]["triggers"] if t["id"] == "tornado"]
+    assert trigger["name"] == kept and "\n" in kept and trigger["events"] == ["Tornado Watch"]

@@ -213,16 +213,19 @@ Two collisions to keep straight:
     Assistant has an action for that already, so it needs nothing in its
     `configuration.yaml`, and the blueprints prefer it. The message has to say
     `{"status": ...}`: an empty one is stormhook clearing the topic. Retained, it waits
-    for a stormhook that is starting again. stormhook takes it first and clears it after,
-    and touches nothing else under that topic but `check`, below. `base_url` is
-    required for a callback only where no broker is set.
+    for a stormhook that is starting again. stormhook takes it first and clears it only
+    once what came of it is saved, so a stop or a full disk in between leaves it for the
+    next start, where a token that is used up is turned away. No callback waits for the
+    save of another. stormhook touches nothing else under that topic but `check`, below.
+    `base_url` is required for a callback only where no broker is set.
   - Callbacks over MQTT do not depend on the sensors. They are taken as they come, in
     the order they came, and whether or not the sensors can be published: sensors that do
     not get through are tried again over the same connection. Nor do the sensors depend on
     callbacks. The broker has to agree to send them, and since Mosquitto agrees to a topic
     its access list denies, a message to `<topic>/callback/check`, which is not kept, has
-    to come back too. If either fails, the log and the status page say so, the sensors go
-    on, and the broker is asked again every minute.
+    to come back too. That is looked at every minute, since a login can lose its access
+    while it is connected. If either fails, the log and the status page say so, the sensors
+    go on, and the broker is asked again a minute later.
   - Where a URL is set too, the topic is left out of a delivery once stormhook has not
     been able to listen to the broker for two minutes. The blueprints prefer the topic,
     and a callback published where nobody listens is lost. With no URL the topic always
@@ -325,6 +328,8 @@ Two collisions to keep straight:
   alert's `ended` is queued, or when its alert is over and the trigger reports no
   `ended`. One that may have arrived is sent again before its `ended`. If the save
   before a request fails too, a restart may then drop a `started` that did arrive.
+  Since it goes by id, a target added from the pages never gets the id of a deleted one
+  that something is still owed to.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it

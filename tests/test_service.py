@@ -9,13 +9,13 @@ from typing import cast
 
 import httpx2
 import pytest
-from test_delivery import CONFIG_TOML, SECRETS_TOML
+from test_delivery import CONFIG_TOML, SECRETS_TOML, delivery, memory
 from test_nws_alerts import NOW, collection
 
 from stormhook import config
 from stormhook import service as service_module
 from stormhook.callbacks import CALLBACKS_FILE
-from stormhook.delivery import Sender
+from stormhook.delivery import Sender, Sent
 from stormhook.mqtt import Publisher
 from stormhook.poller import AlertsPoller
 from stormhook.service import Service, Source
@@ -59,7 +59,8 @@ class Stand:
         self._run = run
         self._close_error = close_error
         self.stale = False
-        self.sender = cast(Sender, SimpleNamespace(failed=failed))
+        self.sent: Sent = {}
+        self.sender = cast(Sender, SimpleNamespace(failed=failed, pending=[]))
 
     async def run(self) -> None:
         try:
@@ -297,3 +298,15 @@ async def test_a_callback_for_a_source_nothing_polls_is_waited_for_too(data_dir:
     assert not waiting.done()
     publisher.caught_up.set()
     await waiting
+
+
+def test_a_target_is_owed_what_is_queued_for_it_and_the_end_of_what_it_was_told(
+    data_dir: Path,
+) -> None:
+    service = service_in(data_dir)
+    assert service.owed == set()
+    alerts, outlook = Stand("alerts", []), Stand("outlook", [])
+    alerts.sent = memory({"alert": "told"})
+    outlook.sender = cast(Sender, SimpleNamespace(pending=[delivery(target="queued")]))
+    service.sources += [cast(Source, alerts), cast(Source, outlook)]
+    assert service.owed == {"told", "queued"}

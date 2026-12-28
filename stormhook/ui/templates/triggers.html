@@ -16,7 +16,7 @@
       <input type="hidden" name="enabled" value="{{ 'false' if t.enabled else 'true' }}">
       <button type="submit" class="secondary">{{ "Turn off" if t.enabled else "Turn on" }}</button>
     </form>
-    <form hx-post="{{ root }}/triggers/{{ t.id }}/test" hx-target="#test-{{ t.id }}" hx-swap="innerHTML" class="inline">
+    <form method="post" action="{{ root }}/triggers/{{ t.id }}/test" hx-post="{{ root }}/triggers/{{ t.id }}/test" hx-target="#test-{{ t.id }}" hx-swap="innerHTML" class="inline">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button type="submit" class="secondary">Send a test</button>
     </form>
