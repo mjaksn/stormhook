@@ -64,8 +64,8 @@ flowchart TD
 **One delivery in its lane**
 
 The payload holds `schema` (`stormhook.delivery/1`), `delivery` (`id`, the same on
-every try; `attempt`, 1 on the first; `sent_at`; `test`, false; and `callback`, a URL
-and `expires_at` or null), `trigger` (`id` and `name`), `transition` and `item`, which
+every try; `attempt`, 1 on the first; `sent_at`; `test`, false; and `callback`, a URL, an
+MQTT topic and `expires_at`, or null), `trigger` (`id` and `name`), `transition` and `item`, which
 carries `end_reason` on an `ended`. Every time is UTC to the second with a `Z`, and the
 configured location is never in it. There are three attempts, at once, then after 30
 seconds and after 90 more, and only for a failure another try could fix; a 2xx means
@@ -86,7 +86,7 @@ flowchart TD
     URL -->|"yes"| MARK["attempts plus 1 and in_flight true,<br/>then save the state file"]
     MARK --> STAMP["sent_at from the trusted clock"]
     STAMP --> ISCB{"Expects a callback?"}
-    ISCB -->|"yes"| REC["callbacks.json record: sending,<br/>expires_at = sent_at + timeout_seconds,<br/>saved before the request. The url is<br/>base_url/callbacks/ and the token"] --> AGAIN
+    ISCB -->|"yes"| REC["callbacks.json record: sending,<br/>expires_at = sent_at + timeout_seconds,<br/>saved before the request. The url is<br/>base_url/callbacks/ and the token, and with a<br/>broker mqtt_topic is topic/callback/ and it"] --> AGAIN
     ISCB -->|"no"| AGAIN{"Overtaken, obsolete or called<br/>back during those saves?"}
     AGAIN -->|"overtaken or obsolete"| SKIP
     AGAIN -->|"called back"| SKIP2
@@ -170,7 +170,8 @@ A delivery from a trigger with `expect_callback` carries `delivery.callback`: a 
 holding a token, and the `expires_at` of that try. The token is `cb_` and the
 HMAC-SHA256 of `delivery.id` under the key in `callback.key`, in URL-safe base64, so
 every try of one delivery carries the same token and a callback for a try whose answer
-was lost still counts. The automation's last action posts to it. What is awaited is kept
+was lost still counts. The automation's last action posts to it. With an MQTT broker set
+there is also a topic holding the token, to publish to instead. What is awaited is kept
 in `callbacks.json`, owner-only, so a restart neither forgets a wait nor turns away its
 callback.
 
@@ -199,6 +200,22 @@ flowchart TD
     FE --> SV
     LE --> SV
     SV["Logged without the token or the reason; its<br/>history entry says how it ended, or the entry made<br/>when the receiver answers does;<br/>callbacks.json saved"] --> E204["204"]
+```
+
+**A callback arrives over MQTT**
+
+The publisher that keeps the sensors listens under `<topic>/callback/` too, and looks
+every two seconds. From there on the call is the same one.
+
+```mermaid
+flowchart TD
+    M(["A message on topic/callback/token,<br/>kept by the broker or not"]) --> SH{"Named like a token,<br/>and not empty?"}
+    SH -->|"no: another device's, or<br/>stormhook's own clearing"| LEFT(["Left alone"])
+    SH -->|"yes"| W{"A test or a delivery<br/>waits for the token?"}
+    W -->|"no: unknown, or used up"| LN["Logged, without the token"] --> CLR
+    W -->|"yes"| P{"JSON with status succeeded or<br/>failed, in 16 KiB at most?"}
+    P -->|"no"| LU["Warning in the log: the token is<br/>not used up, so a corrected<br/>message still counts"] --> CLR
+    P -->|"yes"| SAME["Taken as the POST above"] --> CLR["Cleared from the broker, after it was taken:<br/>a stop in between has it come again,<br/>and a used token is turned away"]
 ```
 
 **A record's life within one run**
@@ -465,7 +482,7 @@ flowchart TD
 ## 6. Editing settings, targets and triggers
 
 The settings page sets the location and contact address, the failure email, the MQTT
-sensors, the callbacks, the units and the staleness limits; the targets page adds, renames and
+broker, the callbacks, the units and the staleness limits; the targets page adds, renames and
 removes webhooks; the triggers page adds, edits, turns on and off and removes triggers.
 Every form is checked by the same models that load the files, so the page cannot save
 what the loader would refuse, and a save starts everything again in the same process.
@@ -579,7 +596,7 @@ flowchart TD
     START --> FRAG["200: the test's line, which asks<br/>GET /probes/{id} a second after each<br/>answer until the test has ended"]
     START --> URL{"The target's URL?"}
     URL -->|"none"| FNO["Failed: the target has no URL"]
-    URL -->|"yes"| CBQ{"The trigger expects a callback,<br/>and base_url is set?"}
+    URL -->|"yes"| CBQ{"The trigger expects a callback, and<br/>base_url is set or the MQTT<br/>publisher is running?"}
     CBQ -->|"yes"| TOK["A random token, in memory only, good for one call.<br/>The wait is timeout_seconds, at most 300 s,<br/>and starts before the request, so a fast<br/>automation's callback counts"]
     CBQ -->|"no"| PAY
     TOK --> PAY["samples.sample_payload(): a made-up item the trigger<br/>would match, saying it is a test, as a started<br/>with attempt 1 and a fresh delivery id, and<br/>delivery.test true. Its dates are the point's,<br/>in its time zone once a poller has looked<br/>that up, in UTC until then"]
@@ -588,7 +605,7 @@ flowchart TD
     POST -->|"refused, reset, or<br/>a URL it will not use"| FR["Failed: the receiver could not be<br/>reached, naming the error's type"]
     POST -->|"not 2xx"| FS["Failed: the receiver answered HTTP N;<br/>for 400, 404 or 405, check the URL<br/>and the automation's allowed methods"]
     POST -->|"2xx, no callback"| OKN["Passed: the receiver answered.<br/>That shows it got the test,<br/>not that an automation ran"]
-    POST -->|"2xx, callback awaited"| WT{"POST /callbacks/{token}<br/>before the deadline the payload's<br/>expires_at gave? The wait after the<br/>response is only what is left of it.<br/>A token that is not ASCII is turned away"}
+    POST -->|"2xx, callback awaited"| WT{"POST /callbacks/{token}, or a message<br/>on its topic, before the deadline the payload's<br/>expires_at gave? The wait after the<br/>response is only what is left of it.<br/>A token that is not ASCII is turned away"}
     WT -->|"succeeded"| OKC["Passed: the automation ran<br/>and called back"]
     WT -->|"failed"| FCB["Failed: the automation said it failed,<br/>with up to 300 characters of its reason"]
     WT -->|"no callback"| FNC["Failed: no callback within N seconds"]

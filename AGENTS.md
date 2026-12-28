@@ -23,7 +23,8 @@ polls NWS alerts for the point, waiting 30 seconds after each request
 (`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
 an `nws.alerts` trigger reports to its target as the documented payload
 (`stormhook/delivery.py`). A trigger that expects a callback has its deliveries carry a
-callback URL, and `POST /callbacks/{token}` takes the call (`stormhook/callbacks.py`).
+callback URL, and `POST /callbacks/{token}` takes the call (`stormhook/callbacks.py`);
+with an MQTT broker set they carry a topic too, and a message there does the same.
 If email is set up, it emails the owner when NWS alerts go stale and again when they are
 current, and when a callback is missed or reports a failure or a callback-expecting
 trigger's delivery fails (`stormhook/mail.py`); `stormhook --test-email`, or **Send a
@@ -86,10 +87,12 @@ on and the items it is on for, plus its own health as `/health` has it (the stal
 and the counts of failures), as sensors Home Assistant finds by MQTT discovery. That is a
 view of what the triggers already hold: it decides nothing, commands nothing, and
 publishes no item a trigger did not start. MQTT is never
-a target, no trigger can choose it, and stormhook takes no command from it. Webhooks stay
+a target and no trigger can choose it. Webhooks stay
 the way to act on the weather, with their retries, callbacks and history, which the
-sensors have none of. A request to publish anything else, or to act on an MQTT message,
-is a request to break this rule; say so.
+sensors have none of. The one message stormhook takes from the broker is a callback for a
+delivery it is waiting on, which says what the same callback says over HTTP and changes
+nothing else. A request to publish anything else, or to act on any other MQTT message, is
+a request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -205,6 +208,16 @@ Two collisions to keep straight:
     `trigger.json`. The token is the whole of the authentication, so it is treated like
     a target URL: never logged, and uvicorn's access log shows its path as
     `/callbacks/[redacted]`.
+  - With an MQTT broker set, the delivery also carries a topic that ends in the same
+    token, `<topic>/callback/<token>`, and the automation can publish there instead. Home
+    Assistant has an action for that already, so it needs nothing in its
+    `configuration.yaml`, and the blueprints prefer it. The message has to say
+    `{"status": ...}`: an empty one is stormhook clearing the topic. Retained, it waits
+    for a stormhook that is starting again. stormhook takes it first and clears it after,
+    and touches nothing under that topic that is not named like a token. `base_url` is
+    required for a callback only where no broker is set.
+  - The blueprints publish only to a topic of that shape. A webhook's caller could
+    otherwise have Home Assistant publish anywhere on its broker.
   - Every delivery the trigger makes expects one, its started, updated and ended
     transitions alike, while the trigger is enabled and reports to that target. The
     `ended` it sends when it is disabled or pointed elsewhere expects none, since the
@@ -237,7 +250,7 @@ Two collisions to keep straight:
     Within a run every deadline counts on the monotonic clock, so NTP putting the clock
     right moves none of them.
   - The receiver has to be able to reach stormhook's callback endpoint, which is the
-    service's one inbound surface besides its own UI and health check.
+    service's one inbound surface besides its own UI and health check, or its broker.
 - **The failure email covers three things**: a callback that was missed or reported a
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
@@ -401,7 +414,9 @@ Two collisions to keep straight:
   no access to Home Assistant's own API, which would be an administrator's: it asks the
   Supervisor for the MQTT broker, when somebody presses the button for it, and nothing
   else. Home Assistant means to replace the token it asks with by a socket only root can
-  open, so nothing but that button may ever depend on it. The app's own health check
+  open, so nothing but that button may ever depend on it. For the same reason the pages do not
+  import a blueprint: a link opens Home Assistant's own page for that, where somebody
+  confirms it. The app's own health check
   replaces the image's and asks only whether the port answers, since a restart for a stale
   source would lose the failure email that reports it. There has to be one: Home
   Assistant waits for a check to pass before it opens the pages, and takes `HEALTHCHECK

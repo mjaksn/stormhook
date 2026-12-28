@@ -3,7 +3,7 @@
 A :class:`Service` holds the parts no one source owns: the time stormhook trusts
 (:class:`stormhook.clock.TrustedClock`), the callbacks
 (:class:`stormhook.callbacks.Callbacks`), which take any source's deliveries at one
-endpoint, the failure email (:class:`stormhook.mail.Mailer`), if email is set up, and
+endpoint or over MQTT, the failure email (:class:`stormhook.mail.Mailer`), if email is set up, and
 the sensors (:class:`stormhook.mqtt.Publisher`), if an MQTT broker is.
 Each source's poller registers with it and keeps its own state file, outbox and sender.
 NWS alerts are always polled, and every other source while an enabled trigger reads it
@@ -128,6 +128,7 @@ class Service:
             data_dir,
             callback_key if callback_key is not None else load_key(data_dir),
             base_url=settings.config.callbacks.base_url,
+            mqtt_topic=settings.config.mqtt.callbacks if settings.config.mqtt else None,
             timeout=settings.config.callbacks.timeout_seconds,
             report=mailer.report if mailer is not None else None,
             # Deadlines are stamped and read by the time sources are judged by, since a

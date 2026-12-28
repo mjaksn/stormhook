@@ -11,8 +11,9 @@ blueprint:
     in a script and start it with `script.turn_on`.
 
 
-    The callback needs this in configuration.yaml, once, and a restart after adding it.
-    A blueprint cannot add it for you:
+    The callback goes over MQTT if stormhook's settings page has your MQTT broker, and then
+    needs nothing else. Without one, it needs this in configuration.yaml, once and exactly
+    as it stands, and a restart after adding it:
 
 
     ```yaml
@@ -36,8 +37,9 @@ blueprint:
     webhook_id:
       name: Webhook ID
       description: >-
-        The last part of the target's URL in stormhook, after `/api/webhook/`. Long and
-        random: whoever knows it can run this automation.
+        Make one up, long and random, such as a password manager makes: whoever knows it
+        can run this automation. It is also the last part of the target's URL in
+        stormhook, after `/api/webhook/`.
       selector:
         text:
     trigger_ids:
@@ -89,7 +91,8 @@ blueprint:
         stormhook_url:
           name: stormhook's own address
           description: >-
-            Optional. The `base_url` under callbacks in stormhook, such as
+            Leave empty, unless a callback has to go over the network and not by MQTT.
+            Then it is the address under callbacks on stormhook's settings page, such as
             `http://192.0.2.10:5002`. Set, a callback goes nowhere else.
           default: ""
           selector:
@@ -113,6 +116,10 @@ variables:
   transition: "{{ trigger.json.transition }}"
   is_test: "{{ trigger.json.delivery.test }}"
   callback_url: "{{ (trigger.json.delivery.callback or {}).url | default('', true) }}"
+  # Only one of stormhook's own, whatever a caller that knows the webhook asks for.
+  callback_topic: >-
+    {% set topic = (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) %}
+    {{ topic if topic is match('^[a-z0-9][a-z0-9_-]*/callback/cb_[A-Za-z0-9_-]{43}$') else '' }}
   # The same in stormhook_phone.yaml; tests/test_blueprints.py keeps the two alike.
   title: >-
     {% set names = {'min_temperature': 'Low', 'max_temperature': 'High'} %}
@@ -163,12 +170,22 @@ actions:
         sequence: !input ended_actions
   # Last, so that it says the actions above went through.
   - alias: Call stormhook back
-    if:
-      - "{{ callback_url != '' }}"
-      - >-
-        {{ stormhook_url == '' or
-        callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
-    then:
-      - action: rest_command.stormhook_confirm
-        data:
-          url: "{{ callback_url }}"
+    choose:
+      - conditions: "{{ callback_topic != '' and stormhook_url == '' }}"
+        sequence:
+          - action: mqtt.publish
+            data:
+              topic: "{{ callback_topic }}"
+              payload: '{"status": "succeeded"}'
+              qos: 1
+              # Kept by the broker until stormhook has it, should it be away just now.
+              retain: true
+      - conditions:
+          - "{{ callback_url != '' }}"
+          - >-
+            {{ stormhook_url == '' or
+            callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
+        sequence:
+          - action: rest_command.stormhook_confirm
+            data:
+              url: "{{ callback_url }}"

@@ -1,23 +1,23 @@
-"""The HTTP application: a health check, the callback endpoint, the settings UI, and polling.
+"""The HTTP application: a health check, the callbacks, the settings UI, and polling.
 
 A callback's token is in its path and is the whole of its authentication. uvicorn's
 access log prints every request's path, so :func:`redact_access_log` rewrites a
-callback's to ``/callbacks/[redacted]`` before it is written.
+callback's to ``/callbacks/[redacted]`` before it is written. A callback that comes over
+MQTT is taken here too, since a test's token is the settings UI's to know.
 """
 
 import asyncio
 import contextlib
-import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 from fastapi import FastAPI, Request, Response
 
 from stormhook import __version__
-from stormhook.callbacks import Said
+from stormhook.callbacks import BODY_LIMIT, Said, read_body
 from stormhook.service import Service
 
 if TYPE_CHECKING:
@@ -25,8 +25,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("stormhook.nws_alerts")
 
-# A callback body bigger than this is not one stormhook can read.
-BODY_LIMIT = 16 * 1024
 _TOKEN_PATH = re.compile(r"(/callbacks/)[^/?#\s\"]*", re.IGNORECASE)
 
 
@@ -77,19 +75,8 @@ async def _read(request: Request) -> bytes | None:
 
 
 def _said(body: bytes) -> tuple[Said, str | None] | None:
-    """Read a callback body: none, or a status and an optional reason. None if unreadable."""
-    if not body.strip():
-        return "succeeded", None
-    try:
-        data: Any = json.loads(body)
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    status, reason = data.get("status"), data.get("reason")
-    if status not in ("succeeded", "failed") or not (reason is None or isinstance(reason, str)):
-        return None
-    return ("succeeded", None) if status == "succeeded" else ("failed", reason)
+    """Read a request's callback body, where none at all says it succeeded."""
+    return read_body(body) if body.strip() else ("succeeded", None)
 
 
 def _report_end(task: asyncio.Task[None]) -> None:
@@ -194,6 +181,32 @@ def create_app(
 
         mount(app, ui)
 
+    def awaited(token: str) -> bool:
+        """Whether a delivery, or a test from the settings UI, waits for ``token``."""
+        return (ui is not None and ui.probes.takes(token)) or (
+            service is not None and service.callbacks.known(token)
+        )
+
+    async def take(token: str, said: Said, reason: str | None) -> bool:
+        """Take a callback for whichever waits for it. Return False if none does."""
+        if ui is not None and ui.probes.takes(token):
+            return ui.probes.receive(token, said, reason)
+        return service is not None and await service.callbacks.receive(token, said, reason)
+
+    async def take_message(token: str, payload: bytes) -> None:
+        """Take a callback that came over MQTT, where only the log can answer."""
+        said = read_body(payload)
+        if not awaited(token) or (said is not None and not await take(token, *said)):
+            log.info("A callback came over MQTT for nothing that is waited for")
+        elif said is None:
+            log.warning(
+                'A callback over MQTT could not be read; it has to be {"status": "succeeded"},'
+                ' or "failed" with an optional reason'
+            )
+
+    if service is not None and service.publisher is not None:
+        service.publisher.take = take_message
+
     @app.get("/health", summary="Is the service up")
     async def health(response: Response) -> dict[str, str | int | bool | list[str]]:
         """Say whether the service is up and polling, and which version it is.
@@ -254,20 +267,12 @@ def create_app(
         corrected call still counts. A test from the settings UI waits at the same
         address with a token of its own (:mod:`stormhook.ui.probes`).
         """
-        probes = ui.probes if ui is not None else None
-        testing = probes is not None and probes.takes(token)
-        if not testing and (service is None or not service.callbacks.known(token)):
+        if not awaited(token):
             return Response(status_code=404)
         body = await _read(request)
         said = None if body is None else _said(body)
         if said is None:
             return Response(status_code=422)
-        if testing:
-            assert probes is not None
-            return Response(status_code=204 if probes.receive(token, *said) else 404)
-        assert service is not None
-        if not await service.callbacks.receive(token, *said):
-            return Response(status_code=404)
-        return Response(status_code=204)
+        return Response(status_code=204 if await take(token, *said) else 404)
 
     return app

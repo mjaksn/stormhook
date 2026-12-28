@@ -768,8 +768,9 @@ async def use_home_assistants_broker(request: Request) -> Response:
         return _page(request, "settings.html", context, status=400)
 
     def broker(form: dict[str, Any], data: dict[str, Any]) -> None:
-        # The topic and the discovery prefix stay as they are.
-        data["mqtt"] = (data.get("mqtt") or {}) | found
+        # The discovery prefix stays as it is, and so does the topic with none typed.
+        topic = form.get("topic", "").strip()
+        data["mqtt"] = (data.get("mqtt") or {}) | found | ({"topic": topic} if topic else {})
 
     def login(form: dict[str, Any], data: dict[str, Any]) -> None:
         data.pop("mqtt", None)
@@ -945,6 +946,7 @@ def _edit_context(
         "transitions": forms.TRANSITIONS,
         "common_events": forms.COMMON_EVENTS,
         "base_url_set": settings.config.callbacks.base_url is not None,
+        "mqtt_set": settings.config.mqtt is not None,
     }
 
 
@@ -1133,7 +1135,8 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
     if trigger is None:
         raise HTTPException(404, "No such trigger.")
     ui = _ui(request)
-    probe = ui.probes.start(trigger, settings, ui.history, zone=_zone(ui))
+    listening = ui.service is not None and ui.service.publisher is not None
+    probe = ui.probes.start(trigger, settings, ui.history, zone=_zone(ui), listening=listening)
     if probe is None:
         return _page(request, "_probe.html", {"probe": None, "busy": True})
     # Let the request go, so a receiver that answers at once is shown at once.

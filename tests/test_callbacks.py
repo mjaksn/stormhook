@@ -8,7 +8,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -51,6 +51,7 @@ from stormhook.callbacks import (
 from stormhook.delivery import Sender
 from stormhook.history import History
 from stormhook.poller import AlertsPoller
+from stormhook.service import Service
 from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.storage import write_atomic
 
@@ -95,11 +96,14 @@ def callbacks_in(
     report: Callable[[mail.Event], None] | None = None,
     clock: Callable[[], datetime] = lambda: NOW,
     monotonic: Callable[[], float] = time.monotonic,
+    base_url: str | None = BASE,
+    mqtt_topic: str | None = None,
 ) -> Callbacks:
     return Callbacks(
         data_dir,
         load_key(data_dir),
-        base_url=BASE,
+        base_url=base_url,
+        mqtt_topic=mqtt_topic,
         timeout=timeout,
         report=report,
         clock=clock,
@@ -264,12 +268,27 @@ async def test_every_try_carries_the_same_token_and_its_own_deadline(
     for sent in (first, second):
         assert sent["delivery"]["callback"] == {
             "url": url,
+            "mqtt_topic": None,
             "expires_at": (NOW + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     (record,) = poller.callbacks.records
     assert record.state == "waiting"
     await poller.aclose()
     assert url.rsplit("/", 1)[1] not in caplog.text
+
+
+@pytest.mark.parametrize("base_url", [BASE, None])
+def test_with_a_broker_a_callback_can_come_over_mqtt(data_dir: Path, base_url: str | None) -> None:
+    callbacks = callbacks_in(data_dir, base_url=base_url, mqtt_topic="stormhook/callback")
+    said = callbacks.payload(DLV, NOW)
+    # One token, whichever way it comes back.
+    assert said is not None
+    assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
+    assert said["url"] == (None if base_url is None else f"{BASE}/callbacks/{token(data_dir)}")
+
+
+def test_with_no_way_to_call_back_none_is_asked_for(data_dir: Path) -> None:
+    assert callbacks_in(data_dir, base_url=None).payload(DLV, NOW) is None
 
 
 @pytest.mark.anyio
@@ -1342,3 +1361,68 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
     assert text.count("/callbacks/[redacted]") >= 9
     assert used not in text
     assert spare not in text
+
+
+# Over MQTT
+
+
+SUCCEEDED = b'{"status": "succeeded"}'
+
+
+async def over_mqtt(data_dir: Path) -> tuple[Service, Callable[[str, bytes], Awaitable[None]]]:
+    """Return a service with a broker set, and what its publisher hands callbacks to."""
+    text = CONFIG_TOML.replace(*EXPECT) + '\n[mqtt]\nhost = "192.0.2.30"\n'
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    service = cli.make_service(config.load(data_dir), data_dir)
+    assert service is not None and service.publisher is not None
+    create_app(service)
+    take = service.publisher.take
+    assert take is not None
+    return service, take
+
+
+@pytest.mark.anyio
+async def test_a_callback_over_mqtt_ends_the_wait(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    said = service.callbacks.payload(DLV, NOW)
+    assert said is not None and said["url"] is None
+    assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
+    await take(token(data_dir), SUCCEEDED)
+    assert service.callbacks.records == []
+    assert f"Callback for delivery {DLV}" in caplog.text
+    # The token is used up, however the second one comes.
+    await take(token(data_dir), SUCCEEDED)
+    assert "for nothing that is waited for" in caplog.text
+    assert token(data_dir) not in caplog.text
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_callback_over_mqtt_can_report_a_failure(data_dir: Path) -> None:
+    service, take = await over_mqtt(data_dir)
+    events: list[mail.Event] = []
+    service.callbacks.report = events.append
+    await answered(service.callbacks)
+    await take(token(data_dir), json.dumps({"status": "failed", "reason": REASON}).encode())
+    (event,) = events
+    assert REASON in event.detail
+    await service.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("payload", [b"done", b"[]", b'{"status": "ok"}', b" " * 20_000, b"\xff"])
+async def test_an_unreadable_callback_over_mqtt_is_logged_and_leaves_the_token(
+    data_dir: Path, caplog: pytest.LogCaptureFixture, payload: bytes
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    await take(token(data_dir), payload)
+    assert "could not be read" in caplog.text and token(data_dir) not in caplog.text
+    assert len(service.callbacks.records) == 1
+    await take(token(data_dir), SUCCEEDED)
+    assert service.callbacks.records == []
+    await service.aclose()

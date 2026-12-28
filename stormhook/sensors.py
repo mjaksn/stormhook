@@ -53,14 +53,18 @@ class Sensors:
         # when the connection is lost.
         self.status = f"{broker.topic}/status"
         self._health = f"{broker.topic}/health"
-        # What to listen to: all that is published, to know that it gets there, and
-        # with it this copy's sensors, whichever triggers it had when it made them.
+        # Where an automation can call back: no sensor's, but on the same connection.
+        self.callbacks = broker.callbacks
+        # What to listen to: the callbacks, and all that is published, to know that it
+        # gets there, and with it this copy's sensors, whichever triggers it had when it
+        # made them.
         # Another device's messages can come with them: leftover tells those apart.
         self.patterns = (
             self.status,
             self._health,
             f"{self._discovery}/+/config",
             f"{broker.topic}/trigger/+",
+            f"{self.callbacks}/+",
         )
         self._own = {*self.configs(), *(self._topic(t) for t in self._triggers)}
 

@@ -428,3 +428,23 @@ async def test_a_message_from_before_is_not_taken_for_a_topic_being_cleared(
     assert link.uncleared() == {"stormhook/trigger/gone"}
     link._clearing.clear()
     await link.close()
+
+
+@pytest.mark.anyio
+async def test_a_callback_is_heard_whether_or_not_the_broker_had_kept_it(
+    broker: SmallBroker,
+) -> None:
+    token, other = "cb_" + "a" * 43, "cb_" + "B-_4" * 10 + "xyz"
+    broker.kept = {f"stormhook/callback/{token}": b"{}"}
+    link = link_to(broker)
+    await link.open()
+    link.listen(("stormhook/trigger/+", "stormhook/callback/+"))
+    # Not a token's: something else a device of the same name keeps there.
+    link.publish("stormhook/callback/door", "open")
+    # Its own clearing of one comes back too, and says nothing.
+    link.publish(f"stormhook/callback/{token}", "")
+    link.publish(f"stormhook/callback/{other}", '{"status": "succeeded"}', keep=False)
+    await link.confirm({"stormhook/trigger/tornado": "{}"})
+    assert link.called() == [(token, b"{}"), (other, b'{"status": "succeeded"}')]
+    assert link.called() == [] and link.heard() == {} and link.uncleared() == set()
+    await link.close()

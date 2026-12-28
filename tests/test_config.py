@@ -290,9 +290,13 @@ def test_ids_must_be_unique(tmp_path: Path) -> None:
     assert "trigger id used more than once" in str(error_for(write(tmp_path, config_text=text)))
 
 
-def test_a_callback_trigger_needs_a_base_url(tmp_path: Path) -> None:
+def test_a_callback_trigger_needs_a_way_to_call_back(tmp_path: Path) -> None:
     text = CONFIG_TOML.replace('base_url = "http://192.0.2.10:5002"\n', "")
-    assert "base_url is required" in str(error_for(write(tmp_path, config_text=text)))
+    assert "base_url or [mqtt] is required" in str(error_for(write(tmp_path, config_text=text)))
+    # Or a broker to call back through.
+    broker = text + '\n[mqtt]\nhost = "192.0.2.30"\ntopic = "trial"\n'
+    found = config.load(write(tmp_path, config_text=broker)).config.mqtt
+    assert found is not None and found.callbacks == "trial/callback"
 
 
 @pytest.mark.parametrize("report", ["[]", '["started", "started"]', '["begun"]'])

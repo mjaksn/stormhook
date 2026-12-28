@@ -5,12 +5,16 @@ sensor when it opens and what has changed after that, and opens another when it 
 It only reads what the pollers hold: a broker that is down, slow or wrong delays no poll
 and no delivery, and a sensor's failure stops nothing else.
 
+An automation can call back over the same connection, on a topic that ends in the
+token its delivery carried. What comes there is handed to :attr:`Publisher.take`, then
+cleared: a message the broker was told to keep waits out a stormhook that is away.
+
 Everything is published retained, so Home Assistant has it again after its own restart.
 The broker is told at the start of each connection to say ``offline`` for stormhook if
 it is lost (the MQTT last will), so sensors nobody is updating turn unavailable.
 
-The broker's address and login are never put in a log line or an exception. Only the
-kind of failure is.
+The broker's address and login, and a callback's token, are never put in a log line or an
+exception. Only the kind of failure is.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import socket
 import ssl
 import threading
@@ -31,6 +36,7 @@ from paho.mqtt import client as paho
 from paho.mqtt.enums import CallbackAPIVersion, MQTTErrorCode, MQTTProtocolVersion
 from paho.mqtt.reasoncodes import ReasonCode
 
+from stormhook.callbacks import BODY_LIMIT
 from stormhook.config import MqttBroker, MqttLogin
 from stormhook.sensors import OFFLINE, ONLINE, Sensors
 
@@ -54,6 +60,8 @@ ANSWER_SECONDS = 30.0
 CLOSE_SECONDS = 2.0
 # Without a message for half as long again, the broker takes stormhook to be gone.
 KEEPALIVE_SECONDS = 30
+# A callback's token. Anything else under that topic is not stormhook's to read or clear.
+_TOKEN = re.compile(r"cb_[A-Za-z0-9_-]{43}")
 
 log = logging.getLogger("stormhook.mqtt")
 
@@ -95,6 +103,10 @@ class Link(Protocol):
 
     def heard(self) -> dict[str, bytes]:
         """Return what it was found to keep since the last call, each message by topic."""
+        ...
+
+    def called(self) -> list[tuple[str, bytes]]:
+        """Return the callbacks that came since the last call: each token, and its message."""
         ...
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
@@ -140,6 +152,8 @@ class Publisher:
         self._sensors = sensors
         self._connect = connect
         self._sleep = sleep
+        # Given each callback that comes: its token and its message. Set by the application.
+        self.take: Callable[[str, bytes], Awaitable[None]] | None = None
         # Whether the sensors in the broker are being kept up to date now.
         self.connected = False
         # Set to take the sensors out of the broker on stopping, as when they are
@@ -205,6 +219,8 @@ class Publisher:
         looks = 0
         while True:
             await self._sleep(LOOK_SECONDS)
+            # First, for one that came just before the link was lost.
+            await self._take_callbacks(link)
             link.check()
             looks += 1
             again = looks % round(STEADY_SECONDS / LOOK_SECONDS) == 0
@@ -224,6 +240,22 @@ class Publisher:
                     link.publish(sensors.status, ONLINE, keep=False)
             published = states
             gone |= self._clear(link)
+
+    async def _take_callbacks(self, link: Link) -> None:
+        """Hand over the callbacks that came, then clear each from the broker."""
+        calls = link.called()
+        for token, payload in calls:
+            if self.take is None:
+                continue
+            try:
+                await self.take(token, payload)
+            except Exception as e:
+                # Cleared all the same, or it would come again with each connection.
+                log.error("A callback over MQTT could not be taken (%s)", type(e).__name__)
+        # After them all: a stop in between leaves the message for the next start, and a
+        # token that is used up by then is turned away.
+        for token, _ in calls:
+            link.publish(f"{self._sensors.callbacks}/{token}", "")
 
     def _clear(self, link: Link) -> set[str]:
         """Clear what the broker was found to keep for triggers that are gone.
@@ -301,6 +333,8 @@ class PahoLink:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._opened: asyncio.Future[None] | None = None
         self._lost: str | None = None
+        # The callbacks that came, by topic, until called() hands them over.
+        self._called: dict[str, bytes] = {}
         # What the broker was found to keep, by topic, until heard() hands it over.
         self._kept: dict[str, bytes] = {}
         # The topics confirm waits to hear on, each until it does.
@@ -384,11 +418,24 @@ class PahoLink:
         self._tell(self._drop, "the connection to the broker was lost")
 
     def _on_message(self, client: paho.Client, userdata: Any, message: paho.MQTTMessage) -> None:
+        if message.payload and self._token(message.topic) is not None:
+            # One byte over what can be read is enough to tell that it cannot be.
+            payload = bytes(message.payload[: BODY_LIMIT + 1])
+            self._tell(partial(self._call, payload), message.topic)
+            return
         # What is published now comes back too, but not marked as kept.
         if not message.retain:
             self._tell(self._echo if message.payload else self._cleared, message.topic)
         elif message.payload:
             self._tell(partial(self._hear, bytes(message.payload)), message.topic)
+
+    def _token(self, topic: str) -> str | None:
+        parent, _, token = topic.rpartition("/")
+        return token if parent == self._broker.callbacks and _TOKEN.fullmatch(token) else None
+
+    def _call(self, payload: bytes, topic: str | None) -> None:
+        if topic is not None:
+            self._called[topic] = payload
 
     def _hear(self, payload: bytes, topic: str | None) -> None:
         if topic is not None:
@@ -412,6 +459,11 @@ class PahoLink:
         """Return what it was found to keep since the last call, each message by topic."""
         heard, self._kept = self._kept, {}
         return heard
+
+    def called(self) -> list[tuple[str, bytes]]:
+        """Return the callbacks that came since the last call: each token, and its message."""
+        called, self._called = self._called, {}
+        return [(topic.rpartition("/")[2], payload) for topic, payload in called.items()]
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
         """Send a message, for the broker to keep or not; an empty one clears the topic."""

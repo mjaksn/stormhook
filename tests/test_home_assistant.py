@@ -126,9 +126,10 @@ def alone(ui: UiContext) -> httpx2.AsyncClient:
 
 
 def addresses(response: httpx2.Response) -> Iterator[str]:
+    """Yield each address on the page that is stormhook's own."""
     found = ADDRESS.findall(response.text)
     assert found, response.text
-    yield from found
+    yield from (a for a in found if not a.startswith(("https://", "/_my_redirect/")))
 
 
 # Pages at the root, and under a path
@@ -149,12 +150,14 @@ async def test_every_address_on_the_containers_pages_is_at_the_root(data_dir: Pa
 
 
 def test_no_page_or_script_has_an_address_of_its_own() -> None:
-    """Every address in a template starts with the path, and no script names one."""
+    """Every address of stormhook's in a template starts with the path, and no script has one."""
+    elsewhere = ("https://", "/_my_redirect/blueprint_import?")
     ui = Path(__file__).parent.parent / "stormhook" / "ui"
     for template in sorted((ui / "templates").glob("*.html")):
         text = template.read_text(encoding="utf-8")
         for address in ADDRESS.findall(text):
-            assert address.startswith(("{{ root }}/", "{{ next }}")), (template.name, address)
+            starts = ("{{ root }}/", "{{ next }}", *elsewhere)
+            assert address.startswith(starts), (template.name, address)
     for script in ("restart.js", "data.js"):
         text = (ui / "static" / script).read_text(encoding="utf-8")
         assert not re.search(r"[\"']/", text), script
@@ -453,6 +456,38 @@ async def test_an_address_with_a_slash_too_many_does_not_leave_the_app(app_ui: U
         response = await client.get("/settings/")
     assert response.status_code == 404
     assert "location" not in response.headers
+
+
+@pytest.mark.anyio
+async def test_a_trial_beside_another_copy_takes_a_topic_of_its_own(
+    app_ui: UiContext, data_dir: Path
+) -> None:
+    async with through(app_ui) as client:
+        token = csrf_of(await client.get("/settings"))
+        address = "/settings/mqtt/home-assistant"
+        response = await client.post(address, data={"csrf": token, "topic": "Not one"})
+        assert response.status_code == 400 and "mqtt.topic" in response.text
+        response = await client.post(address, data={"csrf": token, "topic": " storm-trial "})
+        assert response.status_code == 200
+        found = saved_config(data_dir).mqtt
+        assert found is not None and found.topic == "storm-trial"
+        # Pressed again with the box empty, as for a login that changed, it stays.
+        await client.post(address, data={"csrf": token, "topic": ""})
+        found = saved_config(data_dir).mqtt
+        assert found is not None and found.topic == "storm-trial"
+
+
+@pytest.mark.anyio
+async def test_the_blueprint_buttons_open_this_home_assistants_own_import_page(
+    app_ui: UiContext,
+) -> None:
+    async with through(app_ui) as client:
+        page = (await client.get("/targets")).text
+    links = re.findall(r'<a [^>]*href="/_my_redirect/blueprint_import\?[^>]*>', page)
+    assert len(links) == 2
+    # Out of the frame, or Home Assistant would open inside itself.
+    assert all('target="_top"' in link for link in links)
+    assert "my.home-assistant.io" not in page
 
 
 # The broker Home Assistant has

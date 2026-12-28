@@ -14,6 +14,18 @@ says how.
   broker's login from Home Assistant, and takes in the settings of a stormhook that runs
   in Docker. It needs Home Assistant 2026.12 or later on a 64-bit machine, with its
   Supervisor at 2026.10.4 or later.
+- An automation can call back over MQTT. With a broker set, a payload's
+  `delivery.callback` has an `mqtt_topic` beside its `url`, and a message there counts as
+  the `POST` does. Both blueprints use it when it is there, so Home Assistant needs no
+  `rest_command` for them. Import them again to have that: **Blueprints**, then
+  **Re-import blueprint**. Without a broker nothing changes.
+- Buttons on the targets page that open Home Assistant's import page for each blueprint.
+
+### Changed
+
+- `callbacks.base_url` is no longer required for a trigger that expects a callback while
+  an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
+  such a configuration, so set the address again before going back to it.
 
 ## 0.2.0 - 2026-12-27
 

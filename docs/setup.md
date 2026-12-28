@@ -90,9 +90,11 @@ In `secrets.toml`, set:
 In `config.toml`, set:
 
 - `callbacks.base_url`: the address Home Assistant can reach stormhook at, such as
-  `http://192.0.2.10:5002`. Change it from the example's value: it is needed whenever
+  `http://192.0.2.10:5002`: the address of the Pi, and the port from step 3. Change it
+  from the example's value: it is needed whenever
   a trigger has `expect_callback = true`, as the example's `tornado-warning` does,
-  and stormhook cannot tell when it points at the wrong machine.
+  and stormhook cannot tell when it points at the wrong machine. With an MQTT broker set,
+  automations can call back through that instead, and you can leave the address out.
 - `[email]`: your SMTP server.
 - The targets and triggers you want. The example has one trigger of each kind; delete
   the ones you do not need. `docs/design/payload-and-config.md` describes every
@@ -216,7 +218,8 @@ The payload never carries your coordinates.
 
 Two blueprints make the automation for you, from a form in Home Assistant. Both call
 stormhook back last, if the trigger expects a callback, and both write a title and a
-message for each kind of weather.
+message for each kind of weather. The targets page has a button to import each, and so do
+the links here.
 
 - **Phone alerts** sends to the phones you pick. An update replaces the alert before
   it, and the end clears it or says that it is over. You choose which triggers ring even
@@ -235,21 +238,12 @@ https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_phone.yaml
 https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
 ```
 
-For the callback, add this to `configuration.yaml` once and restart Home Assistant. A
-blueprint cannot do it for you:
-
-```yaml
-rest_command:
-  stormhook_confirm:
-    url: "{{ url }}"
-    method: post
-```
-
-Then make an automation from the blueprint. Its **Webhook ID** is the last part of the
-target's URL in stormhook. Several triggers can share a target and one automation; use a
-target and an automation of their own for those that should do something else. Do not
-give two automations the same webhook where a callback is expected: the first to finish
-would answer for both.
+Then make an automation from the blueprint. For its **Webhook ID**, make up a long random
+text of letters and digits. In stormhook, the target's URL is Home Assistant's address,
+then `/api/webhook/`, then that same id. Several triggers can share a target and one
+automation; use a target and an automation of their own for those that should do something
+else. Do not give two automations the same webhook where a callback is expected: the first
+to finish would answer for both.
 
 Send a test from the triggers page to try it. A test alerts the phones, as "Test: ...",
 and rings if that trigger is one that rings on silent. In the other blueprint a test only
@@ -264,6 +258,33 @@ to send to it, not that each phone showed the alert. When Google's or Apple's se
 refuses an alert or cannot be reached, Home Assistant only writes that in its log. The
 same goes for a phone notification among your own actions. Give each phone a device name
 of its own in the Home Assistant app: of two with one name, only one gets the alert.
+
+#### The callback
+
+You have no address to look up for the callback: stormhook sends one along with each
+request. If the settings page has the MQTT broker Home Assistant uses (see
+[Sensors for your dashboards](#sensors-for-your-dashboards)), the blueprints call back
+through it, and Home Assistant needs nothing else.
+
+#### Calling back without MQTT
+
+Without a broker, the automation calls stormhook over the network:
+
+1. On stormhook's settings page, set **Address receivers call back to**: the address of the
+   machine stormhook runs on and its port, such as `http://192.0.2.10:5002`. The Home
+   Assistant app fills in its own.
+2. Add this to Home Assistant's `configuration.yaml` once, exactly as it stands, and
+   restart Home Assistant. `{{ url }}` is not for you to fill in: Home Assistant puts the
+   address stormhook sent there each time.
+
+   ```yaml
+   rest_command:
+     stormhook_confirm:
+       url: "{{ url }}"
+       method: post
+   ```
+
+#### A newer blueprint
 
 Home Assistant keeps its own copy of a blueprint. To take a newer one, open it under
 **Blueprints** and choose **Re-import blueprint**.
@@ -326,6 +347,21 @@ automation stormhook:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
+With an MQTT broker on stormhook's settings page, leave the `rest_command` out and make
+this the last action instead. `retain` has the broker keep it for a stormhook that is
+starting again just then:
+
+```yaml
+      - if: "{{ trigger.json.delivery.callback is not none }}"
+        then:
+          - action: mqtt.publish
+            data:
+              topic: "{{ trigger.json.delivery.callback.mqtt_topic }}"
+              payload: '{"status": "succeeded"}'
+              qos: 1
+              retain: true
+```
+
 `local_only: true` makes Home Assistant take the request only from an address it counts
 as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x, or IPv6's
 `fc00::/7`) or a link-local one. If stormhook's requests come from any other address,
@@ -383,12 +419,13 @@ replace `notify.notify` with your own notification action.
 ### Sensors for your dashboards
 
 If Home Assistant has the MQTT integration set up, stormhook can show each trigger as a
-sensor there. This is optional, and webhooks go out with or without it.
+sensor there, and automations can call back through the same broker. This is optional, and
+webhooks go out with or without it.
 
 1. In the broker, make a login for stormhook. With the Mosquitto app (add-on), that can
    be a Home Assistant user made for it.
-2. On stormhook's settings page, under **Home Assistant sensors (MQTT)**, enter the
-   broker's address and the login. With the Mosquitto app the address is Home
+2. On stormhook's settings page, under **Home Assistant sensors and callbacks (MQTT)**, enter
+   the broker's address and the login. With the Mosquitto app the address is Home
    Assistant's own, and the port is 1883. Save.
 3. In Home Assistant, a device named **stormhook** appears under the MQTT integration,
    with a sensor for each trigger. The status page says whether they are being
@@ -435,7 +472,7 @@ A second copy of stormhook on the same broker, such as one you are trying out, n
 **Topic** of its own, which also names its device. The topic also has to be a name that
 no other device on the broker has: stormhook publishes under `<topic>/`, where a device
 of the same name may publish as well. Removing a trigger, changing the topic or turning
-the sensors off on the settings page removes the sensors it leaves behind, and only
+MQTT off on the settings page removes the sensors it leaves behind, and only
 sensors stormhook made. If the broker is unreachable or nothing is being polled just
 then, which the log says, or you made the change by hand in the files, delete the old
 device from the MQTT integration in Home Assistant.

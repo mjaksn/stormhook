@@ -58,6 +58,7 @@ class FakeLink:
         self.closed = False
         self._heard: dict[str, bytes] = {}
         self._uncleared: set[str] = set()
+        self.calls: list[tuple[str, bytes]] = []
 
     async def open(self) -> None:
         if self.broker.refuse is not None:
@@ -71,6 +72,10 @@ class FakeLink:
     def heard(self) -> dict[str, bytes]:
         heard, self._heard = self._heard, {}
         return heard
+
+    def called(self) -> list[tuple[str, bytes]]:
+        calls, self.calls = self.calls, []
+        return calls
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
         self.check()
@@ -487,3 +492,75 @@ async def test_a_removal_the_broker_may_have_refused_is_mentioned(
     with pytest.raises(asyncio.CancelledError):
         await publisher.run()
     assert "could not be removed from the MQTT broker" in caplog.text
+
+
+# Callbacks
+
+TOKEN = "cb_" + "x" * 43
+CALLED = f"stormhook/callback/{TOKEN}"
+SUCCEEDED = b'{"status": "succeeded"}'
+
+
+@pytest.mark.anyio
+async def test_a_callback_is_taken_and_then_cleared_from_the_broker(parts: Parts) -> None:
+    broker = FakeBroker()
+    taken: list[tuple[str, bytes]] = []
+    kept: list[bool] = []
+
+    async def take(token: str, payload: bytes) -> None:
+        kept.append(CALLED in broker.retained)
+        taken.append((token, payload))
+
+    def call() -> None:
+        # As Home Assistant's own action leaves it, for a stormhook that is away.
+        broker.retained[CALLED] = SUCCEEDED.decode()
+        broker.links[-1].calls.append((TOKEN, SUCCEEDED))
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [(TOKEN, SUCCEEDED)]
+    # Taken first: stopped in between, it comes again rather than being lost.
+    assert kept == [True] and CALLED not in broker.retained
+
+
+@pytest.mark.anyio
+async def test_a_callback_that_came_as_the_link_was_lost_is_still_taken(parts: Parts) -> None:
+    broker = FakeBroker()
+    taken: list[str] = []
+
+    async def take(token: str, payload: bytes) -> None:
+        taken.append(token)
+
+    def lose() -> None:
+        broker.links[-1].calls.append((TOKEN, SUCCEEDED))
+        broker.links[-1].lost = "the connection was lost"
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(lose, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [TOKEN]
+
+
+@pytest.mark.anyio
+async def test_a_bug_taking_a_callback_stops_no_sensor(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+
+    async def take(token: str, payload: bytes) -> None:
+        raise RuntimeError(f"a bug with {token}")
+
+    def call() -> None:
+        broker.links[-1].calls.append((TOKEN, SUCCEEDED))
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert len(broker.links) == 1
+    assert "A callback over MQTT could not be taken (RuntimeError)" in caplog.text
+    assert TOKEN not in caplog.text
+    assert (CALLED, "") in broker.log

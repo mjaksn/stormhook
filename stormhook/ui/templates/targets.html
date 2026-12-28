@@ -35,6 +35,20 @@
 <p>No targets yet.</p>
 {% endfor %}
 <section>
+  <h2>Make the automation</h2>
+  <p class="hint">Two blueprints make the automation in Home Assistant from a form: one alerts phones, the other runs actions you choose. Each opens Home Assistant's own import page, where you confirm. Then make an automation from the blueprint, and give it a <strong>Webhook ID</strong> you make up, long and random. The URL of its target here ends in that same id.</p>
+  <div class="actions">
+    {% for name, label in [("stormhook_phone", "Phone alerts"), ("stormhook_actions", "Your own actions")] %}
+    {% set query = "blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2F" ~ name ~ ".yaml" %}
+    {% if in_app %}
+    <a class="button secondary" target="_top" href="/_my_redirect/blueprint_import?{{ query }}">Import "{{ label }}"</a>
+    {% else %}
+    <a class="button secondary" target="_blank" rel="noreferrer noopener" href="https://my.home-assistant.io/redirect/blueprint_import/?{{ query }}">Import "{{ label }}"</a>
+    {% endif %}
+    {% endfor %}
+  </div>
+</section>
+<section>
   <h2>Add a target</h2>
   <form method="post" action="{{ root }}/targets" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">

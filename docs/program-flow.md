@@ -181,7 +181,7 @@ flowchart TD
   end
   subgraph MQ["publisher.run(), if an MQTT broker is set"]
     Q1["connect on a thread of its own, 20 s at most, leaving 'offline'<br/>with the broker as the last will"] -->|connected| Q2["say 'offline', retained; publish every sensor's discovery message and state, retained;<br/>clear what the broker kept for removed triggers, if stormhook wrote it; then say 'online', not retained.<br/>All of it has to come back from the broker"]
-    Q2 --> Q3["every 2 s: read what the pollers hold and publish what changed;<br/>every 10 s: 'online' again; every 60 s: every state too"]
+    Q2 --> Q3["every 2 s: take the callbacks that came over MQTT and clear them, read what the pollers hold and publish what changed;<br/>every 10 s: 'online' again; every 60 s: every state too"]
     Q3 --> Q3
     Q1 -->|"unreachable or refused"| Q4
     Q3 -->|"connection lost, or something not answered for<br/>or not back for 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]

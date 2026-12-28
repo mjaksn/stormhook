@@ -16,11 +16,13 @@ from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import quote
 
 import httpx2
 import pytest
 
 from stormhook import config
+from stormhook.__main__ import make_service
 from stormhook.app import create_app
 from stormhook.config import EmailAccount, SmtpServer
 from stormhook.delivery import _matches
@@ -553,7 +555,7 @@ async def test_clearing_the_callback_address_is_refused_while_a_trigger_needs_it
         data={"csrf": token, "base_url": "", "temperature": "F", "speed": "mph", "length": "in"},
     )
     assert response.status_code == 400
-    assert any("base_url is required" in p for p in problems_in(response))
+    assert any("base_url or [mqtt] is required" in p for p in problems_in(response))
 
 
 # Targets
@@ -1053,6 +1055,107 @@ async def test_a_test_with_a_callback_waits_for_the_automation(data_dir: Path) -
         assert (await client.post(callback_paths[0])).status_code == 404
         result = await probe_result(client, response)
     assert result == "The automation ran and called back."
+
+
+def with_broker(data_dir: Path, *, base_url: bool = False) -> Service:
+    """Set a broker for the triggers, and return a service that publishes to it."""
+    text = CONFIG if base_url else CONFIG.replace(f'base_url = "{BASE_URL}"\n', "")
+    text += '\n[mqtt]\nhost = "192.0.2.30"\ntopic = "trial"\n'
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    secrets = SECRETS + (
+        "\n[location]\nlatitude = 35.0\nlongitude = -97.0\n"
+        '\n[contact]\nemail = "someone@example.com"\n'
+    )
+    (data_dir / config.SECRETS_FILE).write_text(secrets, encoding="utf-8")
+    service = make_service(config.load(data_dir), data_dir)
+    assert service is not None and service.publisher is not None
+    return service
+
+
+@pytest.mark.anyio
+async def test_a_test_s_callback_can_come_over_mqtt(data_dir: Path) -> None:
+    receiver = Receiver()
+    service = with_broker(data_dir)
+    ui = ui_for(data_dir, receiver, service=service)
+    asked: list[dict[str, Any]] = []
+    receiver.then = lambda p: asked.append(p["delivery"]["callback"])
+    create_app(service, ui=ui)
+    trigger = next(t for t in service.settings.config.triggers if t.expect_callback)
+    probe = ui.probes.start(trigger, service.settings, None, listening=True)
+    assert probe is not None
+    for _ in range(50):
+        if asked:
+            break
+        await asyncio.sleep(0.01)
+    assert asked[0]["url"] is None
+    topic, _, token = asked[0]["mqtt_topic"].rpartition("/")
+    # The shape both blueprints ask of it, and stormhook's own link.
+    assert topic == "trial/callback" and re.fullmatch(r"cb_[A-Za-z0-9_-]{43}", token)
+    assert service.publisher is not None and service.publisher.take is not None
+    await service.publisher.take(token, b'{"status": "succeeded"}')
+    assert probe.message == "The automation ran and called back."
+    await ui.probes.aclose()
+    await service.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("polling", [True, False])
+async def test_a_test_offers_mqtt_only_while_something_listens(
+    data_dir: Path, polling: bool
+) -> None:
+    receiver = Receiver()
+    service = with_broker(data_dir, base_url=True)
+    # With no location nothing polls, and nothing is connected to the broker either.
+    ui = ui_for(data_dir, receiver, service=service if polling else None)
+    async for client, token in signed_in(ui):
+        await client.post("/triggers/tornado/test", data={"csrf": token})
+        for _ in range(50):
+            if receiver.payloads:
+                break
+            await asyncio.sleep(0.01)
+    callback = receiver.payloads[0]["delivery"]["callback"]
+    assert callback["url"].startswith(f"{BASE_URL}/callbacks/cb_")
+    assert (callback["mqtt_topic"] is not None) is polling
+    await ui.probes.aclose()
+    await service.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("broker", "address", "said"),
+    [
+        (True, False, "confirm over MQTT, with nothing to add to Home Assistant"),
+        (True, True, "confirm over MQTT, with nothing to add to Home Assistant"),
+        (False, True, "a <code>rest_command</code> in Home Assistant"),
+        (False, False, "It needs an MQTT broker, or the callback address"),
+    ],
+)
+async def test_a_trigger_s_page_says_how_its_callback_would_come(
+    data_dir: Path, broker: bool, address: bool, said: str
+) -> None:
+    text = CONFIG.replace("expect_callback = true\n", "")
+    if not address:
+        text = text.replace(f'base_url = "{BASE_URL}"\n', "")
+    if broker:
+        text += '\n[mqtt]\nhost = "192.0.2.30"\n'
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    async for client, _ in signed_in(ui_for(data_dir)):
+        page = (await client.get("/triggers/tornado/edit")).text
+    assert said in " ".join(page.split())
+
+
+@pytest.mark.anyio
+async def test_the_targets_page_imports_each_blueprint(data_dir: Path) -> None:
+    async for client, _ in signed_in(ui_for(data_dir)):
+        page = (await client.get("/targets")).text
+    for name in ("stormhook_phone", "stormhook_actions"):
+        url = quote(
+            f"https://github.com/mjaksn/stormhook/blob/main/blueprints/{name}.yaml", safe=""
+        )
+        link = re.search(rf'<a [^>]*blueprint_url={re.escape(url)}"[^>]*>', page)
+        assert link, name
+        assert 'href="https://my.home-assistant.io/redirect/blueprint_import/?' in link[0]
+        assert 'target="_blank"' in link[0] and "noreferrer" in link[0]
 
 
 @pytest.mark.anyio
@@ -2081,7 +2184,7 @@ async def test_a_broker_is_saved_and_its_password_never_shown(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
-    assert "Turn sensors off" not in (await client.get("/settings")).text
+    assert "Turn MQTT off" not in (await client.get("/settings")).text
     form = {"csrf": token, **MQTT_FORM}
     assert (await client.post("/settings/mqtt", data=form)).status_code == 200
     cfg, secrets = saved(data_dir)
@@ -2096,7 +2199,7 @@ async def test_a_broker_is_saved_and_its_password_never_shown(
     page = (await client.get("/settings")).text
     assert "192.0.2.30" in page and "storm-user" in page
     assert "broker-secret-value" not in page
-    assert "Turn sensors off" in page
+    assert "Turn MQTT off" in page
     # Another name for the sensors is not another broker, so the password stays.
     again = {**form, "password": "", "topic": "storms"}
     assert (await client.post("/settings/mqtt", data=again)).status_code == 200

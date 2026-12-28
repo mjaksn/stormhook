@@ -183,7 +183,7 @@ def body(
     delivery: Delivery,
     trigger_name: str,
     sent_at: datetime,
-    callback: dict[str, str] | None = None,
+    callback: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Return the JSON payload for one attempt at ``delivery``.
 
@@ -962,7 +962,7 @@ class Sender:
         delivery: Delivery,
         trigger_name: str,
         sent_at: datetime,
-        callback: dict[str, str] | None,
+        callback: dict[str, str | None] | None,
     ) -> tuple[str | None, bool, bool]:
         """Make one request.
 

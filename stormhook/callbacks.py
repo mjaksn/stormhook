@@ -1,7 +1,8 @@
 """Callbacks: a receiving automation saying it ran, and everything in it succeeded.
 
-A delivery from a trigger that expects a callback carries a URL holding a token. The
-automation's last action posts to it. The token is the whole of the authentication, so
+A delivery from a trigger that expects a callback carries a URL holding a token, and
+with an MQTT broker set, a topic holding it. The automation's last action posts to the
+one or publishes to the other. The token is the whole of the authentication, so
 it is treated like a target URL: never logged, and never stored. It is derived from the
 delivery's id with a key kept in its own owner-only file, so every try of one delivery
 carries the same token, and a callback for a try whose answer was lost still counts.
@@ -62,6 +63,8 @@ if TYPE_CHECKING:
 KEY_FILE = "callback.key"
 CALLBACKS_FILE = "callbacks.json"
 KEY_BYTES = 32
+# A callback's body, or its MQTT message, bigger than this is not one stormhook can read.
+BODY_LIMIT = 16 * 1024
 # How long after the timeout a late callback is still taken and reported.
 LATE_WINDOW = timedelta(hours=24)
 # The source of a record saved before records named one.
@@ -115,6 +118,38 @@ def load_key(directory: Path) -> bytes:
     return key
 
 
+def ways(
+    token: str, expires_at: str, *, base_url: str | None, mqtt_topic: str | None
+) -> dict[str, str | None] | None:
+    """Return a payload's ``delivery.callback``: each way ``token`` can come back, or None.
+
+    ``mqtt_topic`` is the one callbacks come under. A way that is not set up is null.
+    """
+    if base_url is None and mqtt_topic is None:
+        return None
+    return {
+        "url": None if base_url is None else f"{base_url.rstrip('/')}/callbacks/{token}",
+        "mqtt_topic": None if mqtt_topic is None else f"{mqtt_topic}/{token}",
+        "expires_at": expires_at,
+    }
+
+
+def read_body(body: bytes) -> tuple[Said, str | None] | None:
+    """Read what a callback says: a status and an optional reason. None if unreadable."""
+    if len(body) > BODY_LIMIT:
+        return None
+    try:
+        data: Any = json.loads(body)
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    status, reason = data.get("status"), data.get("reason")
+    if status not in ("succeeded", "failed") or not (reason is None or isinstance(reason, str)):
+        return None
+    return ("succeeded", None) if status == "succeeded" else ("failed", reason)
+
+
 def token_for(key: bytes, delivery_id: str) -> str:
     """Return the callback token for one delivery: the same for every try of it."""
     mac = hmac.new(key, delivery_id.encode(), hashlib.sha256).digest()
@@ -158,6 +193,7 @@ class Callbacks:
         key: bytes,
         *,
         base_url: str | None,
+        mqtt_topic: str | None = None,
         timeout: float,
         report: Callable[[mail.Event], None] | None = None,
         clock: Callable[[], datetime] = _utcnow,
@@ -165,14 +201,15 @@ class Callbacks:
     ) -> None:
         """Load what was waited for before a restart. Nothing is timed until :meth:`start`.
 
+        ``mqtt_topic`` is the topic callbacks come under, if an MQTT broker is set.
         ``report`` raises a failure email, if email is set up. ``clock`` is the wall
         clock the sender stamps its tries with. A restored record's callback is taken
         before :meth:`start`, but is not judged late until then.
         """
         self._path = directory / CALLBACKS_FILE
         self._key = key
-        # Without a trailing slash, so the URL never has two before "callbacks".
-        self._base_url = None if base_url is None else base_url.rstrip("/")
+        self._base_url = base_url
+        self._mqtt_topic = mqtt_topic
         self._timeout = timeout
         self.report = report
         self._clock = clock
@@ -199,15 +236,18 @@ class Callbacks:
         """What is waited for, or still taken late, in no particular order."""
         return list(self._records.values())
 
-    def payload(self, delivery: str, sent_at: datetime) -> dict[str, str] | None:
-        """Return the payload's ``delivery.callback`` for a try sent at ``sent_at``."""
-        if self._base_url is None:
-            # The configuration requires a base URL for a trigger that expects one.
-            return None
-        return {
-            "url": f"{self._base_url}/callbacks/{token_for(self._key, delivery)}",
-            "expires_at": stamp(sent_at + timedelta(seconds=self._timeout)),
-        }
+    def payload(self, delivery: str, sent_at: datetime) -> dict[str, str | None] | None:
+        """Return the payload's ``delivery.callback`` for a try sent at ``sent_at``.
+
+        None with no way to call back, which the configuration refuses for a trigger
+        that expects it.
+        """
+        return ways(
+            token_for(self._key, delivery),
+            stamp(sent_at + timedelta(seconds=self._timeout)),
+            base_url=self._base_url,
+            mqtt_topic=self._mqtt_topic,
+        )
 
     def confirmed(self, delivery: str) -> bool:
         """Whether the automation called back while tries were still under way."""

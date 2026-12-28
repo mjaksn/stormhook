@@ -14,6 +14,7 @@ import pytest
 from jinja2 import Environment, StrictUndefined
 
 from stormhook import config
+from stormhook.callbacks import Callbacks
 from stormhook.samples import sample_payload
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,7 +38,8 @@ def _say(name: str, trigger_id: str, **changes: Any) -> str:
     payload: dict[str, Any] = sample_payload(trigger, settings, NOW)
     item = payload["item"] | changes.pop("item", {})
     environment = Environment(undefined=StrictUndefined)
-    # Home Assistant's own filters; UTC stands in for its time zone.
+    # Home Assistant's own test and filters; UTC stands in for its time zone.
+    environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, value))
     environment.filters["as_datetime"] = datetime.fromisoformat
     environment.filters["as_local"] = lambda moment: moment
     known = {
@@ -50,11 +52,13 @@ def _say(name: str, trigger_id: str, **changes: Any) -> str:
     return " ".join(rendered.split())
 
 
-def test_both_blueprints_word_the_weather_alike() -> None:
+def test_both_blueprints_word_the_weather_and_call_back_alike() -> None:
     assert [b.name for b in BLUEPRINTS] == ["stormhook_actions.yaml", "stormhook_phone.yaml"]
     actions, phone = BLUEPRINTS
-    for name in ("title", "message"):
+    for name in ("title", "message", "callback_topic"):
         assert _template(actions, name) == _template(phone, name)
+    endings = {b.read_text(encoding="utf-8").partition("  # Last, so that")[2] for b in BLUEPRINTS}
+    assert len(endings) == 1 and "mqtt.publish" in endings.pop().partition("\n")[2]
 
 
 @pytest.mark.parametrize(
@@ -113,6 +117,42 @@ def test_an_outlook_lowered_to_no_risk_at_all_has_a_title() -> None:
 
 def test_the_title_says_when_it_is_a_test() -> None:
     assert _say("title", "tornado-warning", is_test=True) == "Test: Tornado Warning"
+
+
+def _topic(callback: dict[str, Any] | None) -> str:
+    environment = Environment(undefined=StrictUndefined)
+    environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, value))
+    template = environment.from_string(_template(BLUEPRINTS[0], "callback_topic"))
+    return template.render({"trigger": {"json": {"delivery": {"callback": callback}}}}).strip()
+
+
+@pytest.mark.parametrize("prefix", ["stormhook", "storm_hook-2"])
+def test_a_callback_goes_to_the_topic_stormhook_gave(tmp_path: Path, prefix: str) -> None:
+    broker = config.MqttBroker(host="192.0.2.30", topic=prefix)
+    callbacks = Callbacks(
+        tmp_path, b"k" * 32, base_url=None, mqtt_topic=broker.callbacks, timeout=30
+    )
+    said = callbacks.payload("dlv_invented0000000000000", NOW)
+    assert said is not None and said["mqtt_topic"]
+    assert _topic(said) == said["mqtt_topic"]
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        None,
+        # From a stormhook older than this, and from one with no broker.
+        {"url": "http://192.0.2.10:5002/callbacks/cb_made-up"},
+        {"url": "http://192.0.2.10:5002/callbacks/cb_made-up", "mqtt_topic": None},
+        # Whoever knows the webhook could otherwise have Home Assistant publish anywhere.
+        {"mqtt_topic": "homeassistant/status"},
+        {"mqtt_topic": "zigbee2mqtt/lock/set"},
+        {"mqtt_topic": "a/stormhook/callback/cb_" + "x" * 43},
+        {"mqtt_topic": "stormhook/callback/cb_" + "x" * 43 + "/set"},
+    ],
+)
+def test_nothing_is_published_anywhere_else(callback: dict[str, Any] | None) -> None:
+    assert _topic(callback) == ""
 
 
 @pytest.mark.parametrize("blueprint", BLUEPRINTS, ids=lambda b: b.stem)

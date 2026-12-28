@@ -43,7 +43,9 @@ assumes that network is trusted.
 - **The MQTT sensors can be read by anyone who can sign in to the broker.** They carry no
   coordinates, but an alert names the counties around your home, as a webhook's payload
   does. Give the broker a login, and use `tls` if it is not on a network you trust:
-  without it the login and the sensors cross the network unencrypted.
+  without it the login and the sensors cross the network unencrypted. An automation that
+  calls back over MQTT publishes the token to the broker, which anyone who can read
+  `<topic>/callback/` there sees as it is used.
 - **A callback token is single-use authentication for one delivery.** It is never
   logged; keep it out of anything you share, such as a screenshot of an automation
   trace.

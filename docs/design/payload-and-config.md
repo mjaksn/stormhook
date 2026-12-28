@@ -61,6 +61,7 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
     "test": false,
     "callback": {
       "url": "http://192.0.2.10:5002/callbacks/cb_q8Lr2...",
+      "mqtt_topic": "stormhook/callback/cb_q8Lr2...",
       "expires_at": "2026-12-04T21:48:09Z"
     }
   },
@@ -83,7 +84,7 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
 | `delivery.id` | Unique per delivery and **the same on every retry of it**, so it is the idempotency key. |
 | `delivery.attempt` | 1 on the first send, counting up on retries. |
 | `delivery.test` | `true` for a test sent from the UI. A receiver should do something visible but harmless. |
-| `delivery.callback` | `null` unless the trigger expects a callback. `url` holds a single-use token and is a secret; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
+| `delivery.callback` | `null` unless the trigger expects a callback. `url` and `mqtt_topic` are two ways to make the same one call, each `null` while it is not set up. Both hold a single-use token and are secrets; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
 | `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people. |
 | `transition` | `started`, `updated` or `ended`. |
 | `item` | The thing the trigger is about, as of this delivery. `item.source` says which of the shapes below it has. |
@@ -435,11 +436,19 @@ automation answers with `POST {callback.url}`, and the body says how it went:
 | none, or `{"status": "succeeded"}` | The automation ran and, as far as it can tell, everything in it succeeded. |
 | `{"status": "failed", "reason": "..."}` | The automation ran and found that something it relied on failed. `reason` is optional, plain text, kept to its first 500 characters. |
 
+With an MQTT broker set, the automation can publish the same JSON to
+`callback.mqtt_topic` instead, which is `<topic>/callback/` and the token. An empty message
+says nothing there, so `{"status": "succeeded"}` has to be written out. Publish it with
+QoS 1 and retained: the broker then keeps it for a stormhook that is starting again just
+then, and stormhook clears it once it has it. One call is enough, whichever way it comes,
+and a second finds the token used up.
+
 Silence until the timeout is a failure too. An explicit `failed` is optional: it only
 makes a known failure immediate and says why. The failure email goes out at once and
 carries the reason, as plain text, never rendered as markup.
 
-stormhook answers:
+stormhook answers a `POST` as below. Over MQTT nothing can be answered, so what would be a
+404 or a 422 goes in its log, without the token:
 
 | Status | When |
 | --- | --- |
@@ -496,8 +505,19 @@ automation:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
-To report a failure explicitly, give the `rest_command` a JSON payload and call it
-with `{"status": "failed", "reason": "..."}` from the branch that detected the failure,
+With a broker, the last action needs no `rest_command`:
+
+```yaml
+          - action: mqtt.publish
+            data:
+              topic: "{{ trigger.json.delivery.callback.mqtt_topic }}"
+              payload: '{"status": "succeeded"}'
+              qos: 1
+              retain: true
+```
+
+To report a failure explicitly, publish `{"status": "failed", "reason": "..."}` there, or
+give the `rest_command` it as a JSON payload, from the branch that detected the failure,
 then stop.
 
 The callback is the automation's last action and means it ran and, as far as it can
@@ -603,7 +623,8 @@ all; one alone is refused at start, since it would skip the login without saying
 
 ## The MQTT sensors
 
-With a broker in `[mqtt]`, stormhook publishes the triggers as Home Assistant binary
+A broker also gives automations another way to call back: see "The callback" above. With
+a broker in `[mqtt]`, stormhook publishes the triggers as Home Assistant binary
 sensors, found by MQTT discovery. Every message is QoS 1 and, but for `online`, retained,
 and `<topic>` is the configured one, `stormhook` unless changed:
 
@@ -612,6 +633,7 @@ and `<topic>` is the configured one, `stormhook` unless changed:
 | `<topic>/status` | `online`, not retained and said again every 10 seconds; or `offline`, when stormhook connects, when it stops and, by its last will, when its connection is lost |
 | `<topic>/trigger/<trigger id>` | the trigger's sensor |
 | `<topic>/health` | the sources' sensor |
+| `<topic>/callback/<token>` | nothing of stormhook's: an automation's callback, until stormhook has taken it |
 | `<discovery prefix>/binary_sensor/<topic>/.../config` | the discovery message for each |
 
 A trigger's message:
@@ -693,7 +715,8 @@ In `config.toml`:
 
 ```toml
 [callbacks]
-# How the receiver reaches stormhook. Required if any trigger expects a callback.
+# How the receiver reaches stormhook. Required if any trigger expects a callback, unless
+# there is an [mqtt] broker to call back through.
 base_url = "http://192.0.2.10:5002"
 timeout_seconds = 300
 
@@ -703,7 +726,8 @@ smtp_port = 587
 security = "starttls"   # "starttls", "tls" or "none"
 
 [mqtt]
-# Optional. The broker the triggers are published to as Home Assistant sensors.
+# Optional. The broker the triggers are published to as Home Assistant sensors, and
+# automations can call back through.
 host = "192.0.2.20"
 port = 1883
 security = "none"       # "none" or "tls"

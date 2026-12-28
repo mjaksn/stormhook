@@ -126,6 +126,7 @@ _PREFIX = r"[A-Za-z0-9_-]{1,63}(?:/[A-Za-z0-9_-]{1,63}){0,3}"
 class MqttBroker(_Model):
     """The broker the triggers are published to as Home Assistant sensors.
 
+    An automation can also call back through it, on a topic under ``callbacks``.
     The login is in ``secrets.toml``. ``topic`` is the first level of every topic
     stormhook publishes to, and names its device in Home Assistant, so two copies on one
     broker need different ones. ``discovery_prefix`` is where Home Assistant looks for
@@ -137,6 +138,11 @@ class MqttBroker(_Model):
     security: Literal["none", "tls"] = "none"
     topic: str = "stormhook"
     discovery_prefix: str = "homeassistant"
+
+    @property
+    def callbacks(self) -> str:
+        """The topic callbacks come under, each on one named by its token."""
+        return f"{self.topic}/callback"
 
     @field_validator("host")
     @classmethod
@@ -335,8 +341,11 @@ class Config(_Model):
         for trigger in self.triggers:
             if trigger.target not in target_ids:
                 raise ValueError(f"trigger {trigger.id} names unknown target {trigger.target}")
-        if self.callbacks.base_url is None and any(t.expect_callback for t in self.triggers):
-            raise ValueError("callbacks.base_url is required when a trigger expects a callback")
+        reachable = self.callbacks.base_url is not None or self.mqtt is not None
+        if not reachable and any(t.expect_callback for t in self.triggers):
+            raise ValueError(
+                "callbacks.base_url or [mqtt] is required when a trigger expects a callback"
+            )
         return self
 
 

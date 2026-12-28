@@ -90,7 +90,7 @@
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
     {% endfor %}
     <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Expect a callback</label>
-    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed.{% if not base_url_set %} It needs the callback address on the <a href="{{ root }}/settings">settings page</a>.{% endif %}</p>
+    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed. {% if mqtt_set %}stormhook's blueprints confirm over MQTT, with nothing to add to Home Assistant.{% elif base_url_set %}With no MQTT broker on the <a href="{{ root }}/settings">settings page</a>, it needs a <code>rest_command</code> in Home Assistant, which the <a href="https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt" target="_blank" rel="noreferrer noopener">setup guide</a> gives.{% else %}It needs an MQTT broker, or the callback address, on the <a href="{{ root }}/settings">settings page</a>.{% endif %}</p>
   </fieldset>
   <div class="actions"><button type="submit">Save the trigger</button></div>
 </form>
