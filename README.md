@@ -108,10 +108,10 @@ and how to upgrade.
 
 ### Other ways to run it
 
-A Home Assistant app is on its way, for Home Assistant OS on a 64-bit machine, set up from
-its sidebar. It cannot be installed yet. [Its
+stormhook is also a Home Assistant app, set up from the sidebar, for Home Assistant OS on a
+64-bit machine. [Its
 documentation](https://github.com/mjaksn/stormhook/blob/main/home-assistant/DOCS.md) says
-when it can, and how to move there from Docker.
+how to install it, and how to move there from Docker.
 
 The image is also on Docker Hub, as `mjaksn/stormhook:0.3.0`. To build it yourself, run
 `docker build -t stormhook .` in a clone.

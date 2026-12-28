@@ -1,0 +1,5 @@
+# What Home Assistant reads to list this repository's app, which is in home-assistant/.
+# https://contributors.home-assistant.io/apps/guides/repository/
+name: stormhook
+url: https://github.com/mjaksn/stormhook
+maintainer: mjaksn

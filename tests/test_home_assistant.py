@@ -754,6 +754,13 @@ def test_home_assistant_looks_where_the_app_listens() -> None:
     assert listed("panel_admin") == "true"
 
 
+def test_home_assistant_lists_the_app_from_this_repository() -> None:
+    # Home Assistant refuses a repository without this file, and lists nothing without a name.
+    lines = (FOLDER.parent / "repository.yaml").read_text(encoding="utf-8").splitlines()
+    assert "name: stormhook" in lines
+    assert f"url: {listed('url')}" in lines
+
+
 MISSES_THE_FIRST_STOP = """
 missed=
 trap '[ -z "$missed" ] || exit 0; missed=1' TERM
