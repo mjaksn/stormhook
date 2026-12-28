@@ -835,6 +835,7 @@ def _targets_context(settings: Settings, problems: list[str] | None = None) -> d
                 "id": target.id,
                 "name": target.name,
                 "url": forms.mask_url(url) if url else None,
+                "has_webhook_id": bool(url and forms.webhook_id(url)),
                 "used_by": used.get(target.id, []),
             }
         )
@@ -870,7 +871,7 @@ async def save_target(request: Request) -> Response:
         known = [Target.model_validate(t) for t in targets]
         if not form.get("existing"):
             forms.distinct_name(name, known, "target")
-            target_id = forms.made_id(name, {t.id for t in known}, "target")
+            target_id = forms.target_id(name, {t.id for t in known})
             targets.append({"id": target_id, "name": name})
             return
         target_id = form.get("id", "").strip()
@@ -894,6 +895,23 @@ async def save_target(request: Request) -> Response:
     return await _change(
         request, config_change, secrets_change, page="targets.html", context=_targets_context
     )
+
+
+@router.post("/targets/{target_id}/webhook-id", response_class=HTMLResponse)
+async def show_webhook_id(request: Request, target_id: str) -> Response:
+    """Show the Webhook ID in a target's saved URL, to paste into an automation again.
+
+    The one saved secret the pages show in full, and only on a press of its button: a
+    ``POST`` with the form's token, so no link, page load or other site can ask for it.
+    """
+    await _form(request)
+    settings = await _load(request)
+    _signed_in_or_403(request, settings)
+    url = settings.target_url(target_id)
+    found = forms.webhook_id(url) if url else None
+    if found is None:
+        raise HTTPException(404, "No Webhook ID is saved for that target.")
+    return _page(request, "_webhook_id.html", {"target": target_id, "webhook_id": found})
 
 
 @router.post("/targets/{target_id}/delete", response_class=HTMLResponse)
@@ -1037,7 +1055,6 @@ async def save_trigger(request: Request) -> Response:
     form = await _form(request)
     kind = form.get("kind", "")
     new = not form.get("existing")
-    name = form.get("name", "").strip()
     async with _ui(request).saving:
         settings = await _load(request)
         _signed_in_or_403(request, settings)
@@ -1045,22 +1062,20 @@ async def save_trigger(request: Request) -> Response:
         secrets = forms.secrets_data(settings.secrets)
         triggers = data.setdefault("triggers", [])
         known = settings.config.triggers
-        if new:
-            trigger_id = forms.made_id(name, {t.id for t in known}, "trigger")
-        else:
-            trigger_id = form.get("id", "").strip()
-        before = next((t for t in known if t.id == trigger_id), None)
+        trigger_id = form.get("id", "").strip()
         try:
-            if not new and before is None:
+            others = known if new else [t for t in known if t.id != trigger_id]
+            if not new and len(others) == len(known):
                 raise forms.FormError(["That trigger no longer exists."])
-            # A name it has already can stay, whatever a file written by hand holds.
-            if before is None or name != before.name:
-                forms.distinct_name(name, [t for t in known if t is not before], "trigger")
+            name = forms.trigger_name(form.get("name", ""))
+            forms.distinct_trigger(name, others)
+            if new:
+                trigger_id = forms.trigger_id(name)
             target = forms.new_target(form, settings.config.targets)
             if target is not None:
                 data.setdefault("targets", []).append({"id": target.id, "name": target.name})
                 secrets.setdefault("targets", {})[target.id] = {"url": target.url}
-            fields = forms.trigger_fields(form, kind, trigger_id)
+            fields = forms.trigger_fields(form, kind, trigger_id) | {"name": name}
             if target is not None:
                 fields["target"] = target.id
             index = next((i for i, t in enumerate(triggers) if t["id"] == trigger_id), None)

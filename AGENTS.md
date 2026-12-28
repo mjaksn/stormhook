@@ -423,10 +423,12 @@ Two collisions to keep straight:
   NONE` for one that never does. Settings copied
   from another stormhook are taken in at a start only while nothing is set, without the
   password, the callback address and the MQTT broker, which belong to the other one.
-- **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host,
-  port and the last four characters of the webhook id) and the SMTP and MQTT passwords
-  not at all.
-  A field can be replaced, never read back in full.
+- **Saved secrets are write-only in the UI, but for a target's Webhook ID.** A target URL
+  shows masked (scheme, host, port and the last four characters of the webhook id) and the
+  SMTP and MQTT passwords not at all. The owner has to be able to paste a Webhook ID into
+  another automation, so a button on the target asks for it: a `POST` with the form's token,
+  by somebody signed in, answered with that one id. No page holds it otherwise, not even in
+  its source, and nothing logs it. Every other secret can be replaced, never read back.
 - **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
   whole, atomically (write a temporary file, then rename). Hand edits work while
   stormhook is stopped, but comments and layout are not kept across a UI save. Every

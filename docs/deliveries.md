@@ -386,7 +386,7 @@ flowchart TD
     G1 -->|"yes"| G2{"Session cookie signed for the<br/>stored hash and not expired?"}
     G2 -->|"no"| TOLOGIN["303 to /login"]
     G2 -->|"yes"| PAGE["200, setting the CSRF cookie to the<br/>browser's own token or a new one:<br/>HttpOnly, SameSite Strict, Secure over HTTPS"]
-    FRAG(["The parts a page fetches in place:<br/>/status/sources, /status/sources/{source}/data,<br/>/probes/{id}, /settings/email/test"]) --> FS{"Signed in?"}
+    FRAG(["The parts a page fetches in place:<br/>/status/sources, /status/sources/{source}/data,<br/>/probes/{id}, /settings/email/test,<br/>/targets/{id}/webhook-id"]) --> FS{"Signed in?"}
     FS -->|"no"| F403["403"]
     FS -->|"yes"| F200["200"]
     OPEN(["Never behind the login: /health,<br/>/callbacks/{token}, /ui/boot,<br/>/static, /setup, /login, /logout"])
@@ -515,12 +515,13 @@ as for any removed trigger.
 
 **Secrets on the forms**
 
-A saved secret can be replaced from the page, never read back in full.
+A saved password can be replaced from the page, never read back. A target's Webhook ID can
+be shown, on a press of its button and only then.
 
 ```mermaid
 flowchart TD
     subgraph SHOW["What the pages show"]
-        TU["A target URL: its scheme, host and port and<br/>the last four characters, nothing more"]
+        TU["A target URL: its scheme, host and port and<br/>the last four characters. Its Webhook ID only in<br/>answer to POST /targets/{id}/webhook-id"]
         SP["The SMTP and MQTT passwords: never, only<br/>a note that one is saved"]
     end
     TF(["POST /targets: name, URL"]) --> TB{"URL field blank?"}

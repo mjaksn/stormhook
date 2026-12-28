@@ -7,11 +7,11 @@
 <div class="webhook-id" data-url="{{ box }}" data-base="{{ ha_address or ("http://homeassistant:8123" if in_app else "") }}" hidden>
   <button type="button" class="secondary" data-make>Make a Webhook ID</button>
   <span class="hint">It fills in the URL.</span>
+  <p class="bad" data-said role="status"></p>
   <div class="made" data-made hidden>
-    <label>Webhook ID <input readonly autocomplete="off" spellcheck="false" data-id></label>
-    <button type="button" class="secondary" data-copy>Copy the ID</button>
-    <p data-said role="status"></p>
-    <p class="hint">Paste it as the <strong>Webhook ID</strong> in the blueprint's form in Home Assistant. Copy it before you save: after that only its last four characters are shown.</p>
+    <label for="id-for-{{ box }}">Webhook ID</label>
+    <span class="copyable"><input id="id-for-{{ box }}" readonly autocomplete="off" spellcheck="false" data-id> <button type="button" class="secondary" data-copy="id-for-{{ box }}">Copy</button> <span class="hint" role="status"></span></span>
+    <p class="hint">Paste it as the <strong>Webhook ID</strong> in the blueprint's form in Home Assistant. The <strong>Targets</strong> page can show it again later.</p>
   </div>
 </div>
 {%- endmacro %}

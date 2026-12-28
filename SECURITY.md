@@ -24,7 +24,8 @@ assumes that network is trusted.
   log at start. Anyone who can read that log can claim the UI.
 - **`secrets.toml` holds your home location, your webhook URLs, your email and MQTT
   credentials and the settings UI's password hash.** A Home Assistant webhook id is the whole of its
-  authentication, so treat each URL as a password. Every file stormhook writes in the
+  authentication, so treat each URL as a password. Whoever is signed in to the settings UI
+  can have it show a target's Webhook ID, on a press of a button. Every file stormhook writes in the
   data directory except `config.toml`, which holds nothing private, is readable by its
   owner only, and the image's `/data` volume is its user's alone; keep backups as
   private as the files themselves.

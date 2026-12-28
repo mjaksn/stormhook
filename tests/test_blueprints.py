@@ -130,30 +130,23 @@ def _listed(blueprint: Path, variable: str, listed: list[str], **about: Any) -> 
     """Say whether a trigger is one of those ``listed`` in a blueprint's field."""
     environment = Environment(undefined=StrictUndefined)
     known = {"trigger": {"json": {"trigger": about}}, "transition": "started"}
-    named = environment.from_string(_template(blueprint, "named")).render(known)
-    lists = {"trigger_ids": listed, "loud_trigger_ids": listed}
     template = environment.from_string(_template(blueprint, variable))
-    said = template.render(known | lists | {"named": ast.literal_eval(named.strip())})
+    said = template.render(known | {"trigger_ids": listed, "loud_trigger_ids": listed})
     return bool(ast.literal_eval(said.strip()))
 
 
 @pytest.mark.parametrize("variable", ["for_this", "loud"])
-def test_a_trigger_is_listed_by_its_name_or_its_id(variable: str) -> None:
-    blueprints = BLUEPRINTS if variable == "for_this" else BLUEPRINTS[1:]
-    for blueprint in blueprints:
+def test_a_trigger_is_listed_by_its_id(variable: str) -> None:
+    for blueprint in BLUEPRINTS if variable == "for_this" else BLUEPRINTS[1:]:
         for listed, found in (
-            (["Tornado warning"], True),
-            (["Something else", " tornado Warning "], True),
-            # As the field took it before, and as automations made then still have it.
-            (["tornado-1"], True),
-            (["Tornado"], False),
-            (["Tornado warning at home"], False),
+            (["tornado-warning"], True),
+            # As pasted with a space, or typed.
+            (["something-else", " Tornado-Warning "], True),
+            (["Tornado warning"], False),
+            (["tornado"], False),
         ):
-            said = _listed(blueprint, variable, listed, id="tornado-1", name="Tornado warning")
-            assert said is found, (blueprint.name, listed)
-        # A quote in a name is only text.
-        name = """Mom's "big" storms"""
-        assert _listed(blueprint, variable, [name], id="storms", name=name)
+            about = {"id": "tornado-warning", "name": "Tornado warning"}
+            assert _listed(blueprint, variable, listed, **about) is found, (blueprint.name, listed)
 
 
 def test_an_empty_list_is_every_trigger_to_act_on_and_none_to_ring() -> None:

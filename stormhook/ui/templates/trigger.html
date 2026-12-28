@@ -11,8 +11,15 @@
   <input type="hidden" name="existing" value="1">
   <p class="muted">{{ kinds[kind] }}</p>
   {% endif %}
-  <label>Name <input name="name" value="{{ v.name or '' }}" placeholder="Tornado warning" aria-describedby="name-hint" required></label>
-  <p class="hint" id="name-hint">Your own words for it, different from every other trigger's name.{% if not new %} If an automation in Home Assistant lists this trigger by name, put the new name there too.{% endif %}</p>
+  <label>Name <input name="name" id="trigger-name" value="{{ v.name or '' }}" placeholder="Tornado warning" pattern="[A-Za-z0-9 ]+" maxlength="63" title="Letters A to Z, digits and spaces" aria-describedby="name-hint" required></label>
+  <p class="hint" id="name-hint">Letters, digits and spaces, different from every other trigger's name.</p>
+  {% if new %}
+  <p id="trigger-id" hidden>ID: <code></code></p>
+  <p class="hint">Blueprints and automations know the trigger by its ID. It is made from the name, and stays the same if you rename the trigger.</p>
+  {% else %}
+  <p class="copyable">ID: <code id="id-of-{{ v.id }}">{{ v.id }}</code> <button type="button" class="link" data-copy="id-of-{{ v.id }}">Copy</button> <span class="hint" role="status"></span></p>
+  <p class="hint">Blueprints and automations know the trigger by its ID, so it stays the same if you rename the trigger.</p>
+  {% endif %}
   <label class="check"><input type="checkbox" name="enabled" value="1" {% if v.enabled %}checked{% endif %}> On</label>
 
   <fieldset>
@@ -100,16 +107,22 @@
       </select>
     </label>
     {% endif %}
-    <details id="new-target" class="stack"{% if not targets or v.new_target_name or v.new_target_url %} open{% endif %}>
-      <summary>Add a new target</summary>
-      <p class="hint">{% if targets %}It is saved together with this trigger, which then reports there instead of to the target above. Leave both boxes empty to use the one above.{% else %}There is no target yet, so this trigger needs one. The two are saved together.{% endif %}</p>
+    {% set current = targets | selectattr("id", "equalto", v.target) | first | default(none) %}
+    {% if targets %}
+    <details id="new-target" class="stack"{% if v.new_target_name or v.new_target_url %} open{% endif %}>
+      <summary>{{ "Use a new target instead" if new else "Replace it with a new target" }}</summary>
+      <p class="hint">{% if not new and current %}The new target takes the place of <strong>{{ current.name }}</strong> for this trigger, which reports to one target at a time. {{ current.name }} stays on the Targets page.{% else %}This trigger then reports to the new target, and not to the one picked above.{% endif %} Leave both boxes empty to keep the one above.</p>
+    {% else %}
+    <div id="new-target" class="stack">
+      <p class="hint">A target is where the trigger sends its news, usually a Home Assistant automation. There is none yet, so this adds the first.</p>
+    {% endif %}
       <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"></label>
       <p class="hint">Your own words for it, different from every other target's name.</p>
       <label>Target URL <input name="new_target_url" id="new-url" autocomplete="off" aria-describedby="new-target-url" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id"></label>
       {% if v.new_target_url %}<p class="bad">The URL you typed was not kept. Type it again before you save, or make a new Webhook ID.</p>{% endif %}
       {{ webhook_id("new-url") }}
       {{ url_hint("new-target-url") }}
-    </details>
+    {% if targets %}</details>{% else %}</div>{% endif %}
     <p>Report when it</p>
     {% for t in transitions %}
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
@@ -119,13 +132,8 @@
   </fieldset>
   <div class="actions"><button type="submit">Save the trigger</button></div>
 </form>
-{% if not new %}
-<form method="post" action="{{ root }}/triggers/{{ v.id }}/delete" class="danger-zone">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <button type="submit" class="danger">Remove this trigger</button>
-  <span class="hint">Anything it started is still ended at its target, if it reported both started and ended.</span>
-</form>
-{% endif %}
+<script src="{{ root }}/static/copy.js" defer></script>
 <script src="{{ root }}/static/webhook_id.js" defer></script>
+{% if new %}<script src="{{ root }}/static/trigger_id.js" defer></script>{% endif %}
 {% if kind == "nws.alerts" %}<script src="{{ root }}/static/events.js" defer></script>{% endif %}
 {% endblock %}

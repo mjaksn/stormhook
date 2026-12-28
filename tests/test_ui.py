@@ -607,7 +607,7 @@ async def test_adding_and_renaming_a_target(
     ],
 )
 def test_a_targets_id_is_made_from_its_name(name: str, taken: set[str], made: str) -> None:
-    assert forms.made_id(name, taken, "target") == made
+    assert forms.target_id(name, taken) == made
     config.Target(id=made, name=name)
 
 
@@ -711,6 +711,98 @@ def test_home_assistants_address_comes_from_the_targets_there_are(
 
 
 @pytest.mark.anyio
+async def test_a_saved_webhook_id_is_shown_only_when_asked_for(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    page = (await client.get("/targets")).text
+    assert "made-up-webhook-id" not in page
+    assert 'hx-post="/targets/ha/webhook-id"' in page
+    shown = await client.post("/targets/ha/webhook-id", data={"csrf": token})
+    assert shown.status_code == 200
+    # The ID to paste, and not the URL around it.
+    assert re.search(r'<input[^>]* value="made-up-webhook-id-wxyz"', shown.text)
+    assert "192.0.2.20" not in shown.text
+    assert shown.headers["cache-control"] == "no-store"
+    # Nothing a link or a page elsewhere can ask for.
+    assert (await client.get("/targets/ha/webhook-id")).status_code == 405
+    assert (await client.post("/targets/ha/webhook-id", data={"csrf": "x"})).status_code == 403
+    gone = await client.post("/targets/gone/webhook-id", data={"csrf": token})
+    assert gone.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_a_webhook_id_is_shown_to_nobody_who_is_not_signed_in(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    await client.post("/logout", data={"csrf": token})
+    page = await client.get("/login")
+    found = re.search(r'name="csrf" value="([^"]+)"', page.text)
+    assert found
+    asked = await client.post("/targets/ha/webhook-id", data={"csrf": found[1]})
+    assert asked.status_code == 403
+    assert "made-up-webhook-id" not in asked.text
+
+
+@pytest.mark.parametrize(
+    ("url", "found"),
+    [
+        (TARGET_URL, "made-up-webhook-id-wxyz"),
+        ("https://ha.example.com/api/webhook/a%20b/", "a b"),
+        ("https://hooks.example.com/services/made-up", None),
+        ("http://192.0.2.20:8123/api/webhook/", None),
+    ],
+)
+def test_the_webhook_id_in_a_url(url: str, found: str | None) -> None:
+    assert forms.webhook_id(url) == found
+
+
+@pytest.mark.anyio
+async def test_a_target_that_is_not_home_assistants_offers_no_webhook_id(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    url = "https://hooks.example.com/services/made-up-secret"
+    await client.post("/targets", data={"csrf": token, "name": "Other", "url": url})
+    assert 'hx-post="/targets/other/webhook-id"' not in (await client.get("/targets")).text
+    asked = await client.post("/targets/other/webhook-id", data={"csrf": token})
+    assert asked.status_code == 404
+    assert "made-up-secret" not in asked.text
+
+
+@pytest.mark.anyio
+async def test_the_form_to_add_a_target_is_closed_until_it_is_used(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    page = (await client.get("/targets")).text
+    assert re.search(r'<details id="add-target"[^>]*>', page)
+    assert not re.search(r"<details[^>]* open", page)
+    # Open again after a mistake, and only the one the mistake was in.
+    wrong = await client.post("/targets", data={"csrf": token, "name": "Two", "url": ""})
+    assert re.findall(r"<details[^>]* open>", wrong.text) == ['<details id="add-target" open>']
+    form = {"csrf": token, "id": "ha", "existing": "1", "name": "HA", "url": "nonsense"}
+    wrong = await client.post("/targets", data=form)
+    assert re.findall(r"<details[^>]* open>", wrong.text) == ['<details id="change-ha" open>']
+    assert 'name="name" value="HA"' in wrong.text
+
+
+@pytest.mark.anyio
+async def test_each_page_says_first_what_it_is_about(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    for path, start in (("/triggers", "A trigger is"), ("/targets", "A target is")):
+        page = (await client.get(path)).text
+        said = re.search(r"</h1>\s*<p class=\"intro\">(.*?)</p>", page, re.S)
+        assert said, path
+        assert said[1].startswith(start)
+        # Short enough that it is read.
+        assert len(re.sub(r"<[^>]+>", "", said[1])) < 200
+
+
+@pytest.mark.anyio
 async def test_the_only_id_the_pages_ask_for_a_target_is_the_webhook_id(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
@@ -718,7 +810,6 @@ async def test_the_only_id_the_pages_ask_for_a_target_is_the_webhook_id(
     page = (await client.get("/targets")).text
     assert not re.search(r'<input name="id"', page)
     assert '<span class="muted">ha</span>' not in page
-    assert "last four characters" in page
     assert "target_id" not in (await client.get("/triggers/new")).text
 
 
@@ -759,6 +850,27 @@ NEW_TARGET = {
     "new_target_name": "Second automation",
     "new_target_url": NEW_URL,
 }
+
+
+@pytest.mark.anyio
+async def test_a_new_target_on_a_triggers_page_says_that_it_takes_the_others_place(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, _, _ = session
+    edit = (await client.get("/triggers/tornado/edit")).text
+    assert "<summary>Replace it with a new target</summary>" in edit
+    assert "takes the place of <strong>Home Assistant</strong>" in edit
+    new = (await client.get("/triggers/new")).text
+    assert "<summary>Use a new target instead</summary>" in new
+    assert "takes the place of" not in new
+    # With none yet there is nothing to replace, and nothing to open first.
+    written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
+    (data_dir / config.CONFIG_FILE).write_text(
+        tomli_w.dumps(written | {"targets": [], "triggers": []}), encoding="utf-8"
+    )
+    first = (await client.get("/triggers/new")).text
+    assert '<div id="new-target"' in first
+    assert "instead" not in re.sub(r"<[^>]+>", "", first)
 
 
 @pytest.mark.anyio
@@ -824,7 +936,7 @@ async def test_a_first_trigger_can_be_set_up_with_its_target_at_once(tmp_path: P
     ui = ui_for(tmp_path)
     async for client, token in signed_in(ui):
         page = (await client.get("/triggers/new")).text
-        assert re.search(r'<details id="new-target"[^>]* open>', page)
+        assert '<div id="new-target"' in page
         assert '<select name="target"' not in page
         form = trigger_form(token, "nws.alerts", "two", events="Flood Watch", **NEW_TARGET)
         del form["target"]
@@ -1010,17 +1122,48 @@ async def test_a_trigger_the_loader_would_refuse_is_shown_again_with_why(
 
 
 @pytest.mark.anyio
-async def test_no_page_asks_for_a_triggers_id_or_shows_it(
+async def test_a_triggers_id_is_shown_to_copy_and_never_typed(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
     client, _, _ = session
     new = (await client.get("/triggers/new")).text
     assert 'name="id"' not in new
-    page = (await client.get("/triggers/tornado/edit")).text
-    assert '<input type="hidden" name="id" value="tornado">' in page
-    assert "Id tornado" not in page
-    # A blueprint can list triggers by name, so a new name has to go there too.
-    assert "Home Assistant" in page and "new name" in page
+    assert 'src="/static/trigger_id.js"' in new
+    for path in ("/triggers", "/triggers/tornado/edit"):
+        page = (await client.get(path)).text
+        assert '<code id="id-of-tornado">tornado</code>' in page, path
+        assert 'data-copy="id-of-tornado"' in page, path
+        assert '<script src="/static/copy.js" defer></script>' in page, path
+    for script in ("copy.js", "trigger_id.js"):
+        assert (await client.get(f"/static/{script}")).status_code == 200
+    # Kept from the form that changes it, where nobody can type it either.
+    assert re.findall(r'<input[^>]*name="id"[^>]*>', page) == [
+        '<input type="hidden" name="id" value="tornado">'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "made"),
+    [
+        ("Tornado alert", "tornado-alert"),
+        ("  TORNADO   Alert 2 ", "tornado-alert-2"),
+        ("7", "7"),
+        ("a" * 63, "a" * 63),
+    ],
+)
+def test_a_triggers_id_is_its_name_in_lower_case_with_hyphens(name: str, made: str) -> None:
+    clean = forms.trigger_name(name)
+    assert forms.trigger_id(clean) == made
+    # The same name written once more is the same.
+    assert forms.trigger_name(clean) == clean
+
+
+@pytest.mark.parametrize(
+    "name", ["", "  ", "Tornado-alert", "Tornado (home)", "Tormenta eléctrica", "a" * 64, "a\tb"]
+)
+def test_a_triggers_name_is_letters_digits_and_spaces(name: str) -> None:
+    with pytest.raises(forms.FormError):
+        forms.trigger_name(name)
 
 
 @pytest.mark.anyio
@@ -1028,19 +1171,12 @@ async def test_a_new_triggers_id_is_made_from_its_name_and_stays(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
-
-    async def save(name: str, **fields: str) -> dict[str, str]:
-        form = trigger_form(token, "spc.md", "any", **fields) | {"name": name}
-        response = await client.post("/triggers", data=form)
-        assert response.status_code == 200, problems_in(response)
-        return {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
-
     # An id in the form of a new trigger is nobody's to choose.
-    assert (await save("Night storms", id="tornado"))["night-storms"] == "Night storms"
-    # One already taken is told apart by a number.
-    names = await save("Tornado")
+    new = trigger_form(token, "spc.md", "any") | {"name": " Night  storms ", "id": "tornado"}
+    assert (await client.post("/triggers", data=new)).status_code == 200
+    names = {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
+    assert names["night-storms"] == "Night storms"
     assert names["tornado"] == "Tornado warning"
-    assert names["tornado-2"] == "Tornado"
     renamed = trigger_form(token, "spc.md", "night-storms", existing="1") | {"name": "Late storms"}
     assert (await client.post("/triggers", data=renamed)).status_code == 200
     assert {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]} == {
@@ -1050,38 +1186,67 @@ async def test_a_new_triggers_id_is_made_from_its_name_and_stays(
 
 
 @pytest.mark.anyio
-async def test_a_trigger_needs_a_name_no_other_trigger_has(
+async def test_two_triggers_cannot_have_names_that_make_one_id(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
     before = saved(data_dir)
-    new = trigger_form(token, "spc.md", "any") | {"name": " tornado WARNING "}
-    renamed = trigger_form(token, "spc.md", "enhanced", existing="1") | {"name": "Tornado warning"}
-    for form in (new, renamed):
-        response = await client.post("/triggers", data=form)
-        assert response.status_code == 400
-        assert problems_in(response) == [
-            "Another trigger is already called Tornado warning. Give this one its own name."
-        ]
+    same = "Another trigger is already called Tornado warning. Give this one its own name."
+    # The id of "Tornado warning" here is "tornado", as somebody typed it once.
+    taken = (
+        "The name Tornado goes with the ID tornado, which the trigger Tornado warning has."
+        " Give this one another name."
+    )
+    for name, problem in ((" tornado  WARNING ", same), ("Tornado", taken)):
+        for fields in ({}, {"existing": "1"}):
+            form = trigger_form(token, "spc.md", "enhanced", **fields) | {"name": name}
+            response = await client.post("/triggers", data=form)
+            assert response.status_code == 400
+            assert problems_in(response) == [problem]
     assert saved(data_dir) == before
 
 
 @pytest.mark.anyio
-async def test_triggers_that_share_a_name_already_load_and_can_be_changed(
+async def test_a_trigger_named_by_hand_loads_and_is_asked_for_a_plain_name_when_saved(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
     written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
     for trigger in written["triggers"]:
-        trigger["name"] = "The same"
+        trigger["name"] = "Severe (home)"
     (data_dir / config.CONFIG_FILE).write_text(tomli_w.dumps(written), encoding="utf-8")
     config.load(data_dir)
-    form = trigger_form(token, "spc.md", "tornado", existing="1") | {"name": "The same"}
-    assert (await client.post("/triggers", data=form)).status_code == 200
-    form["name"] = "Its own"
+    off = {"csrf": token, "enabled": "false"}
+    assert (await client.post("/triggers/enhanced/enabled", data=off)).status_code == 200
+    form = trigger_form(token, "spc.md", "tornado", existing="1") | {"name": "Severe (home)"}
+    refused = await client.post("/triggers", data=form)
+    assert refused.status_code == 400
+    assert any("letters A to Z, digits and spaces" in p for p in problems_in(refused))
+    form["name"] = "Severe home"
     assert (await client.post("/triggers", data=form)).status_code == 200
     names = {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
-    assert names == {"tornado": "Its own", "enhanced": "The same"}
+    assert names == {"tornado": "Severe home", "enhanced": "Severe (home)"}
+
+
+@pytest.mark.anyio
+async def test_a_trigger_is_deleted_from_the_list_once_a_dialog_has_asked(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    page = (await client.get("/triggers")).text
+    assert '<script src="/static/dialog.js" defer></script>' in page
+    assert (await client.get("/static/dialog.js")).status_code == 200
+    for trigger, name in (("tornado", "Tornado warning"), ("enhanced", "Enhanced tomorrow")):
+        # The button beside the others only opens the dialog, which is where the form is.
+        assert re.search(rf'<button type="button"[^>]* data-open="delete-{trigger}"', page)
+        dialog = re.search(rf'<dialog id="delete-{trigger}".*?</dialog>', page, re.S)
+        assert dialog
+        assert f"Delete the trigger {name}?" in dialog[0]
+        assert "still ended at its target" in dialog[0]
+        assert f'action="/triggers/{trigger}/delete"' in dialog[0]
+    outside = re.sub(r"<dialog.*?</dialog>", "", page, flags=re.S)
+    assert "/delete" not in outside
+    assert "/delete" not in (await client.get("/triggers/tornado/edit")).text
 
 
 @pytest.mark.anyio

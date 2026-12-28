@@ -201,11 +201,9 @@ listed on the history page.
 Each target is a Home Assistant automation with a webhook trigger. Every request is a
 JSON `POST`, so the automation finds it in `trigger.json`:
 
-- `trigger.json.trigger.name`: which stormhook trigger fired, by its name on the triggers page.
-  It changes if you rename the trigger.
-- `trigger.json.trigger.id`: the same trigger by its id, which never changes. stormhook makes it
-  from the first name, such as `tornado-warning`, and the pages do not show it. After a test,
-  the automation's trace in Home Assistant has it.
+- `trigger.json.trigger.id`: which stormhook trigger fired, safe to branch on. The triggers page
+  shows each trigger's ID to copy. stormhook makes it from the trigger's first name, so
+  "Tornado warning" is `tornado-warning`, and it stays the same if you rename the trigger.
 - `trigger.json.transition`: `started`, `updated` or `ended`.
 - `trigger.json.item`: what it is about. Its fields depend on `item.source`:
   - `nws.alerts`: `event`, `headline`, `severity`, `ends_at`, `instruction`.
@@ -245,9 +243,9 @@ https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
 Before you make an automation from the blueprint, add a target on stormhook's targets page.
 Give it any name no other target has and press **Make a Webhook ID**, which makes a long
 random ID and fills in the URL. If stormhook does not know your Home Assistant's address yet,
-type it at the start of the URL, such as `http://192.0.2.20:8123`. Press **Copy the ID** and
-save the target: after that only the ID's last four characters are shown. Then make the
-automation, and paste the ID as its **Webhook ID**.
+type it at the start of the URL, such as `http://192.0.2.20:8123`. Save the target. Then make
+the automation, and paste the target's ID as its **Webhook ID**: **Show the Webhook ID** on the
+targets page gives it to copy, now or at any time later.
 
 To do it by hand, make up a long random text of letters and digits as the automation's
 **Webhook ID**. The target's URL is Home Assistant's address, then `/api/webhook/`, then that
@@ -408,8 +406,7 @@ check it before calling back. stormhook can only take the callback at its word.
 
 ### One automation for several triggers
 
-The example's prep target hears three triggers. Branch on the trigger's id, as here, or on
-`trigger.json.trigger.name`:
+The example's prep target hears three triggers. Branch on the trigger's id:
 
 ```yaml
 automation stormhook prep:

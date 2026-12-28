@@ -28,6 +28,8 @@ says how.
 - A trigger's form can add a new target, and saves the two together.
 - A button beside each target's URL that makes a long random Webhook ID, fills in the URL
   and copies the ID, to paste into the automation. A URL can still be typed.
+- A saved target's Webhook ID can be shown again to copy, on a press of a button.
+- The targets page and the triggers page say first what a target and a trigger are.
 - The phone alerts blueprint can send to notify groups, both those made as helpers and
   those in `configuration.yaml`, with or without phones picked beside them. Automations
   made from it stay as they are.
@@ -36,13 +38,18 @@ says how.
 
 - The blueprints say what **stormhook's own address** is for, when to fill it in and what
   with.
-- The settings pages no longer ask for the id of a target or a trigger, or show it. A new
-  one's id is made from its name, and each target and each trigger needs a name of its own.
-  Those you have keep their ids, so automations, sensors and the history go on as they were,
-  and a `config.toml` written by hand is read as before. The status page and the failure
-  email name both by their names.
-- The blueprints' lists of triggers, **Only these stormhook triggers** and **Ring even on silent
-  for these**, take the triggers' names. The ids you have there still work.
+- The settings pages no longer ask for an id. A target needs only a name, and its id is not
+  shown. A trigger's id is made from its name, so "Tornado alert" is `tornado-alert`, and the
+  pages show it to copy into a blueprint or an automation. For that, a trigger's name can have
+  only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
+  you have keep their ids, so automations, sensors and the history go on as they were, and a
+  `config.toml` written by hand is read as before. A trigger with another kind of name works
+  as it did, and is asked for a new one when you next change it. The status page and the
+  failure email name both by their names.
+- The form to add a target is closed until you open it, and a trigger's form says that a new
+  target takes the place of the one it has.
+- A trigger is deleted from the list of triggers, after a question, and no longer from its own
+  page.
 - `callbacks.base_url` is no longer required for a trigger that expects a callback while
   an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
   such a configuration, so set the address again before going back to it.

@@ -85,7 +85,7 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
 | `delivery.attempt` | 1 on the first send, counting up on retries. |
 | `delivery.test` | `true` for a test sent from the UI. A receiver should do something visible but harmless. |
 | `delivery.callback` | `null` unless the trigger expects a callback. `url` and `mqtt_topic` are two ways to make the same one call, each `null` while it is not set up. Both hold a single-use token and are secrets; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
-| `trigger` | Which trigger fired. `id` never changes, so it is safe to branch on in an automation. The settings pages make it from the trigger's first name and do not show it. `name` is the trigger's name as the pages have it, and changes when the trigger is renamed. |
+| `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people, and can change. |
 | `transition` | `started`, `updated` or `ended`. |
 | `item` | The thing the trigger is about, as of this delivery. `item.source` says which of the shapes below it has. |
 
@@ -801,12 +801,19 @@ name = "Home Assistant: freeze warning"
 
 with a URL for each under `[targets.<id>]` in `secrets.toml`.
 
-The settings pages ask only for a name. They make a new target's or trigger's id from it, with
-a number after it where that id is taken, and keep the id when the name changes. They want each
-target, and each trigger, to have a name of its own, ignoring case. The files do not: two that
-share a name still load.
+The settings pages ask for no id. They make a new target's from its name, with a number after it
+where that id is taken, and do not show it. Each target needs a name of its own there, ignoring
+case. The files need no such thing: two targets that share a name still load.
 
 ### Triggers
+
+On the settings pages a trigger's name is letters A to Z, digits and spaces, up to 63 of them,
+and a new trigger's id is that name in lower case with hyphens for the spaces: "Tornado alert" is
+`tornado-alert`. The id is shown to copy, never typed, and stays when the trigger is renamed,
+since blueprints, automations, sensors and the history know the trigger by it. A name is refused
+if another trigger has it, or has the id that goes with it. In the files a name can be any text,
+and one the pages would refuse still loads; it has to change when that trigger is next saved from
+its page.
 
 ```toml
 [[triggers]]

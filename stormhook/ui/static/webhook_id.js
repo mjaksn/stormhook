@@ -1,5 +1,5 @@
-// Makes a Webhook ID for a new target, puts it in the target's URL, and offers it to copy
-// into the automation. The ID is made here and goes nowhere but the form.
+// Makes a Webhook ID for a new target, puts it in the target's URL, and shows it to copy
+// into the automation, which copy.js does. The ID is made here and goes nowhere but the form.
 (function () {
   "use strict";
   var LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -64,34 +64,6 @@
         url.focus();
         url.setSelectionRange(0, 0);
       }
-    });
-
-    maker.querySelector("[data-copy]").addEventListener("click", function () {
-      shown.focus();
-      shown.setSelectionRange(0, shown.value.length);
-      // The newer way to copy is not there on a page opened over plain http, which is how
-      // many open Home Assistant.
-      var copied = false;
-      try {
-        copied = document.execCommand("copy");
-      } catch (error) {
-        copied = false;
-      }
-      if (copied) {
-        said.textContent = "Copied.";
-        return;
-      }
-      var byHand = function () {
-        said.textContent =
-          "Your browser did not let this page copy. The ID is selected: copy it yourself.";
-      };
-      if (!navigator.clipboard) {
-        byHand();
-        return;
-      }
-      navigator.clipboard.writeText(shown.value).then(function () {
-        said.textContent = "Copied.";
-      }, byHand);
     });
 
     url.addEventListener("input", check);

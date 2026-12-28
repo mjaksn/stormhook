@@ -27,21 +27,21 @@ of your Home Assistant can open them, and they need no other password.
    Weather Service asks for the address, and nothing is watched until all are set. If you
    have the Mosquitto broker app, also press **Use Home Assistant's broker** there.
    stormhook starts again after each save, which takes a moment.
-3. **On Targets**, under **Add a target**, type a name of your own and press **Make a
-   Webhook ID**. It fills in the URL. Press **Copy the ID**, then **Add the target**. The
-   whole ID is not shown again, so keep it until step 5.
+3. **On Targets**, open **Add a target**, type a name of your own and press **Make a Webhook
+   ID**. It fills in the URL. Press **Add the target**.
 4. **Also on Targets**, press **Import "Phone alerts"**, or **Import "Your own actions"** to
    do something else. Home Assistant opens its import page: confirm there.
 5. **In Home Assistant**, make an automation from the blueprint, which is under
-   **Settings** > **Automations & scenes** > **Blueprints**. Paste the ID you copied as its
-   **Webhook ID**. Save the automation.
+   **Settings** > **Automations & scenes** > **Blueprints**. For its **Webhook ID**, press
+   **Show the Webhook ID** on the target in stormhook, copy it and paste it. Save the
+   automation.
 6. **On Triggers**, choose what to watch for and pick that target. Save it, then press
    **Send a test**. Your phone, or a notification in Home Assistant, says "Test: ...".
 7. **On the app's Info tab**, turn on **Watchdog**, so that Home Assistant starts stormhook
    again if it ever stops. It is off until you do.
 
-If you lose the ID before step 5, make another: open **Change** on that target and press
-**Make a Webhook ID** there, then **Save**.
+The blueprints can act on some triggers only, or ring for some. They know a trigger by its ID,
+such as `tornado-warning`, which **Triggers** shows beside each one to copy.
 
 You can also type the URL yourself, for an automation you already have. It is
 `http://homeassistant:8123/api/webhook/` and then the automation's Webhook ID, exactly as it
@@ -51,8 +51,8 @@ is there. If that is `your-webhook-id`, the URL is
 Assistant itself serves https on port 8123, use its usual https address instead.
 
 If a test says that Home Assistant answered and nothing else happens, compare the two IDs
-first. **Targets** shows the last four characters of the URL, which must be the last four
-of the automation's Webhook ID. If they are, Home Assistant may have taken the call for one
+first: **Show the Webhook ID** on the target must give the automation's Webhook ID. If it does,
+Home Assistant may have taken the call for one
 from outside your network. Its own log then says that it received a remote request for a
 local webhook: turn off **Accept local requests only** in the automation, under
 **Advanced**.

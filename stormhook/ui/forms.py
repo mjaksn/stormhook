@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from stormhook import config
 from stormhook.config import (
@@ -74,6 +74,16 @@ def mask_url(url: str) -> str:
         return "(not a valid URL)"
     tail = url.rstrip("/")[-4:] if parts.path not in ("", "/") else ""
     return f"{parts.scheme}://{host}{port}" + (f"/…{tail}" if tail else "")
+
+
+def webhook_id(url: str) -> str | None:
+    """Return the Webhook ID in a Home Assistant target's URL, or None for any other URL."""
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return None
+    _, _, found = path.partition("/api/webhook/")
+    return unquote(found.rstrip("/")) or None
 
 
 def home_assistant_address(urls: Iterable[str]) -> str:
@@ -147,16 +157,14 @@ class NewTarget:
     url: str
 
 
-def made_id(name: str, taken: Container[str], kind: str) -> str:
-    """Make a new target's or trigger's id from its name, one not ``taken``.
-
-    A name with no letter or digit an id can have gives ``kind``.
+def target_id(name: str, taken: Container[str]) -> str:
+    """Make a new target's id from its name: one the files can use that is not ``taken``.
 
     Nobody types it, and a new name leaves it as it is, so it only has to be told apart.
     """
     plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
     # Short enough to leave room for a number within the 63 characters an id can have.
-    start = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:50].strip("-") or kind
+    start = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:50].strip("-") or "target"
     made, number = start, 1
     while made in taken:
         number += 1
@@ -177,6 +185,42 @@ def distinct_name(name: str, others: Iterable[config.Target | Trigger], kind: st
             )
 
 
+def trigger_name(typed: str) -> str:
+    """Return a trigger's name with its spaces tidied, or raise :class:`FormError`.
+
+    The pages take only what an id can be made from by one plain rule, so that a name and
+    its id are easily told to belong together. A file written by hand may hold any name.
+    """
+    name = re.sub(" +", " ", typed).strip(" ")
+    if not re.fullmatch(r"[A-Za-z0-9 ]{1,63}", name):
+        raise FormError(
+            ["The name can have letters A to Z, digits and spaces, up to 63 of them in all."]
+        )
+    return name
+
+
+def trigger_id(name: str) -> str:
+    """Return the id that goes with a trigger's name, as :func:`trigger_name` gives it."""
+    return name.lower().replace(" ", "-")
+
+
+def distinct_trigger(name: str, others: Sequence[Trigger]) -> None:
+    """Raise :class:`FormError` if one of ``others`` has this name or the id that goes with it.
+
+    A trigger keeps its id when it is renamed, so an id can be taken under another name.
+    """
+    distinct_name(name, others, "trigger")
+    made = trigger_id(name)
+    for other in others:
+        if other.id == made:
+            raise FormError(
+                [
+                    f"The name {name} goes with the ID {made}, which the trigger {other.name} has."
+                    " Give this one another name."
+                ]
+            )
+
+
 def new_target(form: Mapping[str, Any], targets: Sequence[config.Target]) -> NewTarget | None:
     """Return the target a trigger's form adds, or None where its boxes are both empty.
 
@@ -191,7 +235,7 @@ def new_target(form: Mapping[str, Any], targets: Sequence[config.Target]) -> New
     if not url:
         raise FormError(["The new target needs a URL."])
     distinct_name(name, targets, "target")
-    return NewTarget(made_id(name, {t.id for t in targets}, "target"), name, url)
+    return NewTarget(target_id(name, {t.id for t in targets}), name, url)
 
 
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:
