@@ -29,6 +29,8 @@ says how.
 
 ### Changed
 
+- The blueprints say what **stormhook's own address** is for, when to fill it in and what
+  with.
 - The settings pages no longer ask for a target's id, or show it. A new target's id is made
   from its name, and each target needs a name of its own. Targets you have keep their ids,
   and a `config.toml` written by hand is read as before. The status page and the failure

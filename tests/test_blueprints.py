@@ -57,6 +57,12 @@ def test_both_blueprints_word_the_weather_and_call_back_alike() -> None:
     actions, phone = BLUEPRINTS
     for name in ("title", "message", "callback_topic"):
         assert _template(actions, name) == _template(phone, name)
+    # The one field that says where a callback may go, explained in both.
+    fields = {
+        b.read_text(encoding="utf-8").partition("        stormhook_url:\n")[2].partition("\n\n#")[0]
+        for b in BLUEPRINTS
+    }
+    assert len(fields) == 1 and "Address receivers call back to" in fields.pop()
     endings = {b.read_text(encoding="utf-8").partition("  # Last, so that")[2] for b in BLUEPRINTS}
     assert len(endings) == 1 and "mqtt.publish" in endings.pop().partition("\n")[2]
 

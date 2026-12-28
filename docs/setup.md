@@ -288,6 +288,13 @@ Without a broker, the automation calls stormhook over the network:
        method: post
    ```
 
+You can also limit where Home Assistant calls back to. Each request names the address, so
+somebody who learned the webhook id could name one of their own. In the automation, under
+**Advanced**, copy stormhook's **Address receivers call back to** into **stormhook's own
+address**, and Home Assistant calls back there and nowhere else. If the two differ,
+stormhook gets no callback. Leave it empty to call back over MQTT: once it is filled in,
+the automation uses the network instead.
+
 #### A newer blueprint
 
 Home Assistant keeps its own copy of a blueprint. To take a newer one, open it under

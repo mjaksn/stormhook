@@ -91,9 +91,19 @@ blueprint:
         stormhook_url:
           name: stormhook's own address
           description: >-
-            Leave empty, unless a callback has to go over the network and not by MQTT.
-            Then it is the address under callbacks on stormhook's settings page, such as
-            `http://192.0.2.10:5002`. Set, a callback goes nowhere else.
+            Most people leave this empty, and with MQTT set up in stormhook you should: once
+            it is filled in, callbacks go over the network through `rest_command`, not MQTT.
+
+
+            It is a safeguard for callbacks over the network. Each message says which address
+            to call back, so somebody who learned the Webhook ID could name one of their own.
+            Filled in, Home Assistant calls back to this address and no other.
+
+
+            To use it, copy **Address receivers call back to** from stormhook's Settings page.
+            Where stormhook runs inside Home Assistant, it is filled in there already. Where it
+            runs in Docker, it is the address and port of that computer, such as
+            `http://192.0.2.10:5002`. If the two differ, stormhook gets no callback.
           default: ""
           selector:
             text:
