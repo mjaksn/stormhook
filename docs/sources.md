@@ -249,7 +249,7 @@ flowchart TD
     H8 -.->|"301 or 404"| H10["GridMoved: the gridpoint is forgotten<br/>and looked up again next poll"]
     H10 --> HF
     H8 -.->|"any other status, not JSON, no properties"| HF
-    H8 -->|"200"| H11["nws_forecast.parse: each value in minTemperature<br/>and maxTemperature is one item, degC or degF;<br/>id metric/local date of the middle of its range,<br/>in the point's time zone; of two on one date, the more extreme.<br/>Values that cannot be read are left out"]
+    H8 -->|"200"| H11["nws_forecast.parse: each value in minTemperature<br/>and maxTemperature is one item, degC or degF;<br/>id metric/local date of the middle of its range,<br/>in the point's time zone; of two on one date, the more extreme.<br/>Values that cannot be read, or that no place<br/>can have (past -68 or 60 °C), are left out"]
     H11 --> H13{"a metric an enabled trigger reads<br/>has no item at all?"}
     H13 -->|yes| H14(["FetchError: an empty forecast would look like mild weather.<br/>Counts towards staleness"])
     H13 -->|no| H15{"updateTime older than the newest held?"}
@@ -282,20 +282,22 @@ flowchart TD
     D1 --> D2["latest version: the response's if it lists the item,<br/>otherwise the one held (a value the forecast drops<br/>is kept until its range ends)"]
     D2 --> D3{"latest range has passed?"}
     D3 -->|yes| D4["ended, expired; remembered until<br/>a day after the later of the two ranges"]
-    D3 -->|no| D5{"value or range changed?"}
+    D3 -->|no| D12{"a value no place can have,<br/>held by 0.2.0 or before?"}
+    D12 -->|yes| D13["ended, forecast_changed; not remembered,<br/>so its real value can start"]
+    D12 -->|no| D5{"value or range changed?"}
     D5 -->|yes| D6["updated, carrying the version before"]
     D5 -->|no| D7["replaced silently by the newer forecast"]
     D0 --> D8(["each item in the response not tracked"])
     D8 --> D9{"remembered as ended, or its range over?"}
     D9 -->|yes| D10["ignored: a night that is over<br/>never gives a second alarm"]
     D9 -->|no| D11["started"]
-    D4 & D6 & D7 & D11 --> M0[["delivery.plan: chart 7"]]
+    D4 & D6 & D7 & D11 & D13 --> M0[["delivery.plan: chart 7"]]
     M0 --> M1{"forecast trigger matches?<br/>its metric; value in its unit, or the [units] default,<br/>rounded as the NWS shows it, halves up;<br/>strictly below or above (below = 32 is 31 or lower);<br/>range ends after now and begins before now plus within_hours"}
     M1 -->|"first matches, even with no change,<br/>as the window reaches a range"| M2["started"]
     M1 -->|"still matches, item updated"| M3{"whole-degree value in the<br/>unit it started in changed?"}
     M3 -->|yes| M4["updated"]
     M3 -->|no| M5["nothing sent"]
-    M1 -->|"item ended"| M6["ended, expired"]
+    M1 -->|"item ended"| M6["ended, with the item's reason"]
     M1 -->|"no longer matches after an update,<br/>trigger unchanged, and it matched the version before<br/>(judged at its last moment if that range has passed)"| M7["ended, forecast_changed:<br/>back past the threshold, or out of the window"]
     M1 -->|"no longer matches because the trigger changed:<br/>threshold, metric or window"| M8["ended, trigger_changed"]
     M1 -->|"another unit"| M9["ended, trigger_changed, in the old unit,<br/>then started again in the new one if it still matches"]

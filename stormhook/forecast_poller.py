@@ -281,7 +281,7 @@ class ForecastPoller(PolledSource):
         skipped.sort()
         if skipped and skipped != self._skipped:
             self.log.warning(
-                "Left out %d forecast value(s) that could not be read (%s)",
+                "Left out %d forecast value(s) that could not be read or cannot be right (%s)",
                 len(skipped),
                 ", ".join(sorted(set(skipped))),
             )
@@ -313,7 +313,7 @@ class ForecastPoller(PolledSource):
         return fetched.served
 
     def doubtful(self, trigger: Trigger, today: date | None) -> bool:
-        """Whether a value of ``trigger``'s metric could not be read: it may be the one."""
+        """Whether a value of ``trigger``'s metric was left out: it may be the one."""
         return isinstance(trigger, NwsForecastTrigger) and trigger.metric in self._skipped
 
     def compare(self, now: datetime) -> Compared:
