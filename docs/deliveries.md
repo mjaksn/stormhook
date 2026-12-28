@@ -218,8 +218,8 @@ flowchart TD
     SH -->|"yes"| W{"A test or a delivery<br/>waits for the token?"}
     W -->|"no: unknown, or used up"| LN["Logged, without the token"] --> CLR
     W -->|"yes"| P{"JSON with status succeeded or<br/>failed, in 16 KiB at most?"}
-    P -->|"no"| LU["Warning in the log: the token is<br/>not used up, so a corrected<br/>message still counts"] --> CLR
-    P -->|"yes"| SAME["Taken as the POST above"] --> CLR["Cleared from the broker, after it was taken:<br/>a stop in between has it come again,<br/>and a used token is turned away"]
+    P -->|"no"| LU["Warning in the log: the token is<br/>not used up, so a corrected<br/>message still counts"] --> KEPT(["Left in the broker, so that no correction on<br/>its way is cleared with it: what counts later<br/>clears it, or the next connection after the<br/>token is no longer waited for"])
+    P -->|"yes"| SAME["Taken as the POST above"] --> CLR["Cleared from the broker once callbacks.json is<br/>saved. A stop or a failed save before that has<br/>it come again, and a used token is turned away"]
 ```
 
 **A record's life within one run**

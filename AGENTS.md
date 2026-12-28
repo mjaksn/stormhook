@@ -215,8 +215,9 @@ Two collisions to keep straight:
     `{"status": ...}`: an empty one is stormhook clearing the topic. Retained, it waits
     for a stormhook that is starting again. stormhook takes it first and clears it only
     once what came of it is saved, so a stop or a full disk in between leaves it for the
-    next start, where a token that is used up is turned away. No callback waits for the
-    save of another. stormhook touches nothing else under that topic but `check`, below.
+    next start, where a token that is used up is turned away. One that cannot be read stays
+    in the broker while its token is waited for, since clearing it could take out a
+    corrected one that is on its way. No callback waits for the save of another to count. stormhook touches nothing else under that topic but `check`, below.
     `base_url` is required for a callback only where no broker is set.
   - Callbacks over MQTT do not depend on the sensors. They are taken as they come, in
     the order they came, and whether or not the sensors can be published: sensors that do

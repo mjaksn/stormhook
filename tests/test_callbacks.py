@@ -1545,3 +1545,87 @@ async def test_a_callback_counts_before_its_save_is_done(
         go.set()
     assert await asyncio.gather(*both) == [True, True]
     await service.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_repeat_over_mqtt_waits_for_the_save_of_the_callback_it_repeats(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    go = threading.Event()
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        assert go.wait(5)
+        if fails:
+            raise OSError("no space left")
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    # The first came as a POST, and is on its way to the disk.
+    first = asyncio.create_task(
+        cast(Any, service.callbacks.receive(token(data_dir), "succeeded", None)), eager_start=True
+    )
+    repeat = asyncio.create_task(cast(Any, take(token(data_dir), SUCCEEDED)), eager_start=True)
+    try:
+        await asyncio.sleep(0.05)
+        assert not first.done() and not repeat.done()
+    finally:
+        go.set()
+    assert await first
+    # The broker's copy can go only if a restart would know the callback without it.
+    assert await repeat is not fails
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_broker_keeps_what_cannot_be_read_while_its_token_is_waited_for(
+    data_dir: Path,
+) -> None:
+    # Clearing the topic could take a corrected message out before it is sent on.
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    assert not await take(token(data_dir), b"not json")
+    assert await take(token(data_dir), SUCCEEDED)
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_save_given_up_on_still_ends_before_the_next_one_starts(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    callbacks = callbacks_in(data_dir)
+    await answered(callbacks, DLV)
+    await answered(callbacks, OTHER)
+    go = threading.Event()
+    written: list[int] = []
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        if not written:
+            written.append(-1)
+            assert go.wait(5)
+        written.append(len(json.loads(text)["records"]))
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    # As when the link to the broker is lost and what it was taking is not waited for.
+    first = asyncio.create_task(
+        cast(Any, callbacks.receive(token(data_dir, DLV), "succeeded", None)), eager_start=True
+    )
+    await asyncio.sleep(0.05)
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    second = asyncio.create_task(
+        cast(Any, callbacks.receive(token(data_dir, OTHER), "succeeded", None)), eager_start=True
+    )
+    try:
+        await asyncio.sleep(0.05)
+        assert written == [-1]
+    finally:
+        go.set()
+    assert await second
+    await callbacks.aclose()
+    # The older picture went first, so it is not what a restart reads.
+    assert written == [-1, 1, 0]
+    assert json.loads((data_dir / "callbacks.json").read_text(encoding="utf-8"))["records"] == []

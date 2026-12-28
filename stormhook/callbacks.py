@@ -249,10 +249,10 @@ class Callbacks:
         """What is waited for, or still taken late, in no particular order."""
         return list(self._records.values())
 
-    @property
-    def saved(self) -> bool:
-        """Whether the last save got through, so that a restart would know what this does."""
-        return not self._save_warned
+    async def saved(self) -> bool:
+        """Wait for the saves under way, and say whether a restart would know what this does."""
+        async with self._save_lock:
+            return not self._save_warned
 
     @property
     def over_mqtt(self) -> bool:
@@ -464,7 +464,7 @@ class Callbacks:
 
         The reason is the receiver's own text: it goes into the failure email, as plain
         text, and never into the log. It counts before this first waits, which is for the
-        save: see :attr:`saved` for whether that got through.
+        save: see :meth:`saved` for whether that got through.
         """
         record = self._find(token)
         if record is None:
@@ -615,7 +615,17 @@ class Callbacks:
 
         As with deliveries, a failing disk must not stop a callback from counting: the
         records stay in memory, and only a restart would forget them.
+
+        Once begun, a save goes on even if whoever waits for it is cancelled. The write is
+        in a thread, which nothing stops, so the next one has to wait for it all the same.
         """
+        save = asyncio.create_task(self._write(), eager_start=True)
+        if not save.done():
+            self._saves.add(save)
+            save.add_done_callback(self._saves.discard)
+        await asyncio.shield(save)
+
+    async def _write(self) -> None:
         async with self._save_lock:
             # Taken now, in turn, so a save never writes an older picture than the last.
             records = [r.model_dump(mode="json") for r in self._records.values()]

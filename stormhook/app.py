@@ -196,7 +196,7 @@ def create_app(
     async def take_message(token: str, payload: bytes) -> bool:
         """Take a callback that came over MQTT, where only the log can answer.
 
-        Return whether what came of it is on disk: until then the broker keeps its copy.
+        Return whether the broker's copy can go: only once what came of it is on disk.
         """
         said = read_body(payload)
         if not awaited(token) or (said is not None and not await take(token, *said)):
@@ -206,7 +206,11 @@ def create_app(
                 'A callback over MQTT could not be read; it has to be {"status": "succeeded"},'
                 ' or "failed" with an optional reason'
             )
-        return service is None or service.callbacks.saved
+            # Clearing it could take out a corrected message that the broker has yet to
+            # send on. The next one that counts clears it, or a later connection does.
+            return False
+        # Also for one that is used up: what used it up may still be on its way to disk.
+        return service is None or await service.callbacks.saved()
 
     if service is not None and service.publisher is not None:
         service.publisher.take = take_message
