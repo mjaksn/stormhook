@@ -212,10 +212,23 @@ jobs:
     # next release, so it is called here too: one platform, nothing pushed.
     permissions:
       contents: read
-    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@61af7d12a53adef8d9664b0df746f86f888307b6
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@a288c890733c9950b6cb2eca644bc68e1a0c7ab6
     with:
       platforms: linux/amd64
       push: false
+
+  app-rehearsal:
+    name: the app publishing path still works
+    # The same for the Home Assistant app, on the last image released.
+    permissions:
+      contents: read
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@a288c890733c9950b6cb2eca644bc68e1a0c7ab6
+    with:
+      image: ${{ github.repository }}-home-assistant
+      context: home-assistant
+      platforms: linux/amd64
+      push: false
+      build-args: BUILD_VERSION=latest
 
   gate:
     name: gate
@@ -223,7 +236,7 @@ jobs:
     # others did, so a failure upstream is reported here rather than leaving
     # the gate skipped and the requirement satisfied by default.
     if: always()
-    needs: [lint, test, docker, build, rehearsal]
+    needs: [lint, test, docker, build, rehearsal, app-rehearsal]
     runs-on: ubuntu-latest
     steps:
       - name: every job must have succeeded
@@ -233,8 +246,10 @@ jobs:
           echo "docker    ${{ needs.docker.result }}"
           echo "build     ${{ needs.build.result }}"
           echo "rehearsal ${{ needs.rehearsal.result }}"
+          echo "app       ${{ needs.app-rehearsal.result }}"
           [ "${{ needs.lint.result }}"      = "success" ] || exit 1
           [ "${{ needs.test.result }}"      = "success" ] || exit 1
           [ "${{ needs.docker.result }}"    = "success" ] || exit 1
           [ "${{ needs.build.result }}"     = "success" ] || exit 1
           [ "${{ needs.rehearsal.result }}" = "success" ] || exit 1
+          [ "${{ needs.app-rehearsal.result }}" = "success" ] || exit 1

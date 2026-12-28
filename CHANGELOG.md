@@ -4,7 +4,12 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
-## Unreleased
+## 0.3.0 - 2026-12-28
+
+stormhook as a Home Assistant app, callbacks over MQTT, and settings pages that take less
+typing. An existing configuration works as it is. The app's image comes out with this
+release, and Home Assistant can install it once this repository lists it, which is a change
+of its own right after.
 
 ### Added
 

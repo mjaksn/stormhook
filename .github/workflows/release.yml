@@ -25,6 +25,8 @@ jobs:
   build:
     name: build the distributions
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +47,7 @@ jobs:
           }
 
       - name: the tag and the version must agree
+        id: version
         # A tag that disagrees with pyproject.toml, or with the package's own
         # __version__, publishes something nobody can find again. Cheaper to fail
         # here than to yank a release. __version__ is read out of the source rather
@@ -66,6 +69,7 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match stormhook.__version__ $pkg_version"
             exit 1
           }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: the notes come from the changelog
         # One account of each release, in CHANGELOG.md, which the release page
@@ -134,7 +138,7 @@ jobs:
     permissions:
       contents: read
       packages: write        # GHCR, through the token this job already has
-    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@61af7d12a53adef8d9664b0df746f86f888307b6
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@a288c890733c9950b6cb2eca644bc68e1a0c7ab6
 
   image-check:
     name: the published image starts and reports the version
@@ -169,13 +173,65 @@ jobs:
             exit 1
           }
 
+  app:
+    name: build and push the Home Assistant app
+    # Behind the check of the image it is built on, whose tag it names. For the two
+    # platforms in home-assistant/config.yaml. The release page does not wait for it, as
+    # for Docker Hub: Home Assistant offers the app only once that file names this
+    # version, which is a pull request of its own after the image is out.
+    needs: [build, image-check]
+    permissions:
+      contents: read
+      packages: write
+    uses: mjaksn/workflows/.github/workflows/publish-ghcr.yml@a288c890733c9950b6cb2eca644bc68e1a0c7ab6
+    with:
+      image: ${{ github.repository }}-home-assistant
+      context: home-assistant
+      platforms: linux/amd64,linux/arm64
+      build-args: BUILD_VERSION=${{ needs.build.outputs.version }}
+
+  app-check:
+    name: the published app has the version and both platforms
+    # How it runs under Home Assistant is what ci.yml checks. This asks whether what
+    # went out is what Home Assistant will pull.
+    needs: [build, app]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read         # the package stays private until it is made public
+    steps:
+      - name: pull it and ask it
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          APP: ghcr.io/${{ github.repository }}-home-assistant:${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          for platform in linux/amd64 linux/arm64; do
+            docker buildx imagetools inspect "$APP" | grep --quiet "Platform: *$platform\$" || {
+              echo "::error::$APP is not there for $platform"
+              exit 1
+            }
+          done
+          reported="$(docker run --rm --entrypoint stormhook "$APP" --version)"
+          labelled="$(docker inspect --format '{{index .Config.Labels "io.hass.version"}}' "$APP")"
+          echo "stormhook says [$reported], Home Assistant's label [$labelled]"
+          case "$reported" in
+            *"$VERSION") ;;
+            *) echo "::error::the published app holds $reported, not $VERSION"; exit 1 ;;
+          esac
+          [ "$labelled" = "$VERSION" ] || {
+            echo "::error::the published app is labelled $labelled, not $VERSION"
+            exit 1
+          }
+
   docker-hub:
     name: mirror the image to Docker Hub
     # Called separately from `docker`, so a Docker Hub outage or a rotated token
     # costs Docker Hub and nothing else: the release page waits on GHCR only. It
     # needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets.
     needs: [build]
-    uses: mjaksn/workflows/.github/workflows/mirror-dockerhub.yml@61af7d12a53adef8d9664b0df746f86f888307b6
+    uses: mjaksn/workflows/.github/workflows/mirror-dockerhub.yml@a288c890733c9950b6cb2eca644bc68e1a0c7ab6
     secrets: inherit
 
   release:
