@@ -2,8 +2,7 @@
 # https://contributors.home-assistant.io/apps/reference/configuration/
 name: stormhook
 # Home Assistant pulls the image with this tag, so it names the newest one published,
-# and moves only after a release has put the image there. Until the first image is out
-# there is no repository.yaml either, without which Home Assistant does not list the app.
+# and moves only after a release has put the image there.
 version: "0.3.0"
 slug: stormhook
 stage: experimental

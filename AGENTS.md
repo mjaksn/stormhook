@@ -616,16 +616,8 @@ The Home Assistant app has the version of the image inside it, named in
 names, and pulls the image with that tag, so it moves in a pull request of its own after
 the image is out.
 
-Nobody can install the app yet, whatever version of stormhook is out. What is left, in
-this order:
-
-1. Release a version, which publishes the app's image. A new GHCR package is private, and
-   Home Assistant cannot pull it: make it public.
-2. In one pull request, name that version in `home-assistant/config.yaml`, add
-   `repository.yaml` at the root, without which Home Assistant does not list the app, and
-   take out what says that the app cannot be installed yet: `README.md`, `docs/setup.md`,
-   `home-assistant/DOCS.md`, `home-assistant/CHANGELOG.md`, the comment in
-   `home-assistant/config.yaml` and this list.
+`repository.yaml` at the root is what lets Home Assistant list the app. The image has to
+stay a public package on GHCR, or Home Assistant cannot pull it.
 
 For Python packages, Dependabot reads `pyproject.toml` and not the `.lock` files, so it
 proposes bumps for the direct runtime dependencies only. It also proposes bumps for the
