@@ -290,9 +290,13 @@ def test_ids_must_be_unique(tmp_path: Path) -> None:
     assert "trigger id used more than once" in str(error_for(write(tmp_path, config_text=text)))
 
 
-def test_a_callback_trigger_needs_a_base_url(tmp_path: Path) -> None:
+def test_a_callback_trigger_needs_a_way_to_call_back(tmp_path: Path) -> None:
     text = CONFIG_TOML.replace('base_url = "http://192.0.2.10:5002"\n', "")
-    assert "base_url is required" in str(error_for(write(tmp_path, config_text=text)))
+    assert "base_url or [mqtt] is required" in str(error_for(write(tmp_path, config_text=text)))
+    # Or a broker to call back through.
+    broker = text + '\n[mqtt]\nhost = "192.0.2.30"\ntopic = "trial"\n'
+    found = config.load(write(tmp_path, config_text=broker)).config.mqtt
+    assert found is not None and found.callbacks == "trial/callback"
 
 
 @pytest.mark.parametrize("report", ["[]", '["started", "started"]', '["begun"]'])
@@ -327,7 +331,7 @@ def test_a_target_without_a_url_is_a_problem_not_an_error(tmp_path: Path) -> Non
     text = SECRETS_TOML.split("[targets.ha-freeze]")[0]
     settings = load(write(tmp_path, secrets_text=text))
     assert settings.target_url("ha-freeze") is None
-    assert settings.problems() == ["Target ha-freeze has no URL."]
+    assert settings.problems() == ["Target Home Assistant: freeze warning has no URL."]
 
 
 def test_a_url_without_a_target_is_ignored_and_not_saved(tmp_path: Path) -> None:
@@ -348,8 +352,8 @@ def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
     assert general.startswith("Email is not set up")
     # And by name, for a trigger whose whole point is to hear about a miss.
     assert named == (
-        "Trigger tornado-warning expects a callback, but without email a missed one shows"
-        " only in the log, the delivery history and the missed callbacks count on the"
+        "Trigger Tornado warning at home expects a callback, but without email a missed one"
+        " shows only in the log, the delivery history and the missed callbacks count on the"
         " status page and in /health."
     )
 

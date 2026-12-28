@@ -40,6 +40,11 @@ class FakeBroker:
         self.answers = True
         # What the login may not publish to: a broker takes and drops it.
         self.denied: tuple[str, ...] = ()
+        # What it refuses to let the login listen to, by how it starts.
+        self.unheard: tuple[str, ...] = ()
+        # Set, it answers for nothing published to these until the test lets it.
+        self.slow: tuple[str, ...] = ()
+        self.answer = asyncio.Event()
 
     def connect(self) -> FakeLink:
         link = FakeLink(self)
@@ -58,19 +63,43 @@ class FakeLink:
         self.closed = False
         self._heard: dict[str, bytes] = {}
         self._uncleared: set[str] = set()
+        self.asked: list[tuple[str, ...]] = []
+        self.calls: list[tuple[str, bytes]] = []
+        self._came = asyncio.Event()
 
     async def open(self) -> None:
         if self.broker.refuse is not None:
             raise BrokerError(self.broker.refuse)
 
-    def listen(self, patterns: tuple[str, ...]) -> None:
+    async def listen(self, patterns: tuple[str, ...]) -> None:
+        self.asked.append(patterns)
+        if any(p.startswith(self.broker.unheard) for p in patterns):
+            raise BrokerError("the broker will not let stormhook listen to its topics")
         starts = tuple(p.split("+")[0] for p in patterns if "+" in p)
         kept = self.broker.retained.items()
-        self._heard = {t: p.encode() for t, p in kept if t.startswith(starts)}
+        self._heard |= {t: p.encode() for t, p in kept if t.startswith(starts)}
+
+    async def reaches(self, topic: str) -> bool:
+        self.check()
+        await asyncio.sleep(0)
+        return not topic.startswith(self.broker.denied)
 
     def heard(self) -> dict[str, bytes]:
         heard, self._heard = self._heard, {}
         return heard
+
+    def called(self) -> list[tuple[str, bytes]]:
+        calls, self.calls = self.calls, []
+        return calls
+
+    async def came(self) -> None:
+        await self._came.wait()
+        self._came.clear()
+
+    def call(self, token: str, payload: bytes) -> None:
+        """Have a callback come now, and say so, as the real link's thread does."""
+        self.calls.append((token, payload))
+        self._came.set()
 
     def publish(self, topic: str, payload: str, *, keep: bool = True) -> None:
         self.check()
@@ -94,12 +123,20 @@ class FakeLink:
     async def confirm(self, messages: Mapping[str, str], *, keep: bool = True) -> None:
         for topic, payload in messages.items():
             self.publish(topic, payload, keep=keep)
+        if self.broker.slow and any(topic.startswith(self.broker.slow) for topic in messages):
+            await self.broker.answer.wait()
         if any(topic.startswith(self.broker.denied) for topic in messages):
             raise BrokerError("the broker did not pass on what was published")
 
     async def close(self) -> bool:
         self.closed = True
         return self.broker.answers and not self._uncleared
+
+
+async def idle() -> None:
+    """Let what else is running get as far as it can."""
+    for _ in range(20):
+        await asyncio.sleep(0)
 
 
 class Steps:
@@ -112,9 +149,11 @@ class Steps:
 
     async def __call__(self, seconds: float) -> None:
         self.waits.append(seconds)
+        await idle()
         if not self.steps:
             raise asyncio.CancelledError
         self.steps.pop(0)()
+        await idle()
 
 
 def nothing() -> None:
@@ -421,9 +460,12 @@ async def test_a_bug_reading_the_states_leaves_them_offline_and_stops_nothing(
         during.append([p for t, p in broker.log if t == STATUS][-1])
         broken[0] = False
 
-    await run(parts, broker, breaks, look, nothing)
+    # The wait before it tries again is slept a little at a time.
+    await run(parts, broker, breaks, look, nothing, nothing, nothing)
     assert during == ["offline"]
-    assert len(broker.links) == 2
+    assert broker.log[-2] == (STATUS, "online")
+    # The connection was not at fault, and callbacks may be coming over it.
+    assert len(broker.links) == 1
     assert "RuntimeError" in caplog.text and "quote anything" not in caplog.text
 
 
@@ -487,3 +529,481 @@ async def test_a_removal_the_broker_may_have_refused_is_mentioned(
     with pytest.raises(asyncio.CancelledError):
         await publisher.run()
     assert "could not be removed from the MQTT broker" in caplog.text
+
+
+# Callbacks
+
+TOKEN = "cb_" + "x" * 43
+CALLED = f"stormhook/callback/{TOKEN}"
+SUCCEEDED = b'{"status": "succeeded"}'
+
+
+@pytest.mark.anyio
+async def test_a_callback_is_taken_and_then_cleared_from_the_broker(parts: Parts) -> None:
+    broker = FakeBroker()
+    taken: list[tuple[str, bytes]] = []
+    kept: list[bool] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        kept.append(CALLED in broker.retained)
+        taken.append((token, payload))
+        return True
+
+    def call() -> None:
+        # As Home Assistant's own action leaves it, for a stormhook that is away.
+        broker.retained[CALLED] = SUCCEEDED.decode()
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [(TOKEN, SUCCEEDED)]
+    # Taken first: stopped in between, it comes again rather than being lost.
+    assert kept == [True] and CALLED not in broker.retained
+
+
+@pytest.mark.anyio
+async def test_a_callback_that_came_as_the_link_was_lost_is_still_taken(parts: Parts) -> None:
+    broker = FakeBroker()
+    taken: list[str] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append(token)
+        return True
+
+    def lose() -> None:
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+        broker.links[-1].lost = "the connection was lost"
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(lose, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [TOKEN]
+
+
+@pytest.mark.anyio
+async def test_a_bug_taking_a_callback_stops_no_sensor(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+
+    async def take(token: str, payload: bytes) -> bool:
+        raise RuntimeError(f"a bug with {token}")
+
+    def call() -> None:
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert len(broker.links) == 1
+    assert "A callback over MQTT could not be taken (RuntimeError)" in caplog.text
+    assert TOKEN not in caplog.text
+    # Whatever it did not get to do, the next start can.
+    assert (CALLED, "") not in broker.log
+
+
+async def settled(condition: Callable[[], bool]) -> None:
+    """Let the event loop run until ``condition()`` holds."""
+    for _ in range(1000):
+        if condition():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("never happened")
+
+
+@pytest.mark.anyio
+async def test_a_callback_is_taken_while_the_broker_has_yet_to_answer_for_the_sensors(
+    parts: Parts,
+) -> None:
+    broker = FakeBroker()
+    # The broker can take half a minute over these, and a callback's time may be up by then.
+    broker.slow = ("homeassistant/",)
+    taken: list[str] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append(token)
+        return True
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps())
+    publisher.take = take
+    running = asyncio.create_task(publisher.run())
+    await settled(lambda: TORNADO_CONFIG in broker.topics())
+    broker.links[0].call(TOKEN, SUCCEEDED)
+    await settled(lambda: bool(taken))
+    assert taken == [TOKEN] and not publisher.connected
+    assert (CALLED, "") in broker.log
+    broker.answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert taken == [TOKEN]
+
+
+@pytest.mark.anyio
+async def test_a_callback_is_taken_though_the_sensors_cannot_be_published(
+    parts: Parts, caplog: pytest.LogCaptureFixture
+) -> None:
+    broker = FakeBroker()
+    # A login that may read stormhook's topics and not write Home Assistant's.
+    broker.slow = broker.denied = ("homeassistant/",)
+    taken: list[str] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append(token)
+        return True
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps())
+    publisher.take = take
+    running = asyncio.create_task(publisher.run())
+    await settled(lambda: TORNADO_CONFIG in broker.topics())
+    # It came, and nothing has looked yet when the sensors are found not to get through.
+    broker.links[0].calls.append((TOKEN, SUCCEEDED))
+    broker.answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert taken == [TOKEN] and (CALLED, "") in broker.log
+    assert not publisher.connected
+    assert "The MQTT sensors are not being published" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_two_callbacks_for_one_token_are_both_handed_over_in_order(parts: Parts) -> None:
+    broker = FakeBroker()
+    taken: list[tuple[str, bytes]] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append((token, payload))
+        return True
+
+    def call() -> None:
+        # The second must not take the place of the first, which may be the one that counts.
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+        broker.links[-1].call(TOKEN, b"not json")
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call, nothing))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [(TOKEN, SUCCEEDED), (TOKEN, b"not json")]
+    assert broker.log.count((CALLED, "")) == 1
+
+
+@pytest.mark.anyio
+async def test_what_the_broker_kept_is_taken_before_it_is_called_caught_up(parts: Parts) -> None:
+    broker = FakeBroker()
+    caught_up: list[bool] = []
+    publisher: Publisher
+
+    async def take(token: str, payload: bytes) -> bool:
+        caught_up.append(publisher.caught_up.is_set())
+        return True
+
+    def connect() -> FakeLink:
+        link = broker.connect()
+        link.calls.append((TOKEN, SUCCEEDED))
+        return link
+
+    publisher = Publisher(parts.sensors, connect, sleep=Steps())
+    publisher.take = take
+    assert not publisher.caught_up.is_set()
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert caught_up == [False] and publisher.caught_up.is_set()
+
+
+@pytest.mark.anyio
+async def test_a_broker_out_of_reach_is_not_waited_for_to_catch_up(parts: Parts) -> None:
+    broker = FakeBroker()
+    broker.refuse = "the broker could not be reached"
+    publisher = await run(parts, broker)
+    assert publisher.caught_up.is_set()
+
+
+@pytest.mark.anyio
+async def test_callbacks_count_as_heard_until_the_broker_has_been_away_a_while(
+    parts: Parts,
+) -> None:
+    broker = FakeBroker()
+    broker.refuse = "the broker could not be reached"
+    now = [0.0]
+    heard: list[bool] = []
+    publisher: Publisher
+
+    def soon() -> None:
+        # Still being connected to, as far as anyone can tell.
+        now[0] = mqtt.UNHEARD_SECONDS - 1
+        heard.append(publisher.hears)
+
+    def late() -> None:
+        now[0] = mqtt.UNHEARD_SECONDS
+        heard.append(publisher.hears)
+        broker.refuse = None
+
+    def listening() -> None:
+        heard.append(publisher.hears)
+        broker.links[-1].lost = "the connection was lost"
+        broker.refuse = "the broker could not be reached"
+
+    def lost() -> None:
+        heard.append(publisher.hears)
+        now[0] += mqtt.UNHEARD_SECONDS
+        heard.append(publisher.hears)
+
+    steps = Steps(soon, late, listening, lost)
+    publisher = Publisher(parts.sensors, broker.connect, sleep=steps, monotonic=lambda: now[0])
+    assert publisher.hears
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert heard == [True, False, True, True, False]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("says_so", [True, False])
+async def test_a_login_that_may_not_use_the_callback_topic_is_said_and_stops_no_sensor(
+    parts: Parts, caplog: pytest.LogCaptureFixture, says_so: bool
+) -> None:
+    broker = FakeBroker()
+    if says_so:
+        broker.unheard = ("stormhook/callback/",)
+    else:
+        broker.denied = ("stormhook/callback/",)
+    seen: list[tuple[bool, bool, bool]] = []
+    publisher = Publisher(parts.sensors, broker.connect)
+
+    def look() -> None:
+        seen.append((publisher.connected, publisher.hears_callbacks, publisher.hears))
+
+    publisher._sleep = Steps(look)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert seen == [(True, False, False)]
+    assert "stormhook/callback/#" in caplog.text
+    # And nothing is said where it works.
+    caplog.clear()
+    broker = FakeBroker()
+    publisher = Publisher(parts.sensors, broker.connect)
+    publisher._sleep = Steps(look)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert seen[-1] == (True, True, True)
+    assert "callback" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_callbacks_come_again_once_the_login_may_have_them(
+    parts: Parts, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mqtt, "RECHECK_SECONDS", 0)
+    caplog.set_level("INFO")
+    broker = FakeBroker()
+    broker.unheard = ("stormhook/callback/",)
+    seen: list[bool] = []
+    publisher = Publisher(parts.sensors, broker.connect)
+
+    def allowed() -> None:
+        seen.append(publisher.hears)
+        broker.unheard = ()
+
+    publisher._sleep = Steps(allowed, lambda: seen.append(publisher.hears))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert seen == [False, True] and len(broker.links) == 1
+    assert caplog.text.count("callbacks over MQTT will not arrive") == 1
+    assert "passes on callbacks again" in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("says_so", [True, False])
+async def test_sensors_that_do_not_get_through_leave_callbacks_and_their_link_alone(
+    parts: Parts, caplog: pytest.LogCaptureFixture, says_so: bool
+) -> None:
+    broker = FakeBroker()
+    if says_so:
+        broker.unheard = ("homeassistant/", "stormhook/status")
+    else:
+        broker.denied = ("homeassistant/",)
+    taken: list[str] = []
+    seen: list[tuple[bool, bool]] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append(token)
+        return True
+
+    publisher = Publisher(parts.sensors, broker.connect)
+    publisher.take = take
+
+    def call() -> None:
+        # While it waits to try the sensors again, which can take a minute.
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+
+    def look() -> None:
+        seen.append((publisher.connected, publisher.hears))
+
+    steps = Steps(call, look, *[nothing] * 8, look)
+    publisher._sleep = steps
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [TOKEN] and (CALLED, "") in broker.log
+    assert seen == [(False, True)] * 2
+    assert len(broker.links) == 1
+    # Less often each time, and said once: 5 s, 10 s, and into the next.
+    assert steps.waits[:9] == [2, 2, 1, 2, 2, 2, 2, 2, 2]
+    assert caplog.text.count("The MQTT sensors are not being published") == 1
+
+
+@pytest.mark.anyio
+async def test_a_link_lost_while_the_sensors_wait_is_replaced_at_once(parts: Parts) -> None:
+    broker = FakeBroker()
+    broker.denied = ("homeassistant/",)
+
+    def lose() -> None:
+        broker.links[-1].lost = "the connection was lost"
+
+    await run(parts, broker, lose, nothing)
+    assert len(broker.links) == 2
+
+
+@pytest.mark.anyio
+async def test_a_callback_counts_without_waiting_for_the_save_of_the_one_before(
+    parts: Parts,
+) -> None:
+    other = TOKEN[:-1] + "z"
+    broker = FakeBroker()
+    saves = {TOKEN: asyncio.Event(), other: asyncio.Event()}
+    taken: list[str] = []
+    seen: list[tuple[list[str], bool, bool]] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append(token)
+        await saves[token].wait()
+        return True
+
+    def call() -> None:
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+        broker.links[-1].call(other, SUCCEEDED)
+
+    def look() -> None:
+        cleared = [t for t, p in broker.log if p == ""]
+        seen.append((list(taken), CALLED in cleared, CALLED[:-1] + "z" in cleared))
+
+    def second() -> None:
+        look()
+        saves[other].set()
+
+    def first() -> None:
+        look()
+        saves[TOKEN].set()
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call, second, first, look))
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    # Both at once, and each cleared by its own save.
+    both = [TOKEN, other]
+    assert seen == [(both, False, False), (both, False, True), (both, True, True)]
+
+
+@pytest.mark.anyio
+async def test_a_topic_is_not_cleared_while_a_later_message_there_is_being_saved(
+    parts: Parts,
+) -> None:
+    broker = FakeBroker()
+    saving, saved = asyncio.Event(), asyncio.Event()
+    cleared: list[int] = []
+    taken: list[bytes] = []
+
+    async def take(token: str, payload: bytes) -> bool:
+        taken.append(payload)
+        await (saving if payload == b"not json" else saved).wait()
+        return True
+
+    def count() -> None:
+        cleared.append(broker.log.count((CALLED, "")))
+
+    def correct() -> None:
+        # The correction comes, and only then is the first message done with.
+        broker.links[-1].calls.append((TOKEN, SUCCEEDED))
+        saving.set()
+
+    def done() -> None:
+        count()
+        saved.set()
+
+    steps = Steps(lambda: broker.links[-1].call(TOKEN, b"not json"), correct, done, count)
+    publisher = Publisher(parts.sensors, broker.connect, sleep=steps)
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert taken == [b"not json", SUCCEEDED] and cleared == [0, 1]
+
+
+@pytest.mark.anyio
+async def test_a_callback_that_is_not_saved_stays_in_the_broker_for_a_restart(
+    parts: Parts,
+) -> None:
+    broker = FakeBroker()
+    broker.retained[CALLED] = SUCCEEDED.decode()
+
+    async def take(token: str, payload: bytes) -> bool:
+        return False
+
+    publisher = Publisher(
+        parts.sensors,
+        broker.connect,
+        sleep=Steps(lambda: broker.links[-1].call(TOKEN, SUCCEEDED), nothing),
+    )
+    publisher.take = take
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert CALLED in broker.retained
+
+
+@pytest.mark.anyio
+async def test_a_stop_lets_a_save_finish_and_does_not_wait_for_one_that_hangs(
+    parts: Parts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mqtt, "CLOSE_SECONDS", 0.2)
+    other = TOKEN[:-1] + "z"
+    broker = FakeBroker()
+
+    async def take(token: str, payload: bytes) -> bool:
+        await asyncio.sleep(0.05 if token == TOKEN else 60)
+        return True
+
+    def call() -> None:
+        broker.links[-1].call(TOKEN, SUCCEEDED)
+        broker.links[-1].call(other, SUCCEEDED)
+
+    publisher = Publisher(parts.sensors, broker.connect, sleep=Steps(call))
+    publisher.take = take
+    async with asyncio.timeout(5):
+        with pytest.raises(asyncio.CancelledError):
+            await publisher.run()
+    assert (CALLED, "") in broker.log and (CALLED[:-1] + "z", "") not in broker.log
+    assert broker.log[-1] == (STATUS, "offline")
+
+
+@pytest.mark.anyio
+async def test_callbacks_that_stop_coming_are_noticed_though_the_link_lasts(
+    parts: Parts, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mqtt, "RECHECK_SECONDS", 0)
+    broker = FakeBroker()
+    seen: list[bool] = []
+    publisher = Publisher(parts.sensors, broker.connect)
+
+    def denied() -> None:
+        seen.append(publisher.hears)
+        # Asked for once, however often it is looked at: each time would have the broker
+        # send again all that it keeps there.
+        assert broker.links[0].asked.count(("stormhook/callback/+",)) == 1
+        broker.denied = ("stormhook/callback/",)
+
+    publisher._sleep = Steps(denied, lambda: seen.append(publisher.hears))
+    with pytest.raises(asyncio.CancelledError):
+        await publisher.run()
+    assert seen == [True, False] and len(broker.links) == 1
+    assert caplog.text.count("callbacks over MQTT will not arrive") == 1

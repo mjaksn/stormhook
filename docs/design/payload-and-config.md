@@ -61,6 +61,7 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
     "test": false,
     "callback": {
       "url": "http://192.0.2.10:5002/callbacks/cb_q8Lr2...",
+      "mqtt_topic": "stormhook/callback/cb_q8Lr2...",
       "expires_at": "2026-12-04T21:48:09Z"
     }
   },
@@ -83,8 +84,8 @@ Every delivery is a `POST` with `Content-Type: application/json` (Home Assistant
 | `delivery.id` | Unique per delivery and **the same on every retry of it**, so it is the idempotency key. |
 | `delivery.attempt` | 1 on the first send, counting up on retries. |
 | `delivery.test` | `true` for a test sent from the UI. A receiver should do something visible but harmless. |
-| `delivery.callback` | `null` unless the trigger expects a callback. `url` holds a single-use token and is a secret; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
-| `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people. |
+| `delivery.callback` | `null` unless the trigger expects a callback. `url` and `mqtt_topic` are two ways to make the same one call, each `null` while it is not set up. Where a `url` is set, `mqtt_topic` is also `null` once stormhook has not been able to listen to the broker for two minutes. Both hold a single-use token and are secrets; `expires_at` is when stormhook stops waiting and sends the failure email. A callback after that is still accepted and recorded as late. See "The callback" below. |
+| `trigger` | Which trigger fired. `id` is stable and safe to branch on in an automation; `name` is for people, and can change. |
 | `transition` | `started`, `updated` or `ended`. |
 | `item` | The thing the trigger is about, as of this delivery. `item.source` says which of the shapes below it has. |
 
@@ -435,11 +436,35 @@ automation answers with `POST {callback.url}`, and the body says how it went:
 | none, or `{"status": "succeeded"}` | The automation ran and, as far as it can tell, everything in it succeeded. |
 | `{"status": "failed", "reason": "..."}` | The automation ran and found that something it relied on failed. `reason` is optional, plain text, kept to its first 500 characters. |
 
+With an MQTT broker set, the automation can publish the same JSON to
+`callback.mqtt_topic` instead, which is `<topic>/callback/` and the token. An empty message
+says nothing there, so `{"status": "succeeded"}` has to be written out. Publish it with
+QoS 1 and retained: the broker then keeps it for a stormhook that is starting again just
+then, and stormhook clears it once it has it. One call is enough, whichever way it comes,
+and a second finds the token used up. Messages for one token are read in the order they
+came, so one that cannot be read does not take the place of one before it that can.
+stormhook takes them as they come, whether or not its sensors can be published.
+
+A broker may refuse to send them to stormhook's login. Mosquitto does not say so: it agrees to
+a topic its access list keeps from the login, and passes nothing on. So stormhook also
+publishes a message to `<topic>/callback/check` on each connection, which the broker does not
+keep. If that does not come back, the log and the status page say so, the sensors go on, and
+`mqtt_topic` is left out where a `url` is set.
+
+A receiver given both ways uses the topic first, as the blueprints do. So where a `url` is
+set, stormhook leaves `mqtt_topic` out once it has not been able to listen to the broker for
+two minutes: a callback published where nobody listens is lost, and the `url` still works.
+With no `url` the topic always goes, since the broker keeps the callback until stormhook is
+back. At a start, a source with a callback still due waits up to five seconds before its
+first poll for what the broker kept, so that a saved delivery whose callback came meanwhile
+is not sent again.
+
 Silence until the timeout is a failure too. An explicit `failed` is optional: it only
 makes a known failure immediate and says why. The failure email goes out at once and
 carries the reason, as plain text, never rendered as markup.
 
-stormhook answers:
+stormhook answers a `POST` as below. Over MQTT nothing can be answered, so what would be a
+404 or a 422 goes in its log, without the token:
 
 | Status | When |
 | --- | --- |
@@ -496,8 +521,37 @@ automation:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
-To report a failure explicitly, give the `rest_command` a JSON payload and call it
-with `{"status": "failed", "reason": "..."}` from the branch that detected the failure,
+With a broker, the last action can publish the callback instead. It publishes only to a
+topic in stormhook's own shape, here under the default `stormhook`: the request names the topic, so
+whoever knows the webhook id could otherwise have Home Assistant publish anywhere on its
+broker.
+
+```yaml
+      - variables:
+          topic: >-
+            {{ (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) }}
+      - if: "{{ topic is match('^stormhook/callback/cb_[A-Za-z0-9_-]{43}$') }}"
+        then:
+          - action: mqtt.publish
+            data:
+              topic: "{{ topic }}"
+              payload: '{"status": "succeeded"}'
+              qos: 1
+              retain: true
+        else:
+          - if: "{{ (trigger.json.delivery.callback or {}).url | default('', true) != '' }}"
+            then:
+              - action: rest_command.stormhook_confirm
+                data:
+                  url: "{{ trigger.json.delivery.callback.url }}"
+```
+
+The `else`, and with it the `rest_command`, is for a `base_url` set beside the broker, as
+the Home Assistant app always has: a request has only the `url` while stormhook has not
+been able to listen to the broker for two minutes. Without a `base_url` it can go.
+
+To report a failure explicitly, publish `{"status": "failed", "reason": "..."}` there, or
+give the `rest_command` it as a JSON payload, from the branch that detected the failure,
 then stop.
 
 The callback is the automation's last action and means it ran and, as far as it can
@@ -603,7 +657,8 @@ all; one alone is refused at start, since it would skip the login without saying
 
 ## The MQTT sensors
 
-With a broker in `[mqtt]`, stormhook publishes the triggers as Home Assistant binary
+A broker also gives automations another way to call back: see "The callback" above. With
+a broker in `[mqtt]`, stormhook publishes the triggers as Home Assistant binary
 sensors, found by MQTT discovery. Every message is QoS 1 and, but for `online`, retained,
 and `<topic>` is the configured one, `stormhook` unless changed:
 
@@ -612,6 +667,7 @@ and `<topic>` is the configured one, `stormhook` unless changed:
 | `<topic>/status` | `online`, not retained and said again every 10 seconds; or `offline`, when stormhook connects, when it stops and, by its last will, when its connection is lost |
 | `<topic>/trigger/<trigger id>` | the trigger's sensor |
 | `<topic>/health` | the sources' sensor |
+| `<topic>/callback/<token>` | nothing of stormhook's: an automation's callback, until stormhook has taken it |
 | `<discovery prefix>/binary_sensor/<topic>/.../config` | the discovery message for each |
 
 A trigger's message:
@@ -693,7 +749,8 @@ In `config.toml`:
 
 ```toml
 [callbacks]
-# How the receiver reaches stormhook. Required if any trigger expects a callback.
+# How the receiver reaches stormhook. Required if any trigger expects a callback, unless
+# there is an [mqtt] broker to call back through.
 base_url = "http://192.0.2.10:5002"
 timeout_seconds = 300
 
@@ -703,7 +760,8 @@ smtp_port = 587
 security = "starttls"   # "starttls", "tls" or "none"
 
 [mqtt]
-# Optional. The broker the triggers are published to as Home Assistant sensors.
+# Optional. The broker the triggers are published to as Home Assistant sensors, and
+# automations can call back through.
 host = "192.0.2.20"
 port = 1883
 security = "none"       # "none" or "tls"
@@ -777,7 +835,19 @@ name = "Home Assistant: freeze warning"
 
 with a URL for each under `[targets.<id>]` in `secrets.toml`.
 
+The settings pages ask for no id. They make a new target's from its name, with a number after it
+where that id is taken, and do not show it. Each target needs a name of its own there, ignoring
+case. The files need no such thing: two targets that share a name still load.
+
 ### Triggers
+
+On the settings pages a trigger's name is letters A to Z, digits and spaces, up to 63 of them,
+and a new trigger's id is that name in lower case with hyphens for the spaces: "Tornado alert" is
+`tornado-alert`. The id is shown to copy, never typed, and stays when the trigger is renamed,
+since blueprints, automations, sensors and the history know the trigger by it. A name is refused
+if another trigger has it, or has the id that goes with it. In the files a name can be any text,
+and so can one saved by the pages of a version before 0.3.0. Such a name still loads, and the
+trigger keeps it through any other change made from its page; only a new name is checked.
 
 ```toml
 [[triggers]]

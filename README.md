@@ -45,7 +45,8 @@ payload.
 
 That request is the only thing stormhook does about the weather. Lights, speakers, phone
 notifications and reminders are up to whatever receives it. If you use MQTT, stormhook
-can also show each trigger as a sensor on your Home Assistant dashboards.
+can also show each trigger as a sensor on your Home Assistant dashboards, and automations
+can call back through the broker.
 
 ## What a trigger can watch
 

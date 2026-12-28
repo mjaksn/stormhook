@@ -24,7 +24,8 @@ assumes that network is trusted.
   log at start. Anyone who can read that log can claim the UI.
 - **`secrets.toml` holds your home location, your webhook URLs, your email and MQTT
   credentials and the settings UI's password hash.** A Home Assistant webhook id is the whole of its
-  authentication, so treat each URL as a password. Every file stormhook writes in the
+  authentication, so treat each URL as a password. Whoever is signed in to the settings UI
+  can have it show a target's Webhook ID, on a press of a button. Every file stormhook writes in the
   data directory except `config.toml`, which holds nothing private, is readable by its
   owner only, and the image's `/data` volume is its user's alone; keep backups as
   private as the files themselves.
@@ -43,7 +44,9 @@ assumes that network is trusted.
 - **The MQTT sensors can be read by anyone who can sign in to the broker.** They carry no
   coordinates, but an alert names the counties around your home, as a webhook's payload
   does. Give the broker a login, and use `tls` if it is not on a network you trust:
-  without it the login and the sensors cross the network unencrypted.
+  without it the login and the sensors cross the network unencrypted. An automation that
+  calls back over MQTT publishes the token to the broker, which anyone who can read
+  `<topic>/callback/` there sees as it is used.
 - **A callback token is single-use authentication for one delivery.** It is never
   logged; keep it out of anything you share, such as a screenshot of an automation
   trace.

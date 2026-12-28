@@ -166,7 +166,7 @@ flowchart TD
   SR --> Q1
   subgraph SRC["Each source's run(): NWS alerts, and the forecast, SPC outlook and discussions if built"]
     R1["run_together() over sender.run() and _poll(),<br/>and the staleness timer set"]
-    R1 --> POLL["_poll(): poll_once() (chart 4), then the staleness check (chart 5)"]
+    R1 --> POLL["_poll(): first, with an MQTT broker and a callback of this source's still due,<br/>up to 5 s for the callbacks the broker kept; then<br/>poll_once() (chart 4), then the staleness check (chart 5)"]
     POLL --> RET{"a source other than the alerts,<br/>no longer needed: no enabled trigger reads it,<br/>nothing sent or pending, the sender idle, the state saved?"}
     RET -->|yes| RT["log 'No trigger reads X any more; no longer polled';<br/>retired, so never stale again; waits for ever with its sender running,<br/>since returning would stop the service"]
     RET -->|no| SL["sleep the interval, counted from when the last request ended:<br/>alerts 30 s, forecast 15 min, SPC outlook 5 min, discussions 2 min"]
@@ -180,11 +180,15 @@ flowchart TD
     E3 --> E1
   end
   subgraph MQ["publisher.run(), if an MQTT broker is set"]
-    Q1["connect on a thread of its own, 20 s at most, leaving 'offline'<br/>with the broker as the last will"] -->|connected| Q2["say 'offline', retained; publish every sensor's discovery message and state, retained;<br/>clear what the broker kept for removed triggers, if stormhook wrote it; then say 'online', not retained.<br/>All of it has to come back from the broker"]
+    Q1["connect on a thread of its own, 20 s at most, leaving 'offline'<br/>with the broker as the last will"] -->|connected| Q2["ask for the sensors' topics; say 'offline', retained;<br/>publish every sensor's discovery message and state, retained;<br/>clear what the broker kept for removed triggers, if stormhook wrote it; then say 'online', not retained.<br/>All of it has to come back from the broker"]
+    Q1 -->|"connected, and beside the sensors<br/>until the connection is lost"| QC["ask for the callbacks' topic and take each callback as it comes, and clear it once it is saved.<br/>Every 60 s, see that a message there comes back. If it does not in 30 s,<br/>or the broker refuses, the log and the status page say so, and it is asked again"]
     Q2 --> Q3["every 2 s: read what the pollers hold and publish what changed;<br/>every 10 s: 'online' again; every 60 s: every state too"]
     Q3 --> Q3
     Q1 -->|"unreachable or refused"| Q4
-    Q3 -->|"connection lost, or something not answered for<br/>or not back for 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
+    Q2 -->|"something refused, or not back for 30 s"| Q5["say 'offline'; log the reason if it is a new one;<br/>wait as below, on the same connection"]
+    Q3 -->|"something not back for 30 s"| Q5
+    Q5 --> Q2
+    Q3 -->|"connection lost, or something not answered for in 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
     Q4 --> Q1
   end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]

@@ -2,14 +2,27 @@
 {% block title %}Status{% endblock %}
 {% block main %}
 <h1>Status</h1>
+{% if not steps.values() | min %}
+<section class="card">
+  <h2>First steps</h2>
+  <ol class="steps">
+    <li{% if steps.location %} class="done"{% endif %}><strong>Set your location</strong>{% if steps.location %} (done){% endif %} and a contact address on the <a href="{{ root }}/settings">settings page</a>. No weather is read before that.</li>
+    <li{% if steps.target %} class="done"{% endif %}><strong>Add a target</strong>{% if steps.target %} (done){% endif %} on the <a href="{{ root }}/targets">targets page</a>, with a Webhook ID that it makes for you.</li>
+    <li{% if steps.sent %} class="done"{% endif %}><strong>Make the automation</strong>{% if steps.sent %} (done){% endif %} in Home Assistant. The <a href="{{ root }}/targets">targets page</a> has a button to import each blueprint. Give it the target's Webhook ID.</li>
+    <li{% if steps.trigger %} class="done"{% endif %}><strong>Add a trigger</strong>{% if steps.trigger %} (done){% endif %} on the <a href="{{ root }}/triggers">triggers page</a>, for the weather to watch for.</li>
+    <li{% if steps.sent %} class="done"{% endif %}><strong>Send a test</strong>{% if steps.sent %} (done){% endif %} with the button beside the trigger, and see that the automation runs.</li>
+  </ol>
+  <p class="hint">Two more settings are optional: an <a href="{{ root }}/settings?open=email#email">email</a> when stormhook itself fails, and <a href="{{ root }}/settings?open=mqtt#mqtt">MQTT</a> for sensors in Home Assistant and automations that confirm they ran.</p>
+</section>
+{% endif %}
 {% if missing %}
 <section class="notice">
   <h2>What is missing</h2>
   <ul>{% for p in missing %}<li>{{ p }}</li>{% endfor %}</ul>
 </section>
 {% endif %}
-{% if not polling %}
-<p class="bad">Not polling. stormhook needs a location and a contact address first: set them on the <a href="{{ root }}/settings">settings page</a>.</p>
+{% if not polling and steps.location %}
+<p class="bad">Not polling: stormhook has not started again since its location was set.</p>
 {% endif %}
 <h2>Sources</h2>
 {% include "_sources.html" %}
@@ -30,7 +43,8 @@
 {% endif %}
 {% if publishing is not none %}
 <h2>Home Assistant</h2>
-<p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="{{ root }}/settings">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
+<p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
+{% if not hears_callbacks %}<p class="bad">Callbacks over MQTT do not arrive. The log says which topic the broker's login has to be allowed to use.</p>{% endif %}
 {% endif %}
 <h2>Configuration</h2>
 <p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on; {{ targets }} target{{ "s" if targets != 1 }} set up.

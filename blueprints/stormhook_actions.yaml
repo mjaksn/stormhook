@@ -11,8 +11,10 @@ blueprint:
     in a script and start it with `script.turn_on`.
 
 
-    The callback needs this in configuration.yaml, once, and a restart after adding it.
-    A blueprint cannot add it for you:
+    The callback goes over MQTT if stormhook's settings page has your MQTT broker. Without
+    one, it goes over the network, as it does while stormhook cannot use the broker and has
+    an address to call back to, which the Home Assistant app always has. That needs this in
+    configuration.yaml, once and exactly as it stands, and a restart after adding it:
 
 
     ```yaml
@@ -36,15 +38,18 @@ blueprint:
     webhook_id:
       name: Webhook ID
       description: >-
-        The last part of the target's URL in stormhook, after `/api/webhook/`. Long and
-        random: whoever knows it can run this automation.
+        In stormhook, where you add the target, press **Make a Webhook ID**, copy the ID
+        and paste it here. Without that button, make one up, long and random, and end the
+        target's URL in exactly this ID, right after `/api/webhook/`. Whoever knows the ID
+        can run this automation.
       selector:
         text:
     trigger_ids:
       name: Only these stormhook triggers
       description: >-
-        The IDs of the triggers to act on. Leave empty for every trigger that uses the
-        webhook. For one that is not listed nothing runs, and stormhook is not called back.
+        The IDs of the triggers to act on, such as `tornado-warning`. Copy each from
+        stormhook's Triggers page. Leave empty for every trigger that uses the webhook. For
+        one that is not listed nothing runs, and stormhook is not called back.
       default: []
       selector:
         text:
@@ -89,8 +94,19 @@ blueprint:
         stormhook_url:
           name: stormhook's own address
           description: >-
-            Optional. The `base_url` under callbacks in stormhook, such as
-            `http://192.0.2.10:5002`. Set, a callback goes nowhere else.
+            Most people leave this empty, and with MQTT set up in stormhook you should: once
+            it is filled in, callbacks go over the network through `rest_command`, not MQTT.
+
+
+            It is a safeguard for callbacks over the network. Each message says which address
+            to call back, so somebody who learned the Webhook ID could name one of their own.
+            Filled in, Home Assistant calls back to this address and no other.
+
+
+            To use it, copy **Address receivers call back to** from stormhook's Settings page.
+            Where stormhook runs inside Home Assistant, it is filled in there already. Where it
+            runs in Docker, it is the address and port of that computer, such as
+            `http://192.0.2.10:5002`. If the two differ, stormhook gets no callback.
           default: ""
           selector:
             text:
@@ -107,12 +123,19 @@ triggers:
 
 variables:
   trigger_ids: !input trigger_ids
+  for_this: >-
+    {{ trigger_ids | length == 0
+    or trigger.json.trigger.id in trigger_ids | map('trim') | map('lower') | list }}
   run_on_test: !input run_on_test
   stormhook_url: !input stormhook_url
   item: "{{ trigger.json.item }}"
   transition: "{{ trigger.json.transition }}"
   is_test: "{{ trigger.json.delivery.test }}"
   callback_url: "{{ (trigger.json.delivery.callback or {}).url | default('', true) }}"
+  # Only one of stormhook's own, whatever a caller that knows the webhook asks for.
+  callback_topic: >-
+    {% set topic = (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) %}
+    {{ topic if topic is match('^[a-z0-9][a-z0-9_-]*/callback/cb_[A-Za-z0-9_-]{43}$') else '' }}
   # The same in stormhook_phone.yaml; tests/test_blueprints.py keeps the two alike.
   title: >-
     {% set names = {'min_temperature': 'Low', 'max_temperature': 'High'} %}
@@ -144,7 +167,7 @@ variables:
     {% else %}{{ trigger.json.trigger.name }}{% endif %}
 
 conditions:
-  - "{{ trigger_ids | length == 0 or trigger.json.trigger.id in trigger_ids }}"
+  - "{{ for_this }}"
 
 actions:
   - choose:
@@ -163,12 +186,22 @@ actions:
         sequence: !input ended_actions
   # Last, so that it says the actions above went through.
   - alias: Call stormhook back
-    if:
-      - "{{ callback_url != '' }}"
-      - >-
-        {{ stormhook_url == '' or
-        callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
-    then:
-      - action: rest_command.stormhook_confirm
-        data:
-          url: "{{ callback_url }}"
+    choose:
+      - conditions: "{{ callback_topic != '' and stormhook_url == '' }}"
+        sequence:
+          - action: mqtt.publish
+            data:
+              topic: "{{ callback_topic }}"
+              payload: '{"status": "succeeded"}'
+              qos: 1
+              # Kept by the broker until stormhook has it, should it be away just now.
+              retain: true
+      - conditions:
+          - "{{ callback_url != '' }}"
+          - >-
+            {{ stormhook_url == '' or
+            callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
+        sequence:
+          - action: rest_command.stormhook_confirm
+            data:
+              url: "{{ callback_url }}"

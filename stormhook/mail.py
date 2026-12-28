@@ -129,10 +129,15 @@ class About:
     item: str
     target: str
 
+    @property
+    def named(self) -> str:
+        """The trigger's name on one line, since a subject cannot hold a line break."""
+        return " ".join(self.trigger_name.split()) or self.trigger
+
     def describe(self) -> str:
         """Say which delivery this is, in one sentence."""
         return (
-            f"Trigger {self.trigger_name} ({self.trigger}) reported {self.transition}"
+            f"Trigger {self.named} reported {self.transition}"
             f" for {self.item} to target {self.target}."
         )
 
@@ -141,7 +146,7 @@ def delivery_failed(sent: About, outcome: str, *, at: datetime) -> Event:
     """Report a delivery to a callback-expecting trigger's target that failed."""
     return Event(
         at,
-        f"a delivery for trigger {sent.trigger} failed",
+        f"a delivery for trigger {sent.named} failed",
         # A failed request may still have reached the receiver: a timeout or a
         # proxy's error status can come after it was passed on.
         f"{sent.describe()} The delivery failed ({outcome}), so it is not known whether"
@@ -163,7 +168,7 @@ def callback_missed(sent: About, *, at: datetime, answered: bool = True) -> Even
     )
     return Event(
         at,
-        f"no callback for trigger {sent.trigger}",
+        f"no callback for trigger {sent.named}",
         # The callback itself may be what was lost.
         f"{sent.describe()} {heard}, but no callback came in time, so it is not"
         " confirmed that the automation finished successfully.",
@@ -175,7 +180,7 @@ def callback_failed(sent: About, reason: str | None, *, at: datetime, late: bool
     said = f' It said: "{_reason(reason)}"' if reason else ""
     return Event(
         at,
-        f"trigger {sent.trigger}'s automation failed",
+        f"trigger {sent.named}'s automation failed",
         f"{sent.describe()} The automation called back{' late' if late else ''} to say"
         f" it failed.{said}",
     )
@@ -185,7 +190,7 @@ def callback_late(sent: About, *, at: datetime) -> Event:
     """Report a callback saying success that came after its failure email."""
     return Event(
         at,
-        f"trigger {sent.trigger}'s automation ran after all",
+        f"trigger {sent.named}'s automation ran after all",
         f"{sent.describe()} The callback came late, after the failure email, and says"
         " the automation succeeded.",
     )

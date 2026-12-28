@@ -1,13 +1,16 @@
 blueprint:
   name: stormhook - phone alerts
   description: >-
-    Sends what stormhook reports to phones with the Home Assistant app, then calls
-    stormhook back if it asked for that. Where the stormhook trigger reports updates and
-    the end, an update replaces the alert before it, and the end clears it.
+    Sends what stormhook reports to phones and tablets with the Home Assistant app, picked
+    one by one or as notify groups, then calls stormhook back if it asked for that.
+    Where the stormhook trigger reports updates and the end, an update replaces the alert
+    before it, and the end clears it.
 
 
-    The callback needs this in configuration.yaml, once, and a restart after adding it.
-    A blueprint cannot add it for you:
+    The callback goes over MQTT if stormhook's settings page has your MQTT broker. Without
+    one, it goes over the network, as it does while stormhook cannot use the broker and has
+    an address to call back to, which the Home Assistant app always has. That needs this in
+    configuration.yaml, once and exactly as it stands, and a restart after adding it:
 
 
     ```yaml
@@ -20,10 +23,11 @@ blueprint:
     ```
 
 
-    The callback says that Home Assistant knows every phone and tried to send to it. It
-    cannot say that a phone showed the alert: when Google's or Apple's service refuses
-    one or cannot be reached, Home Assistant only writes that in its log. Use **Send a
-    test** in stormhook to see it arrive.
+    The callback says that Home Assistant knows every phone you picked, and at least one in
+    each group made as a helper, and tried to send to them. It cannot say
+    that a phone showed the alert: when Google's or Apple's service refuses one or cannot
+    be reached, Home Assistant only writes that in its log. Use **Send a test** in
+    stormhook to see it arrive.
   domain: automation
   author: mjaksn
   source_url: https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_phone.yaml
@@ -34,25 +38,60 @@ blueprint:
     webhook_id:
       name: Webhook ID
       description: >-
-        The last part of the target's URL in stormhook, after `/api/webhook/`. Long and
-        random: whoever knows it can run this automation.
+        In stormhook, where you add the target, press **Make a Webhook ID**, copy the ID
+        and paste it here. Without that button, make one up, long and random, and end the
+        target's URL in exactly this ID, right after `/api/webhook/`. Whoever knows the ID
+        can run this automation.
       selector:
         text:
     phones:
       name: Phones
       description: >-
-        Each needs the Home Assistant app, with notifications allowed, and a device name
-        of its own in the app: of two phones with one name, only one gets the alert.
+        Phones and tablets to alert, besides those in the groups below. Each needs the Home
+        Assistant app, with notifications allowed, and a device name of its own in the app:
+        of two with one name, only one gets the alert. stormhook is called back only if all
+        of these could be sent to.
+      default: []
       selector:
         device:
           multiple: true
           filter:
             - integration: mobile_app
+    phone_groups:
+      name: Notify groups made as helpers
+      description: >-
+        Groups from **Settings** > **Devices & services** > **Helpers**. Every phone in one
+        gets the alert just as if it were picked above, and once, even if it is picked too.
+        Anything in the group that is not a phone or tablet with the Home Assistant app gets
+        nothing. A device you are not using at the moment does no harm: one phone of each
+        group that could be sent to is enough for the callback.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: notify
+              integration: group
+    notify_actions:
+      name: Notify groups from configuration.yaml
+      description: >-
+        The names of groups written there with `platform: group`, such as
+        `notify.my_devices`. Their phones ring on silent, and have the alert replaced and
+        cleared, as the others do. Home Assistant does not say which phones are in such a
+        group, so one that is also picked above is alerted twice, and it does not say if one
+        was missed: that is only in its log. A name that is not such a group is not sent
+        to, nor are the groups after it, and stormhook gets no callback. Send a test after
+        adding one.
+      default: []
+      selector:
+        text:
+          multiple: true
     trigger_ids:
       name: Only these stormhook triggers
       description: >-
-        The IDs of the triggers to act on. Leave empty for every trigger that uses the
-        webhook. For one that is not listed nothing runs, and stormhook is not called back.
+        The IDs of the triggers to act on, such as `tornado-warning`. Copy each from
+        stormhook's Triggers page. Leave empty for every trigger that uses the webhook. For
+        one that is not listed nothing runs, and stormhook is not called back.
       default: []
       selector:
         text:
@@ -61,7 +100,7 @@ blueprint:
       name: Ring even on silent for these
       description: >-
         The IDs of the stormhook triggers whose alert rings when it starts, even with the
-        phone on silent. On an iPhone, allow critical alerts for the app; they also get
+        phone on silent. Copy each from stormhook's Triggers page. On an iPhone, allow critical alerts for the app; they also get
         past Do Not Disturb. Android plays the alert as an alarm, so there Do Not Disturb
         has to allow alarms.
       default: []
@@ -79,9 +118,10 @@ blueprint:
     also_started:
       name: Also do this when it starts
       description: >-
-        Optional, after the phones, such as turning on a light. Not run for a test. A
-        wait in here holds back the callback and the next alert, so put anything long in
-        a script and start it with `script.turn_on`.
+        Optional, such as turning on a light. It does not wait for the phones, and is done
+        even if one is missed. Not run for a test. A wait in here holds back the callback
+        and the next alert, so put anything long in a script and start it with
+        `script.turn_on`.
       default: []
       selector:
         action:
@@ -101,8 +141,19 @@ blueprint:
         stormhook_url:
           name: stormhook's own address
           description: >-
-            Optional. The `base_url` under callbacks in stormhook, such as
-            `http://192.0.2.10:5002`. Set, a callback goes nowhere else.
+            Most people leave this empty, and with MQTT set up in stormhook you should: once
+            it is filled in, callbacks go over the network through `rest_command`, not MQTT.
+
+
+            It is a safeguard for callbacks over the network. Each message says which address
+            to call back, so somebody who learned the Webhook ID could name one of their own.
+            Filled in, Home Assistant calls back to this address and no other.
+
+
+            To use it, copy **Address receivers call back to** from stormhook's Settings page.
+            Where stormhook runs inside Home Assistant, it is filled in there already. Where it
+            runs in Docker, it is the address and port of that computer, such as
+            `http://192.0.2.10:5002`. If the two differ, stormhook gets no callback.
           default: ""
           selector:
             text:
@@ -118,15 +169,24 @@ triggers:
     local_only: !input local_only
 
 variables:
-  phones: !input phones
+  picked: !input phones
+  phone_groups: !input phone_groups
+  notify_actions: !input notify_actions
   trigger_ids: !input trigger_ids
   loud_trigger_ids: !input loud_trigger_ids
+  for_this: >-
+    {{ trigger_ids | length == 0
+    or trigger.json.trigger.id in trigger_ids | map('trim') | map('lower') | list }}
   say_when_over: !input say_when_over
   stormhook_url: !input stormhook_url
   item: "{{ trigger.json.item }}"
   transition: "{{ trigger.json.transition }}"
   is_test: "{{ trigger.json.delivery.test }}"
   callback_url: "{{ (trigger.json.delivery.callback or {}).url | default('', true) }}"
+  # Only one of stormhook's own, whatever a caller that knows the webhook asks for.
+  callback_topic: >-
+    {% set topic = (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) %}
+    {{ topic if topic is match('^[a-z0-9][a-z0-9_-]*/callback/cb_[A-Za-z0-9_-]{43}$') else '' }}
   # The same in stormhook_actions.yaml; tests/test_blueprints.py keeps the two alike.
   title: >-
     {% set names = {'min_temperature': 'Low', 'max_temperature': 'High'} %}
@@ -162,7 +222,9 @@ variables:
   # takes only a short tag.
   tag: >-
     {{ (this.entity_id ~ '/' ~ trigger.json.trigger.id ~ '/' ~ item.id) | md5 }}
-  loud: "{{ transition == 'started' and trigger.json.trigger.id in loud_trigger_ids }}"
+  loud: >-
+    {{ transition == 'started'
+    and trigger.json.trigger.id in loud_trigger_ids | map('trim') | map('lower') | list }}
   # How long Google keeps an alert for an Android phone that is offline, in milliseconds:
   # until the weather is due to end, so that none turns up long after it. At least an
   # hour, and at most the four weeks Google allows.
@@ -171,6 +233,22 @@ variables:
     or item.valid_to | default(none) %}
     {% set left = as_timestamp(end) - as_timestamp(now()) if end else 0 %}
     {{ [[left, 3600] | max, 2419200] | min | int * 1000 }}
+  # The phones in each group that is a helper, a group inside it included. Only phones: the
+  # alert's sound, link and tag mean nothing to anything else.
+  grouped: >-
+    {% set app = integration_entities('mobile_app') %}
+    {% set found = namespace(groups=[]) %}
+    {% for group in phone_groups %}
+    {% set members = expand(group) | map(attribute='entity_id') | select('in', app)
+    | map('device_id') | reject('none') | unique | list %}
+    {% set found.groups = found.groups + [members] %}
+    {% endfor %}
+    {{ found.groups }}
+  phones: "{{ (picked + grouped | sum(start=[])) | unique | list }}"
+  # As the action to call, however it was typed.
+  yaml_groups: >-
+    {{ notify_actions | map('trim') | map('regex_replace', '^notify[.]', '') | map('slugify')
+    | reject('eq', '') | unique | list }}
   # A phone that is registered but turned off, or without notifications, has no action to
   # call, and calling it ends the automation before the other phones. Home Assistant
   # versions that show it give each phone that can be sent to a notify entity, so those
@@ -202,45 +280,102 @@ variables:
     {% endif %}
 
 conditions:
-  - "{{ trigger_ids | length == 0 or trigger.json.trigger.id in trigger_ids }}"
+  - "{{ for_this }}"
 
 actions:
-  - variables:
-      sent: []
-  - alias: Each phone, whether or not the one before it worked
-    repeat:
-      for_each: "{{ reachable }}"
-      sequence: &send
-        - variables:
-            phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
-        # Two phones with one name share one action, which reaches only one of them.
-        - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
-          then:
-            - continue_on_error: true
+  # A name that is not an action ends the automation, whatever it is told to do on an
+  # error, and a phone that is gone or a mistyped group is one. In three branches, none
+  # of these keeps the others from being done: Home Assistant finishes them all, and then
+  # the automation ends before the callback.
+  - parallel:
+      - alias: Each notify group from configuration.yaml
+        sequence:
+          - repeat:
+              for_each: "{{ yaml_groups }}"
               sequence:
-                - action: "notify.mobile_app_{{ phone }}"
+                - action: "notify.{{ repeat.item }}"
                   data: "{{ notification }}"
+      - alias: Your own actions
+        sequence:
+          - if: "{{ transition == 'started' and not is_test }}"
+            then: !input also_started
+      - alias: The phones
+        sequence:
+          - variables:
+              sent: []
+          - alias: Each phone, whether or not the one before it worked
+            repeat:
+              for_each: "{{ reachable }}"
+              sequence: &send
                 - variables:
-                    sent: "{{ sent + [phone] }}"
-  - if: "{{ transition == 'started' and not is_test }}"
-    then: !input also_started
-  - alias: The phones without a notify entity
-    repeat:
-      for_each: "{{ phones | reject('in', reachable) | list }}"
-      sequence: *send
-  - alias: Stop before the callback if a phone was missed
-    if: "{{ phones | length == 0 or sent | length < phones | length }}"
-    then:
-      - stop: "stormhook's alert could not be sent to every phone"
-        error: true
-  # Last, so that it says the steps above went through.
+                    phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
+                # Two phones with one name share one action, which reaches only one of them.
+                - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
+                  then:
+                    - continue_on_error: true
+                      sequence:
+                        - action: "notify.mobile_app_{{ phone }}"
+                          data: "{{ notification }}"
+                        - variables:
+                            sent: "{{ sent + [phone] }}"
+          - alias: The phones without a notify entity
+            repeat:
+              for_each: "{{ phones | reject('in', reachable) | list }}"
+              sequence: *send
+          # Every phone that was picked counts, and one phone of each group: a group can hold a
+          # device that is not in use. Two phones with one name share one action, which went to
+          # one of them, so a name says that a phone was reached only where no other phone
+          # registered with Home Assistant has it: for a group, no phone outside it.
+          - alias: Stop before the callback if a phone was missed
+            if: >-
+              {% set missed = namespace(any=phones | length == 0 and yaml_groups | length == 0) %}
+              {% set names = namespace(all=[]) %}
+              {% for phone in (phones
+              + integration_entities('mobile_app') | map('device_id') | list) | unique %}
+              {% set names.all = names.all
+              + [device_attr(phone, 'name') | default('', true) | slugify] %}
+              {% endfor %}
+              {% for phone in picked %}
+              {% set name = device_attr(phone, 'name') | default('', true) | slugify %}
+              {% if name not in sent or names.all | select('eq', name) | list | length > 1 %}
+              {% set missed.any = true %}{% endif %}
+              {% endfor %}
+              {% for members in grouped %}
+              {% set inside = namespace(names=[]) %}
+              {% for phone in members %}
+              {% set inside.names = inside.names
+              + [device_attr(phone, 'name') | default('', true) | slugify] %}
+              {% endfor %}
+              {% set reached = namespace(any=false) %}
+              {% for name in inside.names | unique %}
+              {% if name in sent and names.all | select('eq', name) | list | length
+              == inside.names | select('eq', name) | list | length %}
+              {% set reached.any = true %}{% endif %}
+              {% endfor %}
+              {% if not reached.any %}{% set missed.any = true %}{% endif %}
+              {% endfor %}
+              {{ missed.any }}
+            then:
+              - stop: "stormhook's alert missed a phone you picked, or a whole group"
+                error: true
+  # Last, so that it says the actions above went through.
   - alias: Call stormhook back
-    if:
-      - "{{ callback_url != '' }}"
-      - >-
-        {{ stormhook_url == '' or
-        callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
-    then:
-      - action: rest_command.stormhook_confirm
-        data:
-          url: "{{ callback_url }}"
+    choose:
+      - conditions: "{{ callback_topic != '' and stormhook_url == '' }}"
+        sequence:
+          - action: mqtt.publish
+            data:
+              topic: "{{ callback_topic }}"
+              payload: '{"status": "succeeded"}'
+              qos: 1
+              # Kept by the broker until stormhook has it, should it be away just now.
+              retain: true
+      - conditions:
+          - "{{ callback_url != '' }}"
+          - >-
+            {{ stormhook_url == '' or
+            callback_url.startswith(stormhook_url.rstrip('/') ~ '/callbacks/') }}
+        sequence:
+          - action: rest_command.stormhook_confirm
+            data:
+              url: "{{ callback_url }}"

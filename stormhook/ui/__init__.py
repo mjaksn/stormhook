@@ -19,11 +19,21 @@ from typing import TYPE_CHECKING
 
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from stormhook import forecast_poller, md_poller, poller, spc_poller
 from stormhook.history import History
 from stormhook.home_assistant import HomeAssistant, OnlyHomeAssistant
+from stormhook.polled import saved_owed
 from stormhook.ui.auth import Throttle
 from stormhook.ui.email_test import EmailTest
 from stormhook.ui.probes import Probes
+
+# Where each source keeps what it has started and what is still to be sent.
+STATE_FILES = (
+    poller.STATE_FILE,
+    forecast_poller.STATE_FILE,
+    spc_poller.STATE_FILE,
+    md_poller.STATE_FILE,
+)
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -80,6 +90,17 @@ class UiContext:
         if self._history is None:
             self._history = History(self.data_dir)
         return self._history
+
+    @property
+    def owed(self) -> set[str]:
+        """The ids of the targets that something is still to be sent to.
+
+        While nothing polls, those in the saved state, whatever location it is for:
+        polling goes on from it once there is a location and a contact address again.
+        """
+        if self.service is not None:
+            return self.service.owed
+        return set().union(*(saved_owed(self.data_dir / name) for name in STATE_FILES))
 
 
 def mount(app: FastAPI, ui: UiContext) -> None:

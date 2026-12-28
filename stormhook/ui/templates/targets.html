@@ -1,48 +1,85 @@
 {% extends "base.html" %}
 {% block title %}Targets{% endblock %}
+{% from "_url_hint.html" import url_box with context %}
 {% block main %}
+{% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+{% set adding = form is defined and form and not form.existing %}
 <h1>Targets</h1>
-<p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here.</p>
-{% if in_app %}
-<p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, so a webhook's URL is <code>http://homeassistant:8123/api/webhook/</code> and its id. If Home Assistant itself serves https on that port, use its usual https address instead. The automation's webhook trigger can keep <code>local_only: true</code>, unless Home Assistant's own log then says that it received a remote request for a local webhook: it answers such a call as if it had worked and runs nothing, until that trigger has <code>local_only: false</code>.</p>
-{% else %}
-<p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant answers every call as if it had worked and runs nothing.</p>
-{% endif %}
+<p class="intro">A target is where a trigger sends its news: the webhook of an automation, usually in Home Assistant. Several triggers can share one target.</p>
+<details id="add-target"{% if adding %} open{% endif %}>
+  <summary class="button">Add a target</summary>
+  <form method="post" action="{{ root }}/targets" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if adding else '' }}" required></label>
+    <p class="hint">Your own words for it, different from every other target's name.</p>
+    {{ url_box("new-url", "url", "URL", "url-to-add", example, required=true, lost=adding and lost_url) }}
+    <button type="submit">Add the target</button>
+  </form>
+</details>
 {% for t in targets %}
 <section class="card">
-  <h2>{{ t.name }} <span class="muted">{{ t.id }}</span></h2>
+  <h2>{{ t.name }}</h2>
   <p>URL: {% if t.url %}<code>{{ t.url }}</code>{% else %}<span class="bad">none saved</span>{% endif %}</p>
+  {% if t.has_webhook_id %}
+  <form method="post" action="{{ root }}/targets/{{ t.id }}/webhook-id" hx-post="{{ root }}/targets/{{ t.id }}/webhook-id" hx-swap="outerHTML">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="secondary">Show the Webhook ID</button>
+  </form>
+  {% endif %}
   <p>Used by: {{ t.used_by | join(", ") if t.used_by else "no trigger" }}</p>
-  <details>
+  {% set wrong = form is defined and form and form.existing and form.id == t.id %}
+  <details id="change-{{ t.id }}"{% if wrong %} open{% endif %}>
     <summary>Change</summary>
     <form method="post" action="{{ root }}/targets" class="stack">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="id" value="{{ t.id }}">
       <input type="hidden" name="existing" value="1">
-      <label>Name <input name="name" value="{{ t.name }}" required></label>
-      <label>New URL <input name="url" autocomplete="off" placeholder="{{ 'Leave blank to keep the saved one' if t.url else 'None saved; enter one' }}"></label>
+      <label>Name <input name="name" value="{{ form.name if wrong else t.name }}" required></label>
+      {% if t.url %}<p class="hint">Its URL stays as it is, unless you make a new Webhook ID or type a new URL.</p>{% endif %}
+      {{ url_box("new-url-of-" ~ t.id, "url", "New URL", "url-of-" ~ t.id, "Leave blank to keep the saved one" if t.url else example, shown=not t.url, lost=wrong and lost_url, base=t.address) }}
       <button type="submit">Save</button>
     </form>
-    {% if not t.used_by %}
-    <form method="post" action="{{ root }}/targets/{{ t.id }}/delete">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit" class="danger">Remove {{ t.name }}</button>
-    </form>
-    {% endif %}
+    {% if t.used_by %}<p class="hint">To delete this target, first give its triggers another one.</p>{% endif %}
   </details>
+  {% if not t.used_by %}
+  <button type="button" class="danger" data-open="delete-{{ t.id }}" hidden>Delete</button>
+  <dialog id="delete-{{ t.id }}" class="ask" aria-labelledby="title-of-delete-{{ t.id }}">
+    <h2 id="title-of-delete-{{ t.id }}">Delete the target {{ t.name }}?</h2>
+    <p>This cannot be undone: its URL is deleted with it. The automation it calls stays in Home Assistant.</p>
+    <form method="post" action="{{ root }}/targets/{{ t.id }}/delete" class="actions">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="button" class="secondary" data-close autofocus>Keep it</button>
+      <button type="submit" class="danger">Delete it</button>
+    </form>
+  </dialog>
+  {% endif %}
 </section>
 {% else %}
-<p>No targets yet.</p>
+<p>No targets yet. Add one, then make the automation it calls.</p>
 {% endfor %}
 <section>
-  <h2>Add a target</h2>
-  <form method="post" action="{{ root }}/targets" class="stack">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ form.id if form is defined and form and not form.existing else '' }}" required></label>
-    <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
-    <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
-    <label>URL <input name="url" autocomplete="off" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/..." required></label>
-    <button type="submit">Add the target</button>
-  </form>
+  <h2>Make the automation</h2>
+  <p class="hint">Two blueprints make the automation in Home Assistant from a form: one alerts phones, the other runs actions you choose. Each opens Home Assistant's own import page, where you confirm. Then make an automation from the blueprint, and paste its target's <strong>Webhook ID</strong> from this page. If the automation comes first, make up an ID there, long and random, and end the target's URL in it.</p>
+  <div class="actions">
+    {% for name, label in [("stormhook_phone", "Phone alerts"), ("stormhook_actions", "Your own actions")] %}
+    {% set query = "blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2F" ~ name ~ ".yaml" %}
+    {% if in_app %}
+    <a class="button secondary" target="_top" href="/_my_redirect/blueprint_import?{{ query }}">Import "{{ label }}"</a>
+    {% else %}
+    <a class="button secondary" target="_blank" rel="noreferrer noopener" href="https://my.home-assistant.io/redirect/blueprint_import/?{{ query }}">Import "{{ label }}"</a>
+    {% endif %}
+    {% endfor %}
+  </div>
 </section>
+<details>
+  <summary>When Home Assistant answers and nothing runs</summary>
+  {% if in_app %}
+  <p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, whatever address you use yourself. If Home Assistant itself serves https on that port, use its usual https address instead. The automation's webhook trigger can keep <code>local_only: true</code>, unless Home Assistant's own log then says that it received a remote request for a local webhook: it answers such a call as if it had worked and runs nothing, until that trigger has <code>local_only: false</code>.</p>
+  {% else %}
+  <p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant answers every call as if it had worked and runs nothing.</p>
+  {% endif %}
+</details>
+<script src="{{ root }}/static/copy.js" defer></script>
+<script src="{{ root }}/static/dialog.js" defer></script>
+<script src="{{ root }}/static/webhook_id.js" defer></script>
 {% endblock %}

@@ -1,28 +1,58 @@
 {% extends "base.html" %}
 {% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
+{% from "_url_hint.html" import url_box with context %}
 {% block main %}
 <h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
 <form method="post" action="{{ root }}/triggers" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="kind" value="{{ kind }}">
-  {% if new %}
-  <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" value="{{ v.id or '' }}" placeholder="tornado-warning" required></label>
-  <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
-  {% else %}
+  {% if not new %}
   <input type="hidden" name="id" value="{{ v.id }}">
   <input type="hidden" name="existing" value="1">
-  <p class="muted">Id {{ v.id }} · {{ kinds[kind] }}</p>
+  <p class="muted">{{ kinds[kind] }}</p>
   {% endif %}
-  <label>Name <input name="name" value="{{ v.name or '' }}" required></label>
+  {% if kept_name %}
+  {# The browser would refuse the name it has, so the server checks a new one instead. #}
+  <label>Name <input name="name" id="trigger-name" value="{{ v.name or '' }}" aria-describedby="name-hint" required></label>
+  <p class="hint" id="name-hint">It can keep the name it has. A new one is letters, digits and spaces, different from every other trigger's name.</p>
+  {% else %}
+  <label>Name <input name="name" id="trigger-name" value="{{ v.name or '' }}" placeholder="Tornado warning" pattern="[A-Za-z0-9 ]+" maxlength="63" title="Letters A to Z, digits and spaces" aria-describedby="name-hint" required></label>
+  <p class="hint" id="name-hint">Letters, digits and spaces, different from every other trigger's name.</p>
+  {% endif %}
+  {% if new %}
+  <p id="trigger-id" hidden>ID: <code></code></p>
+  <p class="hint">Blueprints and automations know the trigger by its ID. It is made from the name, and stays the same if you rename the trigger.</p>
+  {% else %}
+  <p class="copyable">ID: <code id="id-of-{{ v.id }}">{{ v.id }}</code> <button type="button" class="link" data-copy="id-of-{{ v.id }}">Copy</button> <span class="hint" role="status"></span></p>
+  <p class="hint">Blueprints and automations know the trigger by its ID, so it stays the same if you rename the trigger.</p>
+  {% endif %}
   <label class="check"><input type="checkbox" name="enabled" value="1" {% if v.enabled %}checked{% endif %}> On</label>
 
   <fieldset>
     <legend>What it watches</legend>
     {% if kind == "nws.alerts" %}
-    <label>NWS event names, one per line
-      <textarea name="events" rows="4" required>{{ v.events or '' }}</textarea>
+    <p class="label" id="events-label">Warnings, watches and other NWS events</p>
+    <p class="hint">Tick each one this trigger should fire for.</p>
+    <div class="picker" id="events-picker">
+      <input type="search" id="events-search" placeholder="Search, such as flood" aria-label="Search the events" autocomplete="off" hidden>
+      <p class="hint" id="events-chosen" role="status" hidden></p>
+      <div class="choices" role="group" aria-labelledby="events-label">
+        {% for title, names in [("Chosen", events.chosen), ("Common", events.common), ("All others", events.others)] if names %}
+        <div class="choice-group">
+          <p class="muted">{{ title }}</p>
+          {% set ticked = title == "Chosen" %}
+          {% for name in names %}
+          <label class="check"><input type="checkbox" name="events" value="{{ name }}"{% if ticked %} checked{% endif %}> {{ name }}</label>
+          {% endfor %}
+        </div>
+        {% endfor %}
+        <p class="hint" id="events-none" hidden>Nothing here has that in its name.</p>
+      </div>
+    </div>
+    <label>Not in the list? Type its NWS name, one per line
+      <textarea name="events" rows="2"></textarea>
     </label>
-    <p class="hint">Matched ignoring case. Common ones: {{ common_events | join(", ") }}.</p>
+    <p class="hint">It has to be the whole name the NWS uses. Capitals do not matter.</p>
     {% elif kind == "nws.forecast" %}
     <div class="row">
       <label>Temperature
@@ -82,23 +112,32 @@
         {% for t in targets %}<option value="{{ t.id }}" {% if v.target == t.id %}selected{% endif %}>{{ t.name }}</option>{% endfor %}
       </select>
     </label>
-    {% else %}
-    <p class="bad">Add a <a href="{{ root }}/targets">target</a> first.</p>
     {% endif %}
+    {% set current = targets | selectattr("id", "equalto", v.target) | first | default(none) %}
+    {% if targets %}
+    <details id="new-target" class="stack"{% if v.new_target_name or v.new_target_url %} open{% endif %}>
+      <summary>{{ "Use a new target instead" if new else "Replace it with a new target" }}</summary>
+      <p class="hint">{% if not new and current %}The new target takes the place of <strong>{{ current.name }}</strong> for this trigger, which reports to one target at a time. {{ current.name }} stays on the Targets page.{% else %}This trigger then reports to the new target, and not to the one picked above.{% endif %} Leave the name and the URL empty to keep the one above.</p>
+    {% else %}
+    <div id="new-target" class="stack">
+      <p class="hint">A target is where the trigger sends its news, usually a Home Assistant automation. There is none yet, so this adds the first.</p>
+    {% endif %}
+      <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"{% if not targets %} required{% endif %}></label>
+      <p class="hint">Your own words for it, different from every other target's name.</p>
+      {% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+      {{ url_box("new-url", "new_target_url", "Target URL", "new-target-url", example, required=not targets, lost=v.new_target_url) }}
+    {% if targets %}</details>{% else %}</div>{% endif %}
     <p>Report when it</p>
     {% for t in transitions %}
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
     {% endfor %}
-    <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Expect a callback</label>
-    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed.{% if not base_url_set %} It needs the callback address on the <a href="{{ root }}/settings">settings page</a>.{% endif %}</p>
+    <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Tell me if the automation does not confirm that it ran</label>
+    <p class="hint">The automation confirms by calling stormhook back. {% if email_set %}If it says nothing within {{ timeout }} seconds, or says that it failed, stormhook emails you.{% else %}If it does not, that shows only in the history until you set up the <a href="{{ root }}/settings?open=email#email">failure email</a>.{% endif %} {% if mqtt_set %}stormhook's blueprints call back over MQTT, with nothing to add to Home Assistant.{% elif base_url_set %}With no MQTT broker on the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a>, that needs a <code>rest_command</code> in Home Assistant, which the <a href="https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt" target="_blank" rel="noreferrer noopener">setup guide</a> gives.{% else %}That needs an <a href="{{ root }}/settings?open=mqtt#mqtt">MQTT broker</a> or the <a href="{{ root }}/settings?open=general#general">callback address</a> on the settings page.{% endif %}</p>
   </fieldset>
   <div class="actions"><button type="submit">Save the trigger</button></div>
 </form>
-{% if not new %}
-<form method="post" action="{{ root }}/triggers/{{ v.id }}/delete" class="danger-zone">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <button type="submit" class="danger">Remove this trigger</button>
-  <span class="hint">Anything it started is still ended at its target, if it reported both started and ended.</span>
-</form>
-{% endif %}
+<script src="{{ root }}/static/copy.js" defer></script>
+<script src="{{ root }}/static/webhook_id.js" defer></script>
+{% if new %}<script src="{{ root }}/static/trigger_id.js" defer></script>{% endif %}
+{% if kind == "nws.alerts" %}<script src="{{ root }}/static/events.js" defer></script>{% endif %}
 {% endblock %}

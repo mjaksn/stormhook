@@ -7,9 +7,13 @@ it is about, never by the value given, which may be a secret.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Container, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from stormhook import config
 from stormhook.config import (
@@ -20,6 +24,7 @@ from stormhook.config import (
     SpcProbabilityTrigger,
     Trigger,
 )
+from stormhook.ui import events
 
 # What a trigger watches, as the UI offers it: one choice per form.
 KINDS: dict[str, str] = {
@@ -40,27 +45,9 @@ LEVELS = {
 }
 HAZARDS = {"tornado": "Tornado", "wind": "Wind", "hail": "Hail"}
 TRANSITIONS = ("started", "updated", "ended")
-# Offered as suggestions; any NWS event name is accepted.
-COMMON_EVENTS = (
-    "Tornado Warning",
-    "Tornado Watch",
-    "Severe Thunderstorm Warning",
-    "Severe Thunderstorm Watch",
-    "Flash Flood Warning",
-    "Flood Warning",
-    "Winter Storm Warning",
-    "Winter Weather Advisory",
-    "Ice Storm Warning",
-    "Blizzard Warning",
-    "Freeze Warning",
-    "Frost Advisory",
-    "Heat Advisory",
-    "Extreme Heat Warning",
-    "Extreme Wind Warning",
-    "High Wind Warning",
-    "Wind Advisory",
-    "Dense Fog Advisory",
-    "Special Weather Statement",
+# A Home Assistant webhook's URL, without a login. The first group is where it is reached.
+_WEBHOOK_URL = re.compile(
+    r"(https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::[0-9]+)?)/api/webhook/", re.IGNORECASE
 )
 
 
@@ -87,6 +74,27 @@ def mask_url(url: str) -> str:
         return "(not a valid URL)"
     tail = url.rstrip("/")[-4:] if parts.path not in ("", "/") else ""
     return f"{parts.scheme}://{host}{port}" + (f"/…{tail}" if tail else "")
+
+
+def webhook_id(url: str) -> str | None:
+    """Return the Webhook ID in a Home Assistant target's URL, or None for any other URL."""
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return None
+    _, _, found = path.partition("/api/webhook/")
+    return unquote(found.rstrip("/")) or None
+
+
+def home_assistant_address(urls: Iterable[str]) -> str:
+    """Return where most of these webhook URLs reach Home Assistant, or an empty text.
+
+    It is the scheme, host and port alone, which the pages show already, and only of a URL
+    with no login in it.
+    """
+    found = (_WEBHOOK_URL.match(url) for url in urls)
+    addresses = Counter(match[1] for match in found if match)
+    return addresses.most_common(1)[0][0] if addresses else ""
 
 
 def kind_of(trigger: Trigger) -> str:
@@ -140,6 +148,115 @@ def _optional_number(form: Mapping[str, Any], name: str) -> str | None:
     return value or None
 
 
+@dataclass(frozen=True)
+class NewTarget:
+    """A target typed in on a trigger's form, to be saved with the trigger."""
+
+    id: str
+    name: str
+    url: str
+
+
+def target_id(name: str, taken: Container[str]) -> str:
+    """Make a new target's id from its name: one the files can use that is not ``taken``.
+
+    Nobody types it, and a new name leaves it as it is, so it only has to be told apart.
+    """
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    # Short enough to leave room for a number within the 63 characters an id can have.
+    start = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:50].strip("-") or "target"
+    made, number = start, 1
+    while made in taken:
+        number += 1
+        made = f"{start}-{number}"
+    return made
+
+
+def distinct_name(name: str, others: Iterable[config.Target | Trigger], kind: str) -> None:
+    """Raise :class:`FormError` if one of ``others`` has ``name``, ignoring case.
+
+    Only the pages ask this. A file written by hand may hold two of one name,
+    and still loads.
+    """
+    for other in others:
+        if other.name.casefold() == name.casefold():
+            raise FormError(
+                [f"Another {kind} is already called {other.name}. Give this one its own name."]
+            )
+
+
+def trigger_name(typed: str) -> str:
+    """Return a trigger's name with its spaces tidied, or raise :class:`FormError`.
+
+    The pages take only what an id can be made from by one plain rule, so that a name and
+    its id are easily told to belong together. A file written by hand may hold any name,
+    and so may one saved by a version before 0.3.0; a trigger keeps such a name until it
+    is renamed.
+    """
+    name = re.sub(" +", " ", typed).strip(" ")
+    if not plain_name(name):
+        raise FormError(
+            ["The name can have letters A to Z, digits and spaces, up to 63 of them in all."]
+        )
+    return name
+
+
+def same_name(typed: str, name: str) -> bool:
+    """Whether a form's name is the one it was filled in with.
+
+    A browser takes the line breaks out of a box of one line.
+    """
+    return typed == re.sub(r"[\r\n]", "", name)
+
+
+def plain_name(name: str) -> bool:
+    """Whether ``name`` is one the pages take for a trigger that is new or renamed."""
+    return re.fullmatch(r"[A-Za-z0-9 ]{1,63}", name) is not None
+
+
+def trigger_id(name: str) -> str:
+    """Return the id that goes with a trigger's name, as :func:`trigger_name` gives it."""
+    return name.lower().replace(" ", "-")
+
+
+def distinct_trigger(name: str, others: Sequence[Trigger]) -> None:
+    """Raise :class:`FormError` if one of ``others`` has this name or the id that goes with it.
+
+    A trigger keeps its id when it is renamed, so an id can be taken under another name.
+    """
+    distinct_name(name, others, "trigger")
+    made = trigger_id(name)
+    for other in others:
+        if other.id == made:
+            raise FormError(
+                [
+                    f"The name {name} goes with the ID {made}, which the trigger {other.name} has."
+                    " Give this one another name."
+                ]
+            )
+
+
+def new_target(
+    form: Mapping[str, Any], targets: Sequence[config.Target], owed: Iterable[str] = ()
+) -> NewTarget | None:
+    """Return the target a trigger's form adds, or None where its boxes are both empty.
+
+    Its id is none of ``owed``: see :attr:`stormhook.ui.UiContext.owed`.
+
+    Raises :class:`FormError` for one that is not whole, or named as one of ``targets``.
+    The models check the values.
+    """
+    name, url = _text(form, "new_target_name"), _text(form, "new_target_url")
+    if not (name or url):
+        return None
+    if not name:
+        raise FormError(["The new target needs a name."])
+    if not url:
+        raise FormError(["The new target needs a URL."])
+    distinct_name(name, targets, "target")
+    return NewTarget(target_id(name, {t.id for t in targets} | set(owed)), name, url)
+
+
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:
     """Return a trigger as the configuration holds it, from its form's fields.
 
@@ -156,8 +273,10 @@ def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[
         "report": report,
     }
     if kind == "nws.alerts":
-        events = [line.strip() for line in _text(form, "events").splitlines()]
-        data |= {"source": "nws.alerts", "events": [e for e in events if e]}
+        chosen = events.chosen(_text(form, "events"))
+        if not chosen:
+            raise FormError(["Choose at least one NWS event."])
+        data |= {"source": "nws.alerts", "events": chosen}
     elif kind == "nws.forecast":
         direction = _text(form, "direction")
         threshold = _optional_number(form, "threshold")

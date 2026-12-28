@@ -4,7 +4,8 @@
 
 [callbacks]
 # How Home Assistant reaches stormhook to say an automation ran. Use the address of
-# the machine stormhook runs on, as Home Assistant sees it.
+# the machine stormhook runs on, as Home Assistant sees it. With an MQTT broker set, an
+# automation can call back through that instead, and this can be left out.
 base_url = "http://192.0.2.10:5002"
 # How long an automation has to call back, from when stormhook sent the request.
 timeout_seconds = 300

@@ -58,7 +58,7 @@ def sample_payload(
     trigger: Trigger,
     settings: Settings,
     now: datetime,
-    callback: dict[str, str] | None = None,
+    callback: dict[str, str | None] | None = None,
     *,
     zone: tzinfo | None = None,
 ) -> dict[str, object]:

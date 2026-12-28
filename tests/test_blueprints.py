@@ -5,15 +5,19 @@ drift unnoticed is the wording they make from the payload's fields, so that is r
 from the payloads a test of each example trigger sends.
 """
 
+import ast
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 from jinja2 import Environment, StrictUndefined
 
 from stormhook import config
+from stormhook.callbacks import TOKEN, Callbacks
 from stormhook.samples import sample_payload
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,7 +41,8 @@ def _say(name: str, trigger_id: str, **changes: Any) -> str:
     payload: dict[str, Any] = sample_payload(trigger, settings, NOW)
     item = payload["item"] | changes.pop("item", {})
     environment = Environment(undefined=StrictUndefined)
-    # Home Assistant's own filters; UTC stands in for its time zone.
+    # Home Assistant's own test and filters; UTC stands in for its time zone.
+    environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, value))
     environment.filters["as_datetime"] = datetime.fromisoformat
     environment.filters["as_local"] = lambda moment: moment
     known = {
@@ -50,11 +55,19 @@ def _say(name: str, trigger_id: str, **changes: Any) -> str:
     return " ".join(rendered.split())
 
 
-def test_both_blueprints_word_the_weather_alike() -> None:
+def test_both_blueprints_word_the_weather_and_call_back_alike() -> None:
     assert [b.name for b in BLUEPRINTS] == ["stormhook_actions.yaml", "stormhook_phone.yaml"]
     actions, phone = BLUEPRINTS
-    for name in ("title", "message"):
+    for name in ("title", "message", "callback_topic"):
         assert _template(actions, name) == _template(phone, name)
+    # The one field that says where a callback may go, explained in both.
+    fields = {
+        b.read_text(encoding="utf-8").partition("        stormhook_url:\n")[2].partition("\n\n#")[0]
+        for b in BLUEPRINTS
+    }
+    assert len(fields) == 1 and "Address receivers call back to" in fields.pop()
+    endings = {b.read_text(encoding="utf-8").partition("  # Last, so that")[2] for b in BLUEPRINTS}
+    assert len(endings) == 1 and "mqtt.publish" in endings.pop().partition("\n")[2]
 
 
 @pytest.mark.parametrize(
@@ -115,8 +128,209 @@ def test_the_title_says_when_it_is_a_test() -> None:
     assert _say("title", "tornado-warning", is_test=True) == "Test: Tornado Warning"
 
 
+def _listed(blueprint: Path, variable: str, listed: list[str], **about: Any) -> bool:
+    """Say whether a trigger is one of those ``listed`` in a blueprint's field."""
+    environment = Environment(undefined=StrictUndefined)
+    known = {"trigger": {"json": {"trigger": about}}, "transition": "started"}
+    template = environment.from_string(_template(blueprint, variable))
+    said = template.render(known | {"trigger_ids": listed, "loud_trigger_ids": listed})
+    return bool(ast.literal_eval(said.strip()))
+
+
+@pytest.mark.parametrize("variable", ["for_this", "loud"])
+def test_a_trigger_is_listed_by_its_id(variable: str) -> None:
+    for blueprint in BLUEPRINTS if variable == "for_this" else BLUEPRINTS[1:]:
+        for listed, found in (
+            (["tornado-warning"], True),
+            # As pasted with a space, or typed.
+            (["something-else", " Tornado-Warning "], True),
+            (["Tornado warning"], False),
+            (["tornado"], False),
+        ):
+            about = {"id": "tornado-warning", "name": "Tornado warning"}
+            assert _listed(blueprint, variable, listed, **about) is found, (blueprint.name, listed)
+
+
+def test_an_empty_list_is_every_trigger_to_act_on_and_none_to_ring() -> None:
+    for blueprint in BLUEPRINTS:
+        assert _listed(blueprint, "for_this", [], id="tornado", name="Tornado warning")
+    assert not _listed(BLUEPRINTS[1], "loud", [], id="tornado", name="Tornado warning")
+
+
+def _topic(callback: dict[str, Any] | None) -> str:
+    environment = Environment(undefined=StrictUndefined)
+    environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, value))
+    template = environment.from_string(_template(BLUEPRINTS[0], "callback_topic"))
+    return template.render({"trigger": {"json": {"delivery": {"callback": callback}}}}).strip()
+
+
+@pytest.mark.parametrize("prefix", ["stormhook", "storm_hook-2"])
+def test_a_callback_goes_to_the_topic_stormhook_gave(tmp_path: Path, prefix: str) -> None:
+    broker = config.MqttBroker(host="192.0.2.30", topic=prefix)
+    callbacks = Callbacks(
+        tmp_path, b"k" * 32, base_url=None, mqtt_topic=broker.callbacks, timeout=30
+    )
+    said = callbacks.payload("dlv_invented0000000000000", NOW)
+    assert said is not None and said["mqtt_topic"]
+    assert _topic(said) == said["mqtt_topic"]
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        None,
+        # From a stormhook older than this, and from one with no broker.
+        {"url": "http://192.0.2.10:5002/callbacks/cb_made-up"},
+        {"url": "http://192.0.2.10:5002/callbacks/cb_made-up", "mqtt_topic": None},
+        # Whoever knows the webhook could otherwise have Home Assistant publish anywhere.
+        {"mqtt_topic": "homeassistant/status"},
+        {"mqtt_topic": "zigbee2mqtt/lock/set"},
+        {"mqtt_topic": "a/stormhook/callback/cb_" + "x" * 43},
+        {"mqtt_topic": "stormhook/callback/cb_" + "x" * 43 + "/set"},
+    ],
+)
+def test_nothing_is_published_anywhere_else(callback: dict[str, Any] | None) -> None:
+    assert _topic(callback) == ""
+
+
 @pytest.mark.parametrize("blueprint", BLUEPRINTS, ids=lambda b: b.stem)
 def test_the_setup_guide_offers_the_blueprint(blueprint: Path) -> None:
     url = f"https://github.com/mjaksn/stormhook/blob/main/blueprints/{blueprint.name}"
     assert f"source_url: {url}\n" in blueprint.read_text(encoding="utf-8")
     assert url in (ROOT / "docs" / "setup.md").read_text(encoding="utf-8")
+
+
+# Made-up phones, by device id, and the notify entity each has.
+# Two of them have one name, and so one action, which reaches one of the two.
+PHONES = {"d-ann": "Ann Phone", "d-ann-2": "Ann phone", "d-bo": "Bo Phone", "d-old": "Old Tablet"}
+GROUPS = {
+    "notify.family": ["notify.ann", "notify.bo", "notify.speaker"],
+    # A device that is turned off has no entity to find.
+    "notify.unused": [],
+}
+
+
+def _phone(template: str, others: Mapping[str, str] = MappingProxyType({}), **known: Any) -> Any:
+    """Render one of the phone blueprint's templates against the made-up phones."""
+    environment = Environment(undefined=StrictUndefined)
+    # A phone's sensors are the app's too, and one that nobody picked is registered as well.
+    devices = {"notify.ann": "d-ann", "sensor.bo_battery": "d-bo", "notify.bo": "d-bo"} | dict(
+        others
+    )
+    environment.globals["integration_entities"] = lambda domain: list(devices)
+    environment.globals["expand"] = lambda group: [{"entity_id": e} for e in GROUPS[group]]
+    environment.globals["device_attr"] = lambda device, _: PHONES.get(device)
+    environment.filters["device_id"] = devices.get
+    environment.filters["slugify"] = lambda text: re.sub(r"[^a-z0-9]+", "_", text.lower())
+    environment.filters["regex_replace"] = lambda text, find, put: re.sub(find, put, text)
+    # What is left is read as Home Assistant reads it, without the space around it.
+    return ast.literal_eval(environment.from_string(template).render(known).strip())
+
+
+def _missed(
+    sent: list[str], others: Mapping[str, str] = MappingProxyType({}), **chosen: Any
+) -> bool:
+    """Say whether the callback is held back once these phones were sent to.
+
+    ``others`` are entities of phones that are registered too, each with its device.
+    """
+    source = BLUEPRINTS[1].read_text(encoding="utf-8")
+    found = re.search(r"if a phone was missed\n +if: >-\n((?: {14}.*\n)+)", source)
+    assert found
+    known = {"picked": [], "grouped": [], "yaml_groups": []} | chosen
+    # Each phone once, as the blueprint has them.
+    phones = known["picked"] + [p for group in known["grouped"] for p in group]
+    known["phones"] = list(dict.fromkeys(phones))
+    held = _phone(" ".join(found[1].split()), others, sent=sent, **known)
+    assert isinstance(held, bool)
+    return held
+
+
+def test_a_new_field_leaves_automations_made_before_it_alone() -> None:
+    inputs = BLUEPRINTS[1].read_text(encoding="utf-8")
+    for name in ("phones", "phone_groups", "notify_actions"):
+        field = re.search(rf"^    {name}:\n((?:      .*\n)+)", inputs, re.MULTILINE)
+        assert field, name
+        assert "      default: []\n" in field[1]
+
+
+def test_a_helper_groups_phones_are_found_and_nothing_else_in_it() -> None:
+    grouped = _phone(
+        _template(BLUEPRINTS[1], "grouped"), phone_groups=["notify.family", "notify.unused"]
+    )
+    assert grouped == [["d-ann", "d-bo"], []]
+
+
+def test_a_group_from_configuration_yaml_can_be_typed_in_any_usual_way() -> None:
+    typed = [" notify.my_devices ", "my_devices", "My Devices", "notify.others", " "]
+    names = _phone(_template(BLUEPRINTS[1], "yaml_groups"), notify_actions=typed)
+    assert names == ["my_devices", "others"]
+
+
+@pytest.mark.parametrize(
+    ("sent", "chosen", "missed"),
+    [
+        (["ann_phone", "bo_phone"], {"picked": ["d-ann", "d-bo"]}, False),
+        (["ann_phone"], {"picked": ["d-ann", "d-bo"]}, True),
+        ([], {}, True),
+        # One phone of a group is enough, but there has to be one.
+        (["bo_phone"], {"grouped": [["d-bo", "d-old"]]}, False),
+        ([], {"grouped": [["d-bo", "d-old"]]}, True),
+        (["bo_phone"], {"grouped": [["d-bo"], []]}, True),
+        # A phone that was picked counts, though its group did without it.
+        (["bo_phone"], {"picked": ["d-old"], "grouped": [["d-bo", "d-old"]]}, True),
+        (["bo_phone"], {"picked": ["d-bo"], "grouped": [["d-bo", "d-old"]]}, False),
+        # One action went to one of two phones with one name. Inside one group that is
+        # one of the group. Across two groups, or a group and a picked phone, it is not
+        # known which, so neither counts as reached.
+        (["ann_phone"], {"grouped": [["d-ann", "d-ann-2"]]}, False),
+        (["ann_phone"], {"grouped": [["d-ann"], ["d-ann-2"]]}, True),
+        (["ann_phone"], {"picked": ["d-ann"], "grouped": [["d-ann-2"]]}, True),
+        (["ann_phone"], {"picked": ["d-ann", "d-ann-2"]}, True),
+        (["ann_phone", "bo_phone"], {"grouped": [["d-ann", "d-bo"], ["d-ann-2", "d-bo"]]}, False),
+        # Groups from configuration.yaml are sent to beside this, and say so themselves.
+        ([], {"yaml_groups": ["my_devices"]}, False),
+        ([], {"picked": ["d-ann"], "yaml_groups": ["my_devices"]}, True),
+    ],
+)
+def test_the_callback_waits_for_picked_phones_and_one_of_each_group(
+    sent: list[str], chosen: dict[str, Any], missed: bool
+) -> None:
+    assert _missed(sent, **chosen) is missed
+
+
+def test_a_callback_s_topic_is_checked_by_the_token_s_own_shape() -> None:
+    # One shape, wherever it is written out: a change in one place alone would lose
+    # every callback over MQTT without an error anywhere.
+    shape = "/callback/" + TOKEN.pattern + "$"
+    for blueprint in BLUEPRINTS:
+        assert shape in _template(blueprint, "callback_topic"), blueprint.name
+    for name in ("setup.md", "design/payload-and-config.md"):
+        guide = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert shape in guide, name
+        # Never straight from the request: its caller could name any topic on the broker.
+        assert 'topic: "{{ trigger.json' not in guide, name
+
+
+@pytest.mark.parametrize("chosen", [{"picked": ["d-ann"]}, {"grouped": [["d-ann"]]}])
+def test_a_phone_nobody_picked_can_have_the_name_of_one_that_was(chosen: dict[str, Any]) -> None:
+    # The one action both have may have gone to that one, such as a phone since replaced.
+    assert not _missed(["ann_phone"], **chosen)
+    assert _missed(["ann_phone"], {"notify.ann_2": "d-ann-2"}, **chosen)
+
+
+def test_neither_a_phone_nor_a_group_that_is_gone_keeps_the_rest_from_being_done() -> None:
+    # Home Assistant ends a sequence at an action it does not know, but not the one beside it.
+    actions = BLUEPRINTS[1].read_text(encoding="utf-8").partition("\nactions:\n")[2]
+    before, found, after = actions.partition("  - parallel:\n")
+    # Not even the phones that go first: where none has a notify entity, all of them do.
+    assert found
+    assert all(line.startswith("  #") for line in before.splitlines())
+    branches, _, last = after.partition("\n  # Last, so that")
+    assert "Call stormhook back" in last
+    groups, own, phones = re.split(r"^      - alias: .+\n", branches, flags=re.MULTILINE)[1:]
+    assert 'for_each: "{{ yaml_groups }}"' in groups
+    assert "!input also_started" in own
+    # What was sent to is known only inside its own branch.
+    order = ["sent: []", '"{{ reachable }}"', "reject('in', reachable)", "if a phone was missed"]
+    assert sorted(order, key=phones.index) == order

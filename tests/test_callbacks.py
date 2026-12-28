@@ -8,11 +8,11 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -44,13 +44,16 @@ from stormhook.app import _RedactTokens, create_app, redact_access_log
 from stormhook.callbacks import (
     CALLBACKS_FILE,
     KEY_FILE,
+    TOKEN,
     Callbacks,
     load_key,
+    new_token,
     token_for,
 )
 from stormhook.delivery import Sender
 from stormhook.history import History
 from stormhook.poller import AlertsPoller
+from stormhook.service import Service
 from stormhook.sources.spc_outlook import OutlookItem
 from stormhook.storage import write_atomic
 
@@ -95,11 +98,14 @@ def callbacks_in(
     report: Callable[[mail.Event], None] | None = None,
     clock: Callable[[], datetime] = lambda: NOW,
     monotonic: Callable[[], float] = time.monotonic,
+    base_url: str | None = BASE,
+    mqtt_topic: str | None = None,
 ) -> Callbacks:
     return Callbacks(
         data_dir,
         load_key(data_dir),
-        base_url=BASE,
+        base_url=base_url,
+        mqtt_topic=mqtt_topic,
         timeout=timeout,
         report=report,
         clock=clock,
@@ -264,12 +270,92 @@ async def test_every_try_carries_the_same_token_and_its_own_deadline(
     for sent in (first, second):
         assert sent["delivery"]["callback"] == {
             "url": url,
+            "mqtt_topic": None,
             "expires_at": (NOW + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     (record,) = poller.callbacks.records
     assert record.state == "waiting"
     await poller.aclose()
     assert url.rsplit("/", 1)[1] not in caplog.text
+
+
+@pytest.mark.parametrize("base_url", [BASE, None])
+def test_with_a_broker_a_callback_can_come_over_mqtt(data_dir: Path, base_url: str | None) -> None:
+    callbacks = callbacks_in(data_dir, base_url=base_url, mqtt_topic="stormhook/callback")
+    said = callbacks.payload(DLV, NOW)
+    # One token, whichever way it comes back.
+    assert said is not None
+    assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
+    assert said["url"] == (None if base_url is None else f"{BASE}/callbacks/{token(data_dir)}")
+
+
+def test_the_topic_is_left_out_while_nobody_listens_and_a_url_would_do(data_dir: Path) -> None:
+    heard = [True]
+    callbacks = Callbacks(
+        data_dir,
+        load_key(data_dir),
+        base_url=BASE,
+        mqtt_topic="stormhook/callback",
+        mqtt_heard=lambda: heard[0],
+        timeout=30,
+    )
+    said = callbacks.payload(DLV, NOW)
+    assert callbacks.over_mqtt and said is not None and said["mqtt_topic"] is not None
+    # The receiver prefers the topic, and nothing would take what it published there.
+    heard[0] = False
+    said = callbacks.payload(DLV, NOW)
+    assert not callbacks.over_mqtt and said is not None
+    assert said["mqtt_topic"] is None and said["url"] == f"{BASE}/callbacks/{token(data_dir)}"
+
+
+def test_the_topic_stays_where_it_is_the_only_way_back(data_dir: Path) -> None:
+    callbacks = Callbacks(
+        data_dir,
+        load_key(data_dir),
+        base_url=None,
+        mqtt_topic="stormhook/callback",
+        mqtt_heard=lambda: False,
+        timeout=30,
+    )
+    said = callbacks.payload(DLV, NOW)
+    # The broker keeps what is published there until stormhook listens again.
+    assert callbacks.over_mqtt and said is not None
+    assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
+
+
+def test_every_token_has_the_one_shape(data_dir: Path) -> None:
+    made = new_token()
+    assert TOKEN.fullmatch(token(data_dir)) and TOKEN.fullmatch(made)
+    assert made != new_token() and made != token(data_dir)
+    # A name beside a token's is not one, nor is a token with more after it.
+    assert not TOKEN.fullmatch("door") and not TOKEN.fullmatch(made + "/set")
+
+
+@pytest.mark.anyio
+async def test_the_first_poll_waits_for_the_callbacks_the_broker_kept(data_dir: Path) -> None:
+    requests: list[httpx2.Request] = []
+    feed = answering()
+
+    def counted(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return feed(request)
+
+    poller = poller_for(data_dir, counted, Target())
+    asked: list[tuple[str, int]] = []
+
+    async def kept(source: str) -> None:
+        asked.append((source, len(requests)))
+        raise asyncio.CancelledError
+
+    poller.service.kept_callbacks = kept  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        await poller._poll()
+    assert asked == [("nws.alerts", 0)]
+    await poller.aclose()
+
+
+def test_with_no_way_to_call_back_none_is_asked_for(data_dir: Path) -> None:
+    assert callbacks_in(data_dir, base_url=None).payload(DLV, NOW) is None
 
 
 @pytest.mark.anyio
@@ -382,7 +468,7 @@ async def test_a_failed_callback_is_emailed_with_its_reason_and_the_reason_is_no
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
     await poller.aclose()
     (event,) = reported
-    assert event.title == "trigger tornado-warning's automation failed"
+    assert event.title == "trigger Tornado warning's automation failed"
     assert event.detail.endswith(f'It said: "{REASON}"')
     assert "called back late" not in event.detail
     assert "Callback for delivery dlv_invented0000000000000" in caplog.text
@@ -403,7 +489,7 @@ async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir
     await answered(callbacks, DLV)
     await answered(callbacks, OTHER)
     await settle(lambda: callbacks.missed == 2)
-    assert [e.title for e in reported] == ["no callback for trigger tornado-warning"] * 2
+    assert [e.title for e in reported] == ["no callback for trigger Tornado warning"] * 2
     # Saved in the background, after the timer. Waited for before the file is read: on
     # Windows a save cannot replace a file the test has open, as polling it did.
     await callbacks.flush()
@@ -416,7 +502,7 @@ async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir
         assert posted.status_code == 204
     await poller.aclose()
     late, failed_late = reported[2:]
-    assert late.title == "trigger tornado-warning's automation ran after all"
+    assert late.title == "trigger Tornado warning's automation ran after all"
     assert "called back late to say it failed" in failed_late.detail
     assert callbacks.records == []
 
@@ -483,7 +569,7 @@ async def test_a_callback_between_tries_stops_them(
     # Kept until the poller saves an outbox without its delivery.
     assert [r.state for r in callbacks.records] == ["confirmed"]
     assert [e.title for e in reported] == (
-        [] if said == "succeeded" else ["trigger tornado-warning's automation failed"]
+        [] if said == "succeeded" else ["trigger Tornado warning's automation failed"]
     )
     assert "called back, so it is not sent again" in caplog.text
 
@@ -537,11 +623,11 @@ async def test_a_failed_delivery_is_emailed_and_its_callback_still_taken_late(
     sender.add([delivery()])
     await drain(sender)
     (failed,) = reported
-    assert failed.title == "a delivery for trigger tornado-warning failed"
+    assert failed.title == "a delivery for trigger Tornado warning failed"
     assert "The delivery failed (ConnectError)" in failed.detail
     assert states(data_dir) == ["failed"]
     assert await callbacks.receive(token(data_dir), "succeeded", None)
-    assert reported[-1].title == "trigger tornado-warning's automation ran after all"
+    assert reported[-1].title == "trigger Tornado warning's automation ran after all"
     await callbacks.aclose()
 
 
@@ -583,8 +669,8 @@ async def test_an_email_names_an_outlook_without_its_risk(
     await callbacks.aclose()
     await history.aclose()
     assert [e.title for e in reported] == [
-        "a delivery for trigger tornado-warning failed",
-        "trigger tornado-warning's automation ran after all",
+        "a delivery for trigger Tornado warning failed",
+        "trigger Tornado warning's automation ran after all",
     ]
     for event in reported:
         assert f"reported ended for {name} to target" in event.detail
@@ -636,6 +722,8 @@ async def test_a_callback_trigger_whose_target_has_no_url_is_emailed(
     assert target.requests == []
     (failed,) = reported
     assert "The delivery failed (the target has no URL)" in failed.detail
+    # By its name: the pages show no target's id.
+    assert "to target Home Assistant: tornado." in failed.detail
 
 
 @pytest.mark.anyio
@@ -756,7 +844,7 @@ async def test_a_timeout_that_passed_while_stopped_is_emailed_at_start(data_dir:
     )
     after.start([])
     await settle(lambda: after.missed == 1)
-    assert [e.title for e in reported] == ["no callback for trigger tornado-warning"]
+    assert [e.title for e in reported] == ["no callback for trigger Tornado warning"]
     await after.aclose()
 
 
@@ -811,7 +899,7 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
         ("waiting", True, 1, ["sending"], []),
         ("failed", True, 25, ["sending"], []),
         # Missed while down, too long ago to take late: still emailed once.
-        ("waiting", False, 25, [], ["no callback for trigger tornado-warning"]),
+        ("waiting", False, 25, [], ["no callback for trigger Tornado warning"]),
         # Already emailed as missed, and the late window is over.
         ("missed", False, 25, [], []),
     ],
@@ -1342,3 +1430,202 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
     assert text.count("/callbacks/[redacted]") >= 9
     assert used not in text
     assert spare not in text
+
+
+# Over MQTT
+
+
+SUCCEEDED = b'{"status": "succeeded"}'
+
+
+async def over_mqtt(data_dir: Path) -> tuple[Service, Callable[[str, bytes], Awaitable[bool]]]:
+    """Return a service with a broker set, and what its publisher hands callbacks to."""
+    text = CONFIG_TOML.replace(*EXPECT) + '\n[mqtt]\nhost = "192.0.2.30"\n'
+    (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
+    service = cli.make_service(config.load(data_dir), data_dir)
+    assert service is not None and service.publisher is not None
+    create_app(service)
+    take = service.publisher.take
+    assert take is not None
+    return service, take
+
+
+@pytest.mark.anyio
+async def test_a_callback_over_mqtt_ends_the_wait(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    said = service.callbacks.payload(DLV, NOW)
+    assert said is not None and said["url"] is None
+    assert said["mqtt_topic"] == f"stormhook/callback/{token(data_dir)}"
+    await take(token(data_dir), SUCCEEDED)
+    assert service.callbacks.records == []
+    assert f"Callback for delivery {DLV}" in caplog.text
+    # The token is used up, however the second one comes.
+    await take(token(data_dir), SUCCEEDED)
+    assert "for nothing that is waited for" in caplog.text
+    assert token(data_dir) not in caplog.text
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_callback_over_mqtt_can_report_a_failure(data_dir: Path) -> None:
+    service, take = await over_mqtt(data_dir)
+    events: list[mail.Event] = []
+    service.callbacks.report = events.append
+    await answered(service.callbacks)
+    await take(token(data_dir), json.dumps({"status": "failed", "reason": REASON}).encode())
+    (event,) = events
+    assert REASON in event.detail
+    await service.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("payload", [b"done", b"[]", b'{"status": "ok"}', b" " * 20_000, b"\xff"])
+async def test_an_unreadable_callback_over_mqtt_is_logged_and_leaves_the_token(
+    data_dir: Path, caplog: pytest.LogCaptureFixture, payload: bytes
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    await take(token(data_dir), payload)
+    assert "could not be read" in caplog.text and token(data_dir) not in caplog.text
+    assert len(service.callbacks.records) == 1
+    await take(token(data_dir), SUCCEEDED)
+    assert service.callbacks.records == []
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_broker_keeps_a_callback_until_what_came_of_it_is_saved(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks, DLV)
+    await answered(service.callbacks, OTHER)
+
+    def full(path: Path, text: str, *, private: bool) -> None:
+        raise OSError("no space left")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("stormhook.callbacks.write_atomic", full)
+        # A restart now would wait for it again, and the broker's copy is what ends that.
+        assert not await take(token(data_dir), SUCCEEDED)
+        assert not await take(token(data_dir), SUCCEEDED)
+    assert [r.delivery for r in service.callbacks.records] == [OTHER]
+    assert await take(token(data_dir, OTHER), SUCCEEDED)
+    # And what is for nothing, or cannot be read, has nothing to save.
+    assert await take(token(data_dir), SUCCEEDED)
+    assert await take(token(data_dir), b"not json")
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_callback_counts_before_its_save_is_done(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks, DLV)
+    await answered(service.callbacks, OTHER)
+    go = threading.Event()
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        assert go.wait(5)
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    try:
+        both = [
+            asyncio.create_task(cast(Any, take(token(data_dir, d), SUCCEEDED)), eager_start=True)
+            for d in (DLV, OTHER)
+        ]
+        assert service.callbacks.records == [] and not any(t.done() for t in both)
+    finally:
+        go.set()
+    assert await asyncio.gather(*both) == [True, True]
+    await service.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_repeat_over_mqtt_waits_for_the_save_of_the_callback_it_repeats(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    go = threading.Event()
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        assert go.wait(5)
+        if fails:
+            raise OSError("no space left")
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    # The first came as a POST, and is on its way to the disk.
+    first = asyncio.create_task(
+        cast(Any, service.callbacks.receive(token(data_dir), "succeeded", None)), eager_start=True
+    )
+    repeat = asyncio.create_task(cast(Any, take(token(data_dir), SUCCEEDED)), eager_start=True)
+    try:
+        await asyncio.sleep(0.05)
+        assert not first.done() and not repeat.done()
+    finally:
+        go.set()
+    assert await first
+    # The broker's copy can go only if a restart would know the callback without it.
+    assert await repeat is not fails
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_broker_keeps_what_cannot_be_read_while_its_token_is_waited_for(
+    data_dir: Path,
+) -> None:
+    # Clearing the topic could take a corrected message out before it is sent on.
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks)
+    assert not await take(token(data_dir), b"not json")
+    assert await take(token(data_dir), SUCCEEDED)
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_save_given_up_on_still_ends_before_the_next_one_starts(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    callbacks = callbacks_in(data_dir)
+    await answered(callbacks, DLV)
+    await answered(callbacks, OTHER)
+    go = threading.Event()
+    written: list[int] = []
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        if not written:
+            written.append(-1)
+            assert go.wait(5)
+        written.append(len(json.loads(text)["records"]))
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    # As when the link to the broker is lost and what it was taking is not waited for.
+    first = asyncio.create_task(
+        cast(Any, callbacks.receive(token(data_dir, DLV), "succeeded", None)), eager_start=True
+    )
+    await asyncio.sleep(0.05)
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    second = asyncio.create_task(
+        cast(Any, callbacks.receive(token(data_dir, OTHER), "succeeded", None)), eager_start=True
+    )
+    try:
+        await asyncio.sleep(0.05)
+        assert written == [-1]
+    finally:
+        go.set()
+    assert await second
+    await callbacks.aclose()
+    # The older picture went first, so it is not what a restart reads.
+    assert written == [-1, 1, 0]
+    assert json.loads((data_dir / "callbacks.json").read_text(encoding="utf-8"))["records"] == []

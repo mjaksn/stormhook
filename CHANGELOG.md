@@ -14,6 +14,57 @@ says how.
   broker's login from Home Assistant, and takes in the settings of a stormhook that runs
   in Docker. It needs Home Assistant 2026.12 or later on a 64-bit machine, with its
   Supervisor at 2026.10.4 or later.
+- An automation can call back over MQTT. With a broker set, a payload's
+  `delivery.callback` has an `mqtt_topic` beside its `url`, and a message there counts as
+  the `POST` does. Both blueprints use it when it is there, so Home Assistant needs no
+  `rest_command` for them. Import them again to have that: **Blueprints**, then
+  **Re-import blueprint**. Without a broker nothing changes. With a callback address set
+  as well, the topic is left out once stormhook has not been able to listen to the broker
+  for two minutes, so that the address is used, which does need the `rest_command`.
+- Buttons on the targets page that open Home Assistant's import page for each blueprint.
+- The targets page says beside each URL that it has to end in the automation's Webhook ID,
+  with an example.
+- An NWS alerts trigger's form has a list of the NWS event names to search and tick, in
+  place of a box to type them in. A name that is not in the list can still be typed. What
+  is saved does not change.
+- A trigger's form can add a new target, and saves the two together.
+- A button beside each target's URL that makes a long random Webhook ID, fills in the URL
+  and copies the ID, to paste into the automation. A URL can still be typed.
+- A saved target's Webhook ID can be shown again to copy, on a press of a button.
+- The targets page and the triggers page say first what a target and a trigger are.
+- The status page lists the first steps in order, from the location to a first test, and marks
+  those that are done. The list goes once all of them are.
+- The phone alerts blueprint can send to notify groups, both those made as helpers and
+  those in `configuration.yaml`, with or without phones picked beside them. Automations
+  made from it stay as they are.
+
+### Changed
+
+- The blueprints say what **stormhook's own address** is for, when to fill it in and what
+  with.
+- The settings pages no longer ask for an id. A target needs only a name, and its id is not
+  shown. A trigger's id is made from its name, so "Tornado alert" is `tornado-alert`, and the
+  pages show it to copy into a blueprint or an automation. For that, a trigger's name can have
+  only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
+  you have keep their ids, so automations, sensors and the history go on as they were, and a
+  `config.toml` written by hand is read as before. A trigger with another kind of name works
+  as it did, and keeps it until you rename it. The status page and the failure email name
+  both by their names.
+- On the settings page the failure email, MQTT and the callbacks, units and staleness are each
+  closed until you open them, and say whether they are set.
+- The form to add a target is closed until you open it. It shows the button that makes the
+  Webhook ID and the URL, and the box for the URL only when you ask to type one, unless
+  stormhook does not know Home Assistant's address yet. A trigger's form says that a new
+  target takes the place of the one it has.
+- In the phone alerts blueprint, your own actions for when the weather starts no longer wait
+  for the phones, and are done even if one is missed.
+- A trigger is deleted from the list of triggers, after a question, and no longer from its own
+  page. A target is deleted after a question too.
+- **Expect a callback** on a trigger's form is now **Tell me if the automation does not confirm
+  that it ran**. It does what it did.
+- `callbacks.base_url` is no longer required for a trigger that expects a callback while
+  an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
+  such a configuration, so set the address again before going back to it.
 
 ## 0.2.0 - 2026-12-27
 

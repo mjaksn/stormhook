@@ -169,7 +169,7 @@ def test_delivery_and_callback_events_name_the_delivery_and_nothing_secret() -> 
     ]
     for event in events:
         assert (
-            "Trigger Tornado warning (tornado-warning) reported started for"
+            "Trigger Tornado warning reported started for"
             " KOUN.TO.W.0042.2026 to target ha-tornado." in event.detail
         )
     assert "failed (HTTP 503)" in events[0].detail

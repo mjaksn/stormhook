@@ -3,8 +3,8 @@
 A test sends the trigger's payload, made up and flagged with ``delivery.test``, to its
 target once, with no retries. A 2xx says only that the receiver answered: Home
 Assistant answers 200 whether or not an automation exists or ran. For a trigger that
-expects a callback, the test carries a callback URL of its own and waits for it, so a
-callback that comes says the automation ran and confirmed it.
+expects a callback, the test carries a callback of its own, a URL or an MQTT topic or
+both, and waits for it, so one that comes says the automation ran and confirmed it.
 
 A test's callback token is random, held in memory only, and good for one call until
 the test's wait ends. It is not a delivery's token, so a test never touches
@@ -24,6 +24,7 @@ from typing import Literal
 
 import httpx2
 
+from stormhook.callbacks import new_token, ways
 from stormhook.clock import stamp
 from stormhook.config import Settings, Trigger
 from stormhook.delivery import DEADLINE_SECONDS, TIMEOUT_SECONDS
@@ -37,6 +38,12 @@ KEEP = 20
 SHOWN_SECONDS = 600.0
 # The longest a test waits for its callback, whatever the configured timeout.
 LONGEST_WAIT_SECONDS = 300
+# With a broker and no callback address, while nothing is polled.
+NO_WAY_BACK = (
+    "The test was not sent. This trigger expects a callback, which would come over the MQTT"
+    " broker, and stormhook listens there only while it polls. Set the location and the"
+    " contact address on the settings page first, or an address receivers call back to."
+)
 
 State = Literal["sending", "waiting", "succeeded", "failed"]
 
@@ -92,9 +99,13 @@ class Probes:
         history: History | None,
         *,
         zone: tzinfo | None = None,
+        listening: bool = False,
     ) -> Probe | None:
         """Start a test of ``trigger``'s target and return it, or None if too many run.
 
+        ``listening`` says that the test may name the MQTT topic to call back on, if a
+        broker is set: nothing takes callbacks there while no source is polled, and see
+        :attr:`stormhook.callbacks.Callbacks.over_mqtt`.
         ``zone`` is the point's time zone, for the made-up item's dates, if known.
         """
         self._prune()
@@ -107,7 +118,7 @@ class Probes:
             target=trigger.target,
         )
         self._probes[probe.id] = probe
-        task = asyncio.create_task(self._run(probe, trigger, settings, history, zone))
+        task = asyncio.create_task(self._run(probe, trigger, settings, history, zone, listening))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return probe
@@ -185,9 +196,10 @@ class Probes:
         settings: Settings,
         history: History | None,
         zone: tzinfo | None,
+        listening: bool,
     ) -> None:
         try:
-            await self._send(probe, trigger, settings, zone)
+            await self._send(probe, trigger, settings, zone, listening)
         except asyncio.CancelledError:
             self._finish(probe, "failed", "The test was stopped: stormhook started again.")
             raise
@@ -211,22 +223,35 @@ class Probes:
                 )
 
     async def _send(
-        self, probe: Probe, trigger: Trigger, settings: Settings, zone: tzinfo | None
+        self,
+        probe: Probe,
+        trigger: Trigger,
+        settings: Settings,
+        zone: tzinfo | None,
+        listening: bool,
     ) -> None:
         url = settings.target_url(trigger.target)
         if url is None:
             self._finish(probe, "failed", "The target has no URL.")
             return
         now = self._clock()
-        base = settings.config.callbacks.base_url
+        broker = settings.config.mqtt if listening else None
         wait = min(settings.config.callbacks.timeout_seconds, LONGEST_WAIT_SECONDS)
         callback = None
-        if trigger.expect_callback and base is not None:
-            probe.token = secrets.token_urlsafe(32)
-            callback = {
-                "url": f"{base.rstrip('/')}/callbacks/{probe.token}",
-                "expires_at": stamp(now + timedelta(seconds=wait)),
-            }
+        if trigger.expect_callback:
+            token = new_token()
+            callback = ways(
+                token,
+                stamp(now + timedelta(seconds=wait)),
+                base_url=settings.config.callbacks.base_url,
+                mqtt_topic=broker.callbacks if broker is not None else None,
+            )
+            if callback is None:
+                # Sent without one, the receiver's answer alone would pass for a
+                # callback, which this trigger is there to tell apart.
+                self._finish(probe, "failed", NO_WAY_BACK)
+                return
+            probe.token = token
         payload = sample_payload(trigger, settings, now, callback, zone=zone)
         client = self._client or httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
         try:
@@ -281,5 +306,5 @@ class Probes:
                 probe,
                 "failed",
                 f"No callback within {wait} seconds. Check that the automation's last "
-                "action calls the callback URL.",
+                "action calls back, by MQTT or to the callback URL.",
             )

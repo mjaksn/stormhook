@@ -23,7 +23,8 @@ polls NWS alerts for the point, waiting 30 seconds after each request
 (`stormhook/poller.py`), tracks each alert across its updates, and sends each transition
 an `nws.alerts` trigger reports to its target as the documented payload
 (`stormhook/delivery.py`). A trigger that expects a callback has its deliveries carry a
-callback URL, and `POST /callbacks/{token}` takes the call (`stormhook/callbacks.py`).
+callback URL, and `POST /callbacks/{token}` takes the call (`stormhook/callbacks.py`);
+with an MQTT broker set they carry a topic too, and a message there does the same.
 If email is set up, it emails the owner when NWS alerts go stale and again when they are
 current, and when a callback is missed or reports a failure or a callback-expecting
 trigger's delivery fails (`stormhook/mail.py`); `stormhook --test-email`, or **Send a
@@ -86,10 +87,12 @@ on and the items it is on for, plus its own health as `/health` has it (the stal
 and the counts of failures), as sensors Home Assistant finds by MQTT discovery. That is a
 view of what the triggers already hold: it decides nothing, commands nothing, and
 publishes no item a trigger did not start. MQTT is never
-a target, no trigger can choose it, and stormhook takes no command from it. Webhooks stay
+a target and no trigger can choose it. Webhooks stay
 the way to act on the weather, with their retries, callbacks and history, which the
-sensors have none of. A request to publish anything else, or to act on an MQTT message,
-is a request to break this rule; say so.
+sensors have none of. The one message stormhook takes from the broker is a callback for a
+delivery it is waiting on, which says what the same callback says over HTTP and changes
+nothing else. A request to publish anything else, or to act on any other MQTT message, is
+a request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -205,6 +208,34 @@ Two collisions to keep straight:
     `trigger.json`. The token is the whole of the authentication, so it is treated like
     a target URL: never logged, and uvicorn's access log shows its path as
     `/callbacks/[redacted]`.
+  - With an MQTT broker set, the delivery also carries a topic that ends in the same
+    token, `<topic>/callback/<token>`, and the automation can publish there instead. Home
+    Assistant has an action for that already, so it needs nothing in its
+    `configuration.yaml`, and the blueprints prefer it. The message has to say
+    `{"status": ...}`: an empty one is stormhook clearing the topic. Retained, it waits
+    for a stormhook that is starting again. stormhook takes it first and clears it only
+    once what came of it is saved, so a stop or a full disk in between leaves it for the
+    next start, where a token that is used up is turned away. One that cannot be read stays
+    in the broker while its token is waited for, since clearing it could take out a
+    corrected one that is on its way. No callback waits for the save of another to count. stormhook touches nothing else under that topic but `check`, below.
+    `base_url` is required for a callback only where no broker is set.
+  - Callbacks over MQTT do not depend on the sensors. They are taken as they come, in
+    the order they came, and whether or not the sensors can be published: sensors that do
+    not get through are tried again over the same connection. Nor do the sensors depend on
+    callbacks. The broker has to agree to send them, and since Mosquitto agrees to a topic
+    its access list denies, a message to `<topic>/callback/check`, which is not kept, has
+    to come back too. That is looked at every minute, since a login can lose its access
+    while it is connected. If either fails, the log and the status page say so, the sensors
+    go on, and the broker is asked again a minute later.
+  - Where a URL is set too, the topic is left out of a delivery once stormhook has not
+    been able to listen to the broker for two minutes. The blueprints prefer the topic,
+    and a callback published where nobody listens is lost. With no URL the topic always
+    goes, since the broker keeps the callback until stormhook is back. A test from the
+    UI follows the same rule, and is not sent where there is no way back at all.
+  - The blueprints publish only to a topic of that shape, and so do the examples in the
+    documents. A webhook's caller could otherwise have Home Assistant publish anywhere
+    on its broker. The shape of a token is written once, in `stormhook/callbacks.py`,
+    and `tests/test_blueprints.py` holds the blueprints and the documents to it.
   - Every delivery the trigger makes expects one, its started, updated and ended
     transitions alike, while the trigger is enabled and reports to that target. The
     `ended` it sends when it is disabled or pointed elsewhere expects none, since the
@@ -237,7 +268,7 @@ Two collisions to keep straight:
     Within a run every deadline counts on the monotonic clock, so NTP putting the clock
     right moves none of them.
   - The receiver has to be able to reach stormhook's callback endpoint, which is the
-    service's one inbound surface besides its own UI and health check.
+    service's one inbound surface besides its own UI and health check, or its broker.
 - **The failure email covers three things**: a callback that was missed or reported a
   failure, a delivery to a callback-expecting trigger's target that could not be made
   after its retries (refused, timed out or an error status), and a source that has not
@@ -298,6 +329,8 @@ Two collisions to keep straight:
   alert's `ended` is queued, or when its alert is over and the trigger reports no
   `ended`. One that may have arrived is sent again before its `ended`. If the save
   before a request fails too, a restart may then drop a `started` that did arrive.
+  Since it goes by id, a target added from the pages never gets the id of a deleted one
+  that something is still owed to.
 - **A trigger reports an alert from when it first matches it.** A trigger added, enabled
   or pointed at another target while a matching alert is in force sends `started` for it
   at the next poll. It sends `ended` only for an alert it started, to the target it
@@ -342,13 +375,17 @@ Two collisions to keep straight:
   one message. A trigger is on while it has an item it started, whichever transitions it
   reports. An alert's `description` and `instruction` are left out, since Home
   Assistant's recorder drops details over 16 KB.
-- **A broker that is down delays nothing.** The publisher only reads what the pollers
-  hold, every two seconds, so no poll or delivery waits for it. It retries by itself, the
-  failure is logged once and shown on the status page and in `/health` as
-  `mqtt_connected`, and neither the status nor the failure email changes with it: the
-  sensors show it themselves, as unavailable. The MQTT client id is fixed for each topic,
-  so a new connection ends a dead one at once, and two copies on one broker need
-  different topics.
+- **A broker that is down delays nothing**, but for one wait at a start. The publisher
+  only reads what the pollers hold, every two seconds, so no poll or delivery waits for
+  it. The exception: a source with a callback still due from before the start, its own or
+  one of a source nothing polls now, gives the broker five seconds at most, before its
+  first poll, to pass on the callbacks it kept, so that a saved delivery whose callback came meanwhile is not sent again. A broker
+  that cannot be reached ends that wait at once. It retries by itself, the failure is
+  logged once and shown on the status page and in `/health` as `mqtt_connected`, and
+  neither the status nor the failure email changes with it: the sensors show it
+  themselves, as unavailable. The MQTT client id is fixed for each topic, so a new
+  connection ends a dead one at once, and two copies on one broker need different
+  topics.
 - **Sensors turned off or moved from the settings page are removed**, not left behind
   unavailable: their retained messages are cleared as stormhook stops to start again.
 - **Target URLs are secrets.** A Home Assistant webhook id is the whole of its
@@ -401,17 +438,21 @@ Two collisions to keep straight:
   no access to Home Assistant's own API, which would be an administrator's: it asks the
   Supervisor for the MQTT broker, when somebody presses the button for it, and nothing
   else. Home Assistant means to replace the token it asks with by a socket only root can
-  open, so nothing but that button may ever depend on it. The app's own health check
+  open, so nothing but that button may ever depend on it. For the same reason the pages do not
+  import a blueprint: a link opens Home Assistant's own page for that, where somebody
+  confirms it. The app's own health check
   replaces the image's and asks only whether the port answers, since a restart for a stale
   source would lose the failure email that reports it. There has to be one: Home
   Assistant waits for a check to pass before it opens the pages, and takes `HEALTHCHECK
   NONE` for one that never does. Settings copied
   from another stormhook are taken in at a start only while nothing is set, without the
   password, the callback address and the MQTT broker, which belong to the other one.
-- **Saved secrets are write-only in the UI.** A target URL shows masked (scheme, host,
-  port and the last four characters of the webhook id) and the SMTP and MQTT passwords
-  not at all.
-  A field can be replaced, never read back in full.
+- **Saved secrets are write-only in the UI, but for a target's Webhook ID.** A target URL
+  shows masked (scheme, host, port and the last four characters of the webhook id) and the
+  SMTP and MQTT passwords not at all. The owner has to be able to paste a Webhook ID into
+  another automation, so a button on the target asks for it: a `POST` with the form's token,
+  by somebody signed in, answered with that one id. No page holds it otherwise, not even in
+  its source, and nothing logs it. Every other secret can be replaced, never read back.
 - **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
   whole, atomically (write a temporary file, then rename). Hand edits work while
   stormhook is stopped, but comments and layout are not kept across a UI save. Every
