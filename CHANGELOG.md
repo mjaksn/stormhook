@@ -36,10 +36,13 @@ says how.
 
 - The blueprints say what **stormhook's own address** is for, when to fill it in and what
   with.
-- The settings pages no longer ask for a target's id, or show it. A new target's id is made
-  from its name, and each target needs a name of its own. Targets you have keep their ids,
+- The settings pages no longer ask for the id of a target or a trigger, or show it. A new
+  one's id is made from its name, and each target and each trigger needs a name of its own.
+  Those you have keep their ids, so automations, sensors and the history go on as they were,
   and a `config.toml` written by hand is read as before. The status page and the failure
-  email name a target by its name.
+  email name both by their names.
+- The blueprints' lists of triggers, **Only these stormhook triggers** and **Ring even on silent
+  for these**, take the triggers' names. The ids you have there still work.
 - `callbacks.base_url` is no longer required for a trigger that expects a callback while
   an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
   such a configuration, so set the address again before going back to it.

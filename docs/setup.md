@@ -201,7 +201,11 @@ listed on the history page.
 Each target is a Home Assistant automation with a webhook trigger. Every request is a
 JSON `POST`, so the automation finds it in `trigger.json`:
 
-- `trigger.json.trigger.id`: which stormhook trigger fired, safe to branch on.
+- `trigger.json.trigger.name`: which stormhook trigger fired, by its name on the triggers page.
+  It changes if you rename the trigger.
+- `trigger.json.trigger.id`: the same trigger by its id, which never changes. stormhook makes it
+  from the first name, such as `tornado-warning`, and the pages do not show it. After a test,
+  the automation's trace in Home Assistant has it.
 - `trigger.json.transition`: `started`, `updated` or `ended`.
 - `trigger.json.item`: what it is about. Its fields depend on `item.source`:
   - `nws.alerts`: `event`, `headline`, `severity`, `ends_at`, `instruction`.
@@ -404,7 +408,8 @@ check it before calling back. stormhook can only take the callback at its word.
 
 ### One automation for several triggers
 
-The example's prep target hears three triggers. Branch on the trigger's id:
+The example's prep target hears three triggers. Branch on the trigger's id, as here, or on
+`trigger.json.trigger.name`:
 
 ```yaml
 automation stormhook prep:

@@ -500,7 +500,7 @@ flowchart TD
     SI -->|"yes"| DATA["Both files as plain data, secrets included"]
     DATA --> CH["Apply the form to one file or both. A trigger's<br/>fields are gathered as text, for the models<br/>to check, a number included"]
     CH --> REF{"Refused by the page's own rule?"}
-    REF -->|"an id already used, one that no longer<br/>exists, a target a trigger still uses,<br/>a new target with no URL, or the SMTP<br/>or MQTT password not entered again"| X400
+    REF -->|"a name another has, one that no longer<br/>exists, a target a trigger still uses,<br/>a new target with no URL, or the SMTP<br/>or MQTT password not entered again"| X400
     REF -->|"no"| VAL{"Accepted by the models that load<br/>config.toml and secrets.toml?"}
     VAL -->|"no"| X400["400: the form again with what was typed<br/>kept, never a password or a URL; each<br/>problem named by its setting, never by<br/>the value given, which may be a secret"]
     VAL -->|"yes"| SAVE["config.save() on a thread, off the event loop:<br/>secrets.toml, then config.toml,<br/>each written to a temporary file, synced and<br/>renamed. URLs for targets no longer configured<br/>are left out; comments and layout are not kept"]
@@ -523,7 +523,7 @@ flowchart TD
         TU["A target URL: its scheme, host and port and<br/>the last four characters, nothing more"]
         SP["The SMTP and MQTT passwords: never, only<br/>a note that one is saved"]
     end
-    TF(["POST /targets: id, name, URL"]) --> TB{"URL field blank?"}
+    TF(["POST /targets: name, URL"]) --> TB{"URL field blank?"}
     TB -->|"no"| TR["The new URL replaces the saved one"]
     TB -->|"yes, and one is saved"| TK["The saved URL is kept"]
     TB -->|"yes, and none is saved"| TX["400: enter a URL"]

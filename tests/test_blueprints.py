@@ -126,6 +126,42 @@ def test_the_title_says_when_it_is_a_test() -> None:
     assert _say("title", "tornado-warning", is_test=True) == "Test: Tornado Warning"
 
 
+def _listed(blueprint: Path, variable: str, listed: list[str], **about: Any) -> bool:
+    """Say whether a trigger is one of those ``listed`` in a blueprint's field."""
+    environment = Environment(undefined=StrictUndefined)
+    known = {"trigger": {"json": {"trigger": about}}, "transition": "started"}
+    named = environment.from_string(_template(blueprint, "named")).render(known)
+    lists = {"trigger_ids": listed, "loud_trigger_ids": listed}
+    template = environment.from_string(_template(blueprint, variable))
+    said = template.render(known | lists | {"named": ast.literal_eval(named.strip())})
+    return bool(ast.literal_eval(said.strip()))
+
+
+@pytest.mark.parametrize("variable", ["for_this", "loud"])
+def test_a_trigger_is_listed_by_its_name_or_its_id(variable: str) -> None:
+    blueprints = BLUEPRINTS if variable == "for_this" else BLUEPRINTS[1:]
+    for blueprint in blueprints:
+        for listed, found in (
+            (["Tornado warning"], True),
+            (["Something else", " tornado Warning "], True),
+            # As the field took it before, and as automations made then still have it.
+            (["tornado-1"], True),
+            (["Tornado"], False),
+            (["Tornado warning at home"], False),
+        ):
+            said = _listed(blueprint, variable, listed, id="tornado-1", name="Tornado warning")
+            assert said is found, (blueprint.name, listed)
+        # A quote in a name is only text.
+        name = """Mom's "big" storms"""
+        assert _listed(blueprint, variable, [name], id="storms", name=name)
+
+
+def test_an_empty_list_is_every_trigger_to_act_on_and_none_to_ring() -> None:
+    for blueprint in BLUEPRINTS:
+        assert _listed(blueprint, "for_this", [], id="tornado", name="Tornado warning")
+    assert not _listed(BLUEPRINTS[1], "loud", [], id="tornado", name="Tornado warning")
+
+
 def _topic(callback: dict[str, Any] | None) -> str:
     environment = Environment(undefined=StrictUndefined)
     environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, value))

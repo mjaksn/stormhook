@@ -401,7 +401,7 @@ async def test_a_failed_callback_is_emailed_with_its_reason_and_the_reason_is_no
         assert (await client.post(f"/callbacks/{token(data_dir)}", content=sent)).status_code == 204
     await poller.aclose()
     (event,) = reported
-    assert event.title == "trigger tornado-warning's automation failed"
+    assert event.title == "trigger Tornado warning's automation failed"
     assert event.detail.endswith(f'It said: "{REASON}"')
     assert "called back late" not in event.detail
     assert "Callback for delivery dlv_invented0000000000000" in caplog.text
@@ -422,7 +422,7 @@ async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir
     await answered(callbacks, DLV)
     await answered(callbacks, OTHER)
     await settle(lambda: callbacks.missed == 2)
-    assert [e.title for e in reported] == ["no callback for trigger tornado-warning"] * 2
+    assert [e.title for e in reported] == ["no callback for trigger Tornado warning"] * 2
     # Saved in the background, after the timer. Waited for before the file is read: on
     # Windows a save cannot replace a file the test has open, as polling it did.
     await callbacks.flush()
@@ -435,7 +435,7 @@ async def test_a_missed_callback_is_emailed_counted_and_then_taken_late(data_dir
         assert posted.status_code == 204
     await poller.aclose()
     late, failed_late = reported[2:]
-    assert late.title == "trigger tornado-warning's automation ran after all"
+    assert late.title == "trigger Tornado warning's automation ran after all"
     assert "called back late to say it failed" in failed_late.detail
     assert callbacks.records == []
 
@@ -502,7 +502,7 @@ async def test_a_callback_between_tries_stops_them(
     # Kept until the poller saves an outbox without its delivery.
     assert [r.state for r in callbacks.records] == ["confirmed"]
     assert [e.title for e in reported] == (
-        [] if said == "succeeded" else ["trigger tornado-warning's automation failed"]
+        [] if said == "succeeded" else ["trigger Tornado warning's automation failed"]
     )
     assert "called back, so it is not sent again" in caplog.text
 
@@ -556,11 +556,11 @@ async def test_a_failed_delivery_is_emailed_and_its_callback_still_taken_late(
     sender.add([delivery()])
     await drain(sender)
     (failed,) = reported
-    assert failed.title == "a delivery for trigger tornado-warning failed"
+    assert failed.title == "a delivery for trigger Tornado warning failed"
     assert "The delivery failed (ConnectError)" in failed.detail
     assert states(data_dir) == ["failed"]
     assert await callbacks.receive(token(data_dir), "succeeded", None)
-    assert reported[-1].title == "trigger tornado-warning's automation ran after all"
+    assert reported[-1].title == "trigger Tornado warning's automation ran after all"
     await callbacks.aclose()
 
 
@@ -602,8 +602,8 @@ async def test_an_email_names_an_outlook_without_its_risk(
     await callbacks.aclose()
     await history.aclose()
     assert [e.title for e in reported] == [
-        "a delivery for trigger tornado-warning failed",
-        "trigger tornado-warning's automation ran after all",
+        "a delivery for trigger Tornado warning failed",
+        "trigger Tornado warning's automation ran after all",
     ]
     for event in reported:
         assert f"reported ended for {name} to target" in event.detail
@@ -777,7 +777,7 @@ async def test_a_timeout_that_passed_while_stopped_is_emailed_at_start(data_dir:
     )
     after.start([])
     await settle(lambda: after.missed == 1)
-    assert [e.title for e in reported] == ["no callback for trigger tornado-warning"]
+    assert [e.title for e in reported] == ["no callback for trigger Tornado warning"]
     await after.aclose()
 
 
@@ -832,7 +832,7 @@ async def test_a_callback_taken_before_a_restart_still_stops_the_resend(
         ("waiting", True, 1, ["sending"], []),
         ("failed", True, 25, ["sending"], []),
         # Missed while down, too long ago to take late: still emailed once.
-        ("waiting", False, 25, [], ["no callback for trigger tornado-warning"]),
+        ("waiting", False, 25, [], ["no callback for trigger Tornado warning"]),
         # Already emailed as missed, and the late window is over.
         ("missed", False, 25, [], []),
     ],

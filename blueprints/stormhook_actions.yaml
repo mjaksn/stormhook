@@ -46,8 +46,10 @@ blueprint:
     trigger_ids:
       name: Only these stormhook triggers
       description: >-
-        The IDs of the triggers to act on. Leave empty for every trigger that uses the
-        webhook. For one that is not listed nothing runs, and stormhook is not called back.
+        The names of the triggers to act on, as stormhook's Triggers page has them. Leave
+        empty for every trigger that uses the webhook. For one that is not listed nothing
+        runs, and stormhook is not called back. If you rename a trigger there, change its
+        name here too. A trigger's ID, which this field took before, still works.
       default: []
       selector:
         text:
@@ -121,6 +123,12 @@ triggers:
 
 variables:
   trigger_ids: !input trigger_ids
+  # What a list of triggers can call this one: its ID, or its name in any case.
+  named: >-
+    {{ [trigger.json.trigger.id, trigger.json.trigger.name | trim | lower] }}
+  for_this: >-
+    {{ trigger_ids | length == 0
+    or trigger_ids | map('trim') | map('lower') | select('in', named) | list | length > 0 }}
   run_on_test: !input run_on_test
   stormhook_url: !input stormhook_url
   item: "{{ trigger.json.item }}"
@@ -162,7 +170,7 @@ variables:
     {% else %}{{ trigger.json.trigger.name }}{% endif %}
 
 conditions:
-  - "{{ trigger_ids | length == 0 or trigger.json.trigger.id in trigger_ids }}"
+  - "{{ for_this }}"
 
 actions:
   - choose:

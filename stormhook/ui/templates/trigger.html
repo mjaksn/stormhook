@@ -6,15 +6,13 @@
 <form method="post" action="{{ root }}/triggers" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="kind" value="{{ kind }}">
-  {% if new %}
-  <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" value="{{ v.id or '' }}" placeholder="tornado-warning" required></label>
-  <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
-  {% else %}
+  {% if not new %}
   <input type="hidden" name="id" value="{{ v.id }}">
   <input type="hidden" name="existing" value="1">
-  <p class="muted">Id {{ v.id }} · {{ kinds[kind] }}</p>
+  <p class="muted">{{ kinds[kind] }}</p>
   {% endif %}
-  <label>Name <input name="name" value="{{ v.name or '' }}" required></label>
+  <label>Name <input name="name" value="{{ v.name or '' }}" placeholder="Tornado warning" aria-describedby="name-hint" required></label>
+  <p class="hint" id="name-hint">Your own words for it, different from every other trigger's name.{% if not new %} If an automation in Home Assistant lists this trigger by name, put the new name there too.{% endif %}</p>
   <label class="check"><input type="checkbox" name="enabled" value="1" {% if v.enabled %}checked{% endif %}> On</label>
 
   <fieldset>

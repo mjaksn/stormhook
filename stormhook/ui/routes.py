@@ -869,8 +869,8 @@ async def save_target(request: Request) -> Response:
         targets = data.setdefault("targets", [])
         known = [Target.model_validate(t) for t in targets]
         if not form.get("existing"):
-            forms.distinct_name(name, known)
-            target_id = forms.target_id(name, {t.id for t in known})
+            forms.distinct_name(name, known, "target")
+            target_id = forms.made_id(name, {t.id for t in known}, "target")
             targets.append({"id": target_id, "name": name})
             return
         target_id = form.get("id", "").strip()
@@ -878,7 +878,7 @@ async def save_target(request: Request) -> Response:
             if target["id"] == target_id:
                 # A name it has already can stay, whatever a file written by hand holds.
                 if name != target["name"]:
-                    forms.distinct_name(name, [t for t in known if t.id != target_id])
+                    forms.distinct_name(name, [t for t in known if t.id != target_id], "target")
                 target["name"] = name
                 return
         raise forms.FormError(["That target no longer exists."])
@@ -902,9 +902,10 @@ async def delete_target(request: Request, target_id: str) -> Response:
 
     def change(form: dict[str, Any], data: dict[str, Any]) -> None:
         users = [t["name"] for t in data.get("triggers", []) if t["target"] == target_id]
+        name = next((t["name"] for t in data.get("targets", []) if t["id"] == target_id), "")
         if users:
             raise forms.FormError(
-                [f"Target {target_id} is used by {', '.join(users)}. Change or remove those first."]
+                [f"Target {name} is used by {', '.join(users)}. Change or remove those first."]
             )
         data["targets"] = [t for t in data.get("targets", []) if t["id"] != target_id]
 
@@ -1029,20 +1030,32 @@ async def edit_trigger(request: Request, trigger_id: str) -> Response:
 async def save_trigger(request: Request) -> Response:
     """Add a trigger, or replace one with what its form says.
 
+    A new trigger's id is made from its name, and stays when the name is changed.
     The form can add a target too, for this trigger. Both are saved at once, so neither
     is ever there without the other.
     """
     form = await _form(request)
     kind = form.get("kind", "")
     new = not form.get("existing")
-    trigger_id = form.get("id", "").strip()
+    name = form.get("name", "").strip()
     async with _ui(request).saving:
         settings = await _load(request)
         _signed_in_or_403(request, settings)
         data = forms.config_data(settings.config)
         secrets = forms.secrets_data(settings.secrets)
         triggers = data.setdefault("triggers", [])
+        known = settings.config.triggers
+        if new:
+            trigger_id = forms.made_id(name, {t.id for t in known}, "trigger")
+        else:
+            trigger_id = form.get("id", "").strip()
+        before = next((t for t in known if t.id == trigger_id), None)
         try:
+            if not new and before is None:
+                raise forms.FormError(["That trigger no longer exists."])
+            # A name it has already can stay, whatever a file written by hand holds.
+            if before is None or name != before.name:
+                forms.distinct_name(name, [t for t in known if t is not before], "trigger")
             target = forms.new_target(form, settings.config.targets)
             if target is not None:
                 data.setdefault("targets", []).append({"id": target.id, "name": target.name})
@@ -1051,10 +1064,6 @@ async def save_trigger(request: Request) -> Response:
             if target is not None:
                 fields["target"] = target.id
             index = next((i for i, t in enumerate(triggers) if t["id"] == trigger_id), None)
-            if new and index is not None:
-                raise forms.FormError([f"id: {trigger_id} is already used by another trigger"])
-            if not new and index is None:
-                raise forms.FormError([f"Trigger {trigger_id} no longer exists."])
             if index is None:
                 triggers.append(fields)
             else:

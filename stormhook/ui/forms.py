@@ -147,14 +147,16 @@ class NewTarget:
     url: str
 
 
-def target_id(name: str, taken: Container[str]) -> str:
-    """Make a new target's id from its name: one the files can use that is not ``taken``.
+def made_id(name: str, taken: Container[str], kind: str) -> str:
+    """Make a new target's or trigger's id from its name, one not ``taken``.
+
+    A name with no letter or digit an id can have gives ``kind``.
 
     Nobody types it, and a new name leaves it as it is, so it only has to be told apart.
     """
     plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
     # Short enough to leave room for a number within the 63 characters an id can have.
-    start = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:50].strip("-") or "target"
+    start = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:50].strip("-") or kind
     made, number = start, 1
     while made in taken:
         number += 1
@@ -162,16 +164,16 @@ def target_id(name: str, taken: Container[str]) -> str:
     return made
 
 
-def distinct_name(name: str, others: Iterable[config.Target]) -> None:
+def distinct_name(name: str, others: Iterable[config.Target | Trigger], kind: str) -> None:
     """Raise :class:`FormError` if one of ``others`` has ``name``, ignoring case.
 
-    Only the pages ask this. A file written by hand may hold two targets of one name,
+    Only the pages ask this. A file written by hand may hold two of one name,
     and still loads.
     """
     for other in others:
         if other.name.casefold() == name.casefold():
             raise FormError(
-                [f"Another target is already called {other.name}. Give this one its own name."]
+                [f"Another {kind} is already called {other.name}. Give this one its own name."]
             )
 
 
@@ -188,8 +190,8 @@ def new_target(form: Mapping[str, Any], targets: Sequence[config.Target]) -> New
         raise FormError(["The new target needs a name."])
     if not url:
         raise FormError(["The new target needs a URL."])
-    distinct_name(name, targets)
-    return NewTarget(target_id(name, {t.id for t in targets}), name, url)
+    distinct_name(name, targets, "target")
+    return NewTarget(made_id(name, {t.id for t in targets}, "target"), name, url)
 
 
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:

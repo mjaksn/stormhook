@@ -607,7 +607,7 @@ async def test_adding_and_renaming_a_target(
     ],
 )
 def test_a_targets_id_is_made_from_its_name(name: str, taken: set[str], made: str) -> None:
-    assert forms.target_id(name, taken) == made
+    assert forms.made_id(name, taken, "target") == made
     config.Target(id=made, name=name)
 
 
@@ -740,11 +740,12 @@ async def test_a_new_target_needs_a_url_and_a_used_one_cannot_be_removed(
 
 
 def trigger_form(token: str, kind: str, trigger_id: str, **fields: str) -> dict[str, str]:
+    """Return a trigger's form. A new trigger gets ``trigger_id`` as its id from its name."""
     return {
         "csrf": token,
         "kind": kind,
-        "id": trigger_id,
-        "name": f"Trigger {trigger_id}",
+        "name": trigger_id.replace("-", " ").capitalize(),
+        **({"id": trigger_id} if "existing" in fields else {}),
         "enabled": "1",
         "target": "ha",
         "report_started": "1",
@@ -807,7 +808,7 @@ async def test_a_mistake_beside_a_new_target_saves_nothing_and_keeps_the_rest(
     assert any(problem in html.unescape(p) for p in problems_in(response)), problems_in(response)
     assert saved(data_dir) == before
     page = response.text
-    assert 'value="Trigger two"' in page
+    assert 'value="Two"' in page
     assert ticked(page) == ([fields["events"]] if fields["events"] else [])
     # The part of the form that holds the new target is open, with what was typed but
     # its URL, which no page shows again.
@@ -887,7 +888,7 @@ async def test_saved_event_names_come_back_ticked_as_they_were_spelled(
     # Not offered again in the list's own spelling, which would save it twice.
     assert "Flood Watch" not in offered(page)
 
-    form |= {"existing": "1", "events": ticked(page)}
+    form |= {"id": "kept", "existing": "1", "events": ticked(page)}
     assert (await client.post("/triggers", data=form)).status_code == 200
     trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "kept")
     assert trigger["events"] == names
@@ -1009,13 +1010,78 @@ async def test_a_trigger_the_loader_would_refuse_is_shown_again_with_why(
 
 
 @pytest.mark.anyio
-async def test_a_new_trigger_cannot_take_an_id_in_use(
+async def test_no_page_asks_for_a_triggers_id_or_shows_it(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
+    client, _, _ = session
+    new = (await client.get("/triggers/new")).text
+    assert 'name="id"' not in new
+    page = (await client.get("/triggers/tornado/edit")).text
+    assert '<input type="hidden" name="id" value="tornado">' in page
+    assert "Id tornado" not in page
+    # A blueprint can list triggers by name, so a new name has to go there too.
+    assert "Home Assistant" in page and "new name" in page
+
+
+@pytest.mark.anyio
+async def test_a_new_triggers_id_is_made_from_its_name_and_stays(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
     client, token, _ = session
-    response = await client.post("/triggers", data=trigger_form(token, "spc.md", "tornado"))
-    assert response.status_code == 400
-    assert any("already used" in p for p in problems_in(response))
+
+    async def save(name: str, **fields: str) -> dict[str, str]:
+        form = trigger_form(token, "spc.md", "any", **fields) | {"name": name}
+        response = await client.post("/triggers", data=form)
+        assert response.status_code == 200, problems_in(response)
+        return {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
+
+    # An id in the form of a new trigger is nobody's to choose.
+    assert (await save("Night storms", id="tornado"))["night-storms"] == "Night storms"
+    # One already taken is told apart by a number.
+    names = await save("Tornado")
+    assert names["tornado"] == "Tornado warning"
+    assert names["tornado-2"] == "Tornado"
+    renamed = trigger_form(token, "spc.md", "night-storms", existing="1") | {"name": "Late storms"}
+    assert (await client.post("/triggers", data=renamed)).status_code == 200
+    assert {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]} == {
+        **names,
+        "night-storms": "Late storms",
+    }
+
+
+@pytest.mark.anyio
+async def test_a_trigger_needs_a_name_no_other_trigger_has(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    new = trigger_form(token, "spc.md", "any") | {"name": " tornado WARNING "}
+    renamed = trigger_form(token, "spc.md", "enhanced", existing="1") | {"name": "Tornado warning"}
+    for form in (new, renamed):
+        response = await client.post("/triggers", data=form)
+        assert response.status_code == 400
+        assert problems_in(response) == [
+            "Another trigger is already called Tornado warning. Give this one its own name."
+        ]
+    assert saved(data_dir) == before
+
+
+@pytest.mark.anyio
+async def test_triggers_that_share_a_name_already_load_and_can_be_changed(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
+    for trigger in written["triggers"]:
+        trigger["name"] = "The same"
+    (data_dir / config.CONFIG_FILE).write_text(tomli_w.dumps(written), encoding="utf-8")
+    config.load(data_dir)
+    form = trigger_form(token, "spc.md", "tornado", existing="1") | {"name": "The same"}
+    assert (await client.post("/triggers", data=form)).status_code == 200
+    form["name"] = "Its own"
+    assert (await client.post("/triggers", data=form)).status_code == 200
+    names = {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
+    assert names == {"tornado": "Its own", "enhanced": "The same"}
 
 
 @pytest.mark.anyio
