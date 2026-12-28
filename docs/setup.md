@@ -284,8 +284,8 @@ Phone alerts takes both kinds of notify group, with or without phones picked bes
   name, such as `notify.my_devices`. Home Assistant does not say who is in it, so a phone
   that you also picked is alerted twice. Nor does it say when a member was missed: it only
   writes that in its log, and the callback goes out if the group exists. A name that is
-  not such a group stops the automation there, after the phones it could send to: your
-  own actions do not run and stormhook gets no callback. Send a test after adding one.
+  not such a group is not sent to, nor are the groups after it, and stormhook gets no
+  callback. The phones and your own actions go ahead. Send a test after adding one.
 
 #### The callback
 

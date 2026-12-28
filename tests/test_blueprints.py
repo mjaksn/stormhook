@@ -225,7 +225,7 @@ def _phone(template: str, **known: Any) -> Any:
 def _missed(sent: list[str], **chosen: Any) -> bool:
     """Say whether the callback is held back once these phones were sent to."""
     source = BLUEPRINTS[1].read_text(encoding="utf-8")
-    found = re.search(r"if a phone was missed\n    if: >-\n((?:      .*\n)+)", source)
+    found = re.search(r"if a phone was missed\n +if: >-\n((?: {14}.*\n)+)", source)
     assert found
     known = {"picked": [], "grouped": [], "yaml_groups": []} | chosen
     # Each phone once, as the blueprint has them.
@@ -278,7 +278,7 @@ def test_a_group_from_configuration_yaml_can_be_typed_in_any_usual_way() -> None
         (["ann_phone"], {"picked": ["d-ann"], "grouped": [["d-ann-2"]]}, True),
         (["ann_phone"], {"picked": ["d-ann", "d-ann-2"]}, True),
         (["ann_phone", "bo_phone"], {"grouped": [["d-ann", "d-bo"], ["d-ann-2", "d-bo"]]}, False),
-        # Getting this far says that the action was there.
+        # Groups from configuration.yaml are sent to beside this, and say so themselves.
         ([], {"yaml_groups": ["my_devices"]}, False),
         ([], {"picked": ["d-ann"], "yaml_groups": ["my_devices"]}, True),
     ],
@@ -300,3 +300,18 @@ def test_a_callback_s_topic_is_checked_by_the_token_s_own_shape() -> None:
         assert shape in guide, name
         # Never straight from the request: its caller could name any topic on the broker.
         assert 'topic: "{{ trigger.json' not in guide, name
+
+
+def test_a_group_that_is_not_there_keeps_nothing_else_from_being_done() -> None:
+    # Home Assistant ends a sequence at an action it does not know, but not the one beside it.
+    actions = BLUEPRINTS[1].read_text(encoding="utf-8").partition("\nactions:\n")[2]
+    before, found, after = actions.partition("  - parallel:\n")
+    assert found
+    assert "yaml_groups" not in before
+    groups, rest = after.partition("      - alias: The rest\n")[::2]
+    assert 'for_each: "{{ yaml_groups }}"' in groups
+    assert "!input also_started" in rest and "The phones without a notify entity" in rest
+    # What was sent to is known only inside its own branch.
+    branch, last = rest.partition("\n  # Last, so that")[::2]
+    assert "Stop before the callback if a phone was missed" in branch
+    assert "Call stormhook back" in last
