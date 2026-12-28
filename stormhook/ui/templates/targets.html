@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Targets{% endblock %}
-{% from "_url_hint.html" import url_hint, webhook_id with context %}
+{% from "_url_hint.html" import url_box with context %}
 {% block main %}
+{% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+{% set adding = form is defined and form and not form.existing %}
 <h1>Targets</h1>
 <p class="intro">A target is where a trigger sends its news: the webhook of an automation, usually in Home Assistant. Several triggers can share one target.</p>
-<details id="add-target"{% if form is defined and form and not form.existing %} open{% endif %}>
+<details id="add-target"{% if adding %} open{% endif %}>
   <summary class="button">Add a target</summary>
   <form method="post" action="{{ root }}/targets" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
+    <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if adding else '' }}" required></label>
     <p class="hint">Your own words for it, different from every other target's name.</p>
-    <label>URL <input name="url" id="new-url" autocomplete="off" aria-describedby="url-to-add" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id" required></label>
-    {{ webhook_id("new-url") }}
-    {{ url_hint("url-to-add") }}
+    {{ url_box("new-url", "url", "URL", "url-to-add", example, required=true, lost=adding and lost_url) }}
     <button type="submit">Add the target</button>
   </form>
 </details>
@@ -35,18 +35,24 @@
       <input type="hidden" name="id" value="{{ t.id }}">
       <input type="hidden" name="existing" value="1">
       <label>Name <input name="name" value="{{ form.name if wrong else t.name }}" required></label>
-      <label>New URL <input name="url" id="new-url-of-{{ t.id }}" autocomplete="off" aria-describedby="url-of-{{ t.id }}" placeholder="{{ 'Leave blank to keep the saved one' if t.url else 'None saved; enter one' }}"></label>
-      {{ webhook_id("new-url-of-" ~ t.id) }}
-      {{ url_hint("url-of-" ~ t.id) }}
+      {% if t.url %}<p class="hint">Its URL stays as it is, unless you make a new Webhook ID or type a new URL.</p>{% endif %}
+      {{ url_box("new-url-of-" ~ t.id, "url", "New URL", "url-of-" ~ t.id, "Leave blank to keep the saved one" if t.url else example, shown=not t.url, lost=wrong and lost_url) }}
       <button type="submit">Save</button>
     </form>
-    {% if not t.used_by %}
-    <form method="post" action="{{ root }}/targets/{{ t.id }}/delete">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit" class="danger">Remove {{ t.name }}</button>
-    </form>
-    {% endif %}
+    {% if t.used_by %}<p class="hint">To delete this target, first give its triggers another one.</p>{% endif %}
   </details>
+  {% if not t.used_by %}
+  <button type="button" class="danger" data-open="delete-{{ t.id }}" hidden>Delete</button>
+  <dialog id="delete-{{ t.id }}" class="ask" aria-labelledby="delete-{{ t.id }}-title">
+    <h2 id="delete-{{ t.id }}-title">Delete the target {{ t.name }}?</h2>
+    <p>This cannot be undone: its URL is deleted with it. The automation it calls stays in Home Assistant.</p>
+    <form method="post" action="{{ root }}/targets/{{ t.id }}/delete" class="actions">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="button" class="secondary" data-close autofocus>Keep it</button>
+      <button type="submit" class="danger">Delete it</button>
+    </form>
+  </dialog>
+  {% endif %}
 </section>
 {% else %}
 <p>No targets yet. Add one, then make the automation it calls.</p>
@@ -74,5 +80,6 @@
   {% endif %}
 </details>
 <script src="{{ root }}/static/copy.js" defer></script>
+<script src="{{ root }}/static/dialog.js" defer></script>
 <script src="{{ root }}/static/webhook_id.js" defer></script>
 {% endblock %}

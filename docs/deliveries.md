@@ -483,7 +483,7 @@ flowchart TD
 
 The settings page sets the location and contact address, the failure email, the MQTT
 broker, the callbacks, the units and the staleness limits; the targets page adds, renames and
-removes webhooks; the triggers page adds, edits, turns on and off and removes triggers.
+deletes webhooks; the triggers page adds, edits, turns on and off and deletes triggers.
 Every form is checked by the same models that load the files, so the page cannot save
 what the loader would refuse, and a save starts everything again in the same process.
 

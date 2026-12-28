@@ -27,6 +27,7 @@ from starlette.types import Message
 
 from stormhook import __version__, config, mqtt
 from stormhook.config import Settings, Target
+from stormhook.history import History
 from stormhook.home_assistant import SHOWN_UNDER, BrokerUnknownError
 from stormhook.ui import UiContext, auth, events, forms
 from stormhook.ui.latest import latest_line, local_time
@@ -467,6 +468,20 @@ def _sources(ui: UiContext, unit: Literal["F", "C"], now: datetime) -> list[dict
     return sorted(rows, key=lambda row: row["name"])
 
 
+def _first_steps(settings: Settings, history: History) -> dict[str, bool]:
+    """Tell which steps of a first setup are done, for the status page to list the rest.
+
+    Nothing here can see into Home Assistant, so its automation counts as made once
+    anything sent, a test included, has been answered.
+    """
+    return {
+        "location": not settings.polling_problems(),
+        "target": any(settings.target_url(t.id) for t in settings.config.targets),
+        "trigger": bool(settings.config.triggers),
+        "sent": any(e.result == "sent" for e in history.entries),
+    }
+
+
 @router.get("/", response_class=HTMLResponse)
 async def status_page(request: Request) -> Response:
     """Whether stormhook is polling, each source's last good read, and what is missing."""
@@ -494,7 +509,8 @@ async def status_page(request: Request) -> Response:
                 if service is None or service.publisher is None
                 else service.publisher.connected
             ),
-            "missing": settings.problems(),
+            "missing": [p for p in settings.problems() if p not in settings.polling_problems()],
+            "steps": _first_steps(settings, ui.history),
             "triggers": len(settings.config.triggers),
             "enabled": sum(1 for t in settings.config.triggers if t.enabled),
             "targets": len(settings.config.targets),
@@ -539,6 +555,8 @@ async def status_source_data(request: Request, source: str) -> Response:
 
 def _settings_context(settings: Settings, problems: list[str] | None = None) -> dict[str, Any]:
     secrets = settings.secrets
+    # A problem with the callback address is mended there, whichever section was saved.
+    opened = {"general"} if any("callbacks." in p for p in problems or []) else set()
     return {
         "nav": "settings",
         "problems": problems or [],
@@ -548,16 +566,20 @@ def _settings_context(settings: Settings, problems: list[str] | None = None) -> 
         "account": secrets.email,
         "has_password": bool(secrets.email and secrets.email.password),
         "mqtt_login": secrets.mqtt,
+        "opened": opened,
     }
 
 
 @router.get("/settings", response_class=HTMLResponse)
-async def settings_page(request: Request) -> Response:
+async def settings_page(request: Request, open: str = "") -> Response:
     """Location, contact, failure email, MQTT sensors, callbacks, units and staleness limits."""
     settings = await _load(request)
     if (gate := _gate(request, settings)) is not None:
         return gate
-    return _page(request, "settings.html", _settings_context(settings))
+    context = _settings_context(settings)
+    # A link from another page opens the section it is about.
+    context["opened"].add(open)
+    return _page(request, "settings.html", context)
 
 
 async def _change(
@@ -595,8 +617,16 @@ async def _change(
             ctx["form"] = {k: v for k, v in form.items() if k not in ("csrf", "password", "url")}
             # Said, since the box itself says to leave it blank to keep the saved one.
             ctx["retype"] = bool(form.get("password"))
+            ctx["lost_url"] = bool(form.get("url"))
+            if "opened" in ctx:
+                ctx["opened"].add(_settings_section(request))
             return _page(request, page, ctx, status=400)
         return await _save(request, new)
+
+
+def _settings_section(request: Request) -> str:
+    """Name the section of the settings page a form is in: ``mqtt`` for /settings/mqtt."""
+    return request.url.path.partition("/settings/")[2].partition("/")[0]
 
 
 def _number(value: str) -> str | None:
@@ -768,6 +798,7 @@ async def use_home_assistants_broker(request: Request) -> Response:
         found, account = await home_assistant.broker()
     except BrokerUnknownError as e:
         context = _settings_context(await _load(request), [f"mqtt: {e}."])
+        context["opened"].add(_settings_section(request))
         return _page(request, "settings.html", context, status=400)
 
     def broker(form: dict[str, Any], data: dict[str, Any]) -> None:
@@ -916,14 +947,17 @@ async def show_webhook_id(request: Request, target_id: str) -> Response:
 
 @router.post("/targets/{target_id}/delete", response_class=HTMLResponse)
 async def delete_target(request: Request, target_id: str) -> Response:
-    """Remove a target no trigger uses."""
+    """Delete a target no trigger uses."""
 
     def change(form: dict[str, Any], data: dict[str, Any]) -> None:
         users = [t["name"] for t in data.get("triggers", []) if t["target"] == target_id]
         name = next((t["name"] for t in data.get("targets", []) if t["id"] == target_id), "")
         if users:
             raise forms.FormError(
-                [f"Target {name} is used by {', '.join(users)}. Change or remove those first."]
+                [
+                    f"Target {name} is used by {', '.join(users)}."
+                    " Give those another target, or delete them, first."
+                ]
             )
         data["targets"] = [t for t in data.get("targets", []) if t["id"] != target_id]
 
@@ -987,6 +1021,8 @@ def _edit_context(
         "events": events.choices(str(values.get("events") or "")),
         "base_url_set": settings.config.callbacks.base_url is not None,
         "mqtt_set": settings.config.mqtt is not None,
+        "email_set": settings.config.email is not None and settings.secrets.email is not None,
+        "timeout": settings.config.callbacks.timeout_seconds,
     }
 
 

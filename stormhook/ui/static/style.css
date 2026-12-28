@@ -45,6 +45,14 @@ form.inline { display: inline; }
 .copyable { display: flex; flex-wrap: wrap; gap: .25rem .5rem; align-items: center; }
 .copyable input { flex: 1 1 14rem; max-width: 24rem; min-width: 0; }
 summary.button { width: fit-content; }
+details.section { border-top: 1px solid var(--line); padding: .25rem 0; }
+details.section:last-of-type { border-bottom: 1px solid var(--line); }
+section + details.section { margin-top: 1.75rem; }
+details.section[open] { padding-bottom: 1.25rem; }
+details.section h2 { display: inline; }
+.state { color: var(--muted); margin-left: .5rem; overflow-wrap: anywhere; }
+.steps li { margin: .5rem 0; }
+.steps li.done { color: var(--muted); }
 .webhook-id .made { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; margin-top: .5rem; }
 .webhook-id .made .copyable { align-self: stretch; }
 .webhook-id .made p { margin: 0; }

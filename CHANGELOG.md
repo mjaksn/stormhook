@@ -30,6 +30,8 @@ says how.
   and copies the ID, to paste into the automation. A URL can still be typed.
 - A saved target's Webhook ID can be shown again to copy, on a press of a button.
 - The targets page and the triggers page say first what a target and a trigger are.
+- The status page lists the first steps in order, from the location to a first test, and marks
+  those that are done. The list goes once all of them are.
 - The phone alerts blueprint can send to notify groups, both those made as helpers and
   those in `configuration.yaml`, with or without phones picked beside them. Automations
   made from it stay as they are.
@@ -46,10 +48,16 @@ says how.
   `config.toml` written by hand is read as before. A trigger with another kind of name works
   as it did, and is asked for a new one when you next change it. The status page and the
   failure email name both by their names.
-- The form to add a target is closed until you open it, and a trigger's form says that a new
+- On the settings page the failure email, MQTT and the callbacks, units and staleness are each
+  closed until you open them, and say whether they are set.
+- The form to add a target is closed until you open it. It shows the button that makes the
+  Webhook ID and the URL, and the box for the URL only when you ask to type one, unless
+  stormhook does not know Home Assistant's address yet. A trigger's form says that a new
   target takes the place of the one it has.
 - A trigger is deleted from the list of triggers, after a question, and no longer from its own
-  page.
+  page. A target is deleted after a question too.
+- **Expect a callback** on a trigger's form is now **Tell me if the automation does not confirm
+  that it ran**. It does what it did.
 - `callbacks.base_url` is no longer required for a trigger that expects a callback while
   an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
   such a configuration, so set the address again before going back to it.

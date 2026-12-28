@@ -145,7 +145,8 @@ a password is set. The page is plain HTTP, so use it from your own network only;
 reach it from elsewhere, put it behind a reverse proxy that adds TLS.
 
 On the settings page, set the location and contact address first: nothing is polled
-until both are set. Then add a target for each Home Assistant automation on the targets
+until both are set. The status page lists the first steps in order until they are done.
+Then add a target for each Home Assistant automation on the targets
 page, and the triggers that call them on the triggers page. Each trigger has a **Send a
 test** button (see step 5).
 
@@ -242,12 +243,12 @@ https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
 
 Before you make an automation from the blueprint, add a target on stormhook's targets page.
 Give it any name no other target has and press **Make a Webhook ID**, which makes a long
-random ID and fills in the URL. If stormhook does not know your Home Assistant's address yet,
+random ID and the URL with it. If stormhook does not know your Home Assistant's address yet,
 type it at the start of the URL, such as `http://192.0.2.20:8123`. Save the target. Then make
 the automation, and paste the target's ID as its **Webhook ID**: **Show the Webhook ID** on the
 targets page gives it to copy, now or at any time later.
 
-To do it by hand, make up a long random text of letters and digits as the automation's
+To do it by hand, press **Type the URL yourself**, and make up a long random text of letters and digits as the automation's
 **Webhook ID**. The target's URL is Home Assistant's address, then `/api/webhook/`, then that
 same id, character for character. If the Webhook ID in the automation is `your-webhook-id`,
 the URL is `http://192.0.2.20:8123/api/webhook/your-webhook-id`, with your own Home
@@ -293,7 +294,8 @@ through it, and Home Assistant needs nothing else.
 
 Without a broker, the automation calls stormhook over the network:
 
-1. On stormhook's settings page, set **Address receivers call back to**: the address of the
+1. On stormhook's settings page, open **Callbacks, units and staleness** and set **Address
+   receivers call back to**: the address of the
    machine stormhook runs on and its port, such as `http://192.0.2.10:5002`. The Home
    Assistant app fills in its own.
 2. Add this to Home Assistant's `configuration.yaml` once, exactly as it stands, and
@@ -455,7 +457,7 @@ webhooks go out with or without it.
 
 1. In the broker, make a login for stormhook. With the Mosquitto app (add-on), that can
    be a Home Assistant user made for it.
-2. On stormhook's settings page, under **Home Assistant sensors and callbacks (MQTT)**, enter
+2. On stormhook's settings page, open **Home Assistant sensors and callbacks (MQTT)** and enter
    the broker's address and the login. With the Mosquitto app the address is Home
    Assistant's own, and the port is 1883. Save.
 3. In Home Assistant, a device named **stormhook** appears under the MQTT integration,

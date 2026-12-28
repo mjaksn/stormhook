@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import quote
 
 import httpx2
@@ -803,6 +803,63 @@ async def test_each_page_says_first_what_it_is_about(
 
 
 @pytest.mark.anyio
+async def test_the_url_a_target_lost_with_a_mistake_is_said_to_be_gone(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    said = "The URL was not kept."
+    assert said not in (await client.get("/targets")).text
+    form = {"csrf": token, "name": "home assistant", "url": NEW_URL}
+    wrong = (await client.post("/targets", data=form)).text
+    assert wrong.count(said) == 1
+    assert "5678" not in wrong
+    # The box is left to see, as well as the button, for a URL that was typed.
+    assert re.findall(r'data-url="([^"]+)"[^>]* data-shown', wrong) == ["new-url"]
+    # With none typed, none was lost.
+    form = {"csrf": token, "name": "Two", "url": ""}
+    assert said not in (await client.post("/targets", data=form)).text
+
+
+@pytest.mark.anyio
+async def test_a_url_box_is_there_to_type_in_where_the_page_cannot_make_one(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    for path in ("/targets", "/triggers/new", "/triggers/tornado/edit"):
+        page = (await client.get(path)).text
+        for box in re.findall(r'data-url="([^"]+)"', page):
+            # The script hides the box, so without the script it is there.
+            part = re.search(rf'<div class="stack" id="{box}-part">(.*?)</div>', page, re.S)
+            assert part, path
+            assert f'id="{box}"' in part[1] and "your-webhook-id" in part[1]
+        assert page.count("data-by-hand") == page.count('class="webhook-id"')
+
+
+@pytest.mark.anyio
+async def test_a_target_is_deleted_only_after_a_question(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    await client.post("/targets", data={"csrf": token, "name": "Two <b>", "url": NEW_URL})
+    page = (await client.get("/targets")).text
+    (spare,) = [t["id"] for t in saved(data_dir)[0]["targets"] if t["id"] != "ha"]
+    assert re.search(rf'<button type="button"[^>]* data-open="delete-{spare}" hidden>Delete<', page)
+    dialog = re.search(rf'<dialog id="delete-{spare}".*?</dialog>', page, re.S)
+    assert dialog
+    assert "Delete the target Two &lt;b&gt;?" in dialog[0]
+    assert f'action="/targets/{spare}/delete"' in dialog[0]
+    assert '<script src="/static/dialog.js" defer></script>' in page
+    outside = re.sub(r"<dialog.*?</dialog>", "", page, flags=re.S)
+    assert "/delete" not in outside
+    assert "Remove" not in page
+    # One in use says why it has no such button.
+    assert 'data-open="delete-ha"' not in page
+    assert "To delete this target, first give its triggers another one." in page
+    assert (await client.post(f"/targets/{spare}/delete", data={"csrf": token})).status_code == 200
+    assert [t["id"] for t in saved(data_dir)[0]["targets"]] == ["ha"]
+
+
+@pytest.mark.anyio
 async def test_the_only_id_the_pages_ask_for_a_target_is_the_webhook_id(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
@@ -814,7 +871,7 @@ async def test_the_only_id_the_pages_ask_for_a_target_is_the_webhook_id(
 
 
 @pytest.mark.anyio
-async def test_a_new_target_needs_a_url_and_a_used_one_cannot_be_removed(
+async def test_a_new_target_needs_a_url_and_a_used_one_cannot_be_deleted(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
@@ -928,7 +985,7 @@ async def test_a_mistake_beside_a_new_target_saves_nothing_and_keeps_the_rest(
     if name := fields["new_target_name"].strip():
         assert f'value="{name}"' in page
     assert "5678" not in page and "made-up-key" not in page
-    assert ("The URL you typed was not kept" in page) == bool(fields["new_target_url"])
+    assert ("The URL was not kept." in page) == bool(fields["new_target_url"])
 
 
 @pytest.mark.anyio
@@ -1643,10 +1700,10 @@ async def test_a_test_offers_mqtt_only_while_something_listens(
 @pytest.mark.parametrize(
     ("broker", "address", "said"),
     [
-        (True, False, "confirm over MQTT, with nothing to add to Home Assistant"),
-        (True, True, "confirm over MQTT, with nothing to add to Home Assistant"),
+        (True, False, "call back over MQTT, with nothing to add to Home Assistant"),
+        (True, True, "call back over MQTT, with nothing to add to Home Assistant"),
         (False, True, "a <code>rest_command</code> in Home Assistant"),
-        (False, False, "It needs an MQTT broker, or the callback address"),
+        (False, False, '<a href="/settings?open=general#general">callback address</a>'),
     ],
 )
 async def test_a_trigger_s_page_says_how_its_callback_would_come(
@@ -2513,6 +2570,7 @@ def stand_in_service(*sources: Any) -> Any:
         callbacks=SimpleNamespace(missed=0),
         mailer=None,
         publisher=None,
+        history=SimpleNamespace(entries=[]),
     )
 
 
@@ -2684,6 +2742,185 @@ async def test_the_dialog_is_outside_the_refreshing_table(data_dir: Path) -> Non
         script = await client.get("/static/data.js")
         assert script.status_code == 200
         assert "data-link" in script.text
+
+
+# The first steps, on the status page
+
+
+def steps_in(page: str) -> list[tuple[bool, str]]:
+    """Return each first step the page lists: whether it is done, and its words."""
+    found = re.search(r'<ol class="steps">(.*?)</ol>', page, re.S)
+    if not found:
+        return []
+    items = re.findall(r"<li( class=\"done\")?>(.*?)</li>", found[1], re.S)
+    return [(bool(done), " ".join(re.sub(r"<[^>]+>", " ", text).split())) for done, text in items]
+
+
+@pytest.mark.anyio
+async def test_the_status_page_gives_the_first_steps_in_order(tmp_path: Path) -> None:
+    ui = ui_for(tmp_path)
+    async for client, token in signed_in(ui):
+        page = (await client.get("/")).text
+        steps = steps_in(page)
+        assert [done for done, _ in steps] == [False] * 5
+        for (_, text), word in zip(
+            steps, ("location", "target", "automation", "trigger", "test"), strict=True
+        ):
+            assert word in text
+        for path in ("/settings", "/targets", "/triggers"):
+            assert re.search(rf'<ol class="steps">.*?<a href="{path}">.*?</ol>', page, re.S)
+        # Said once: the first step is what these would say.
+        assert "What is missing" not in page
+        assert "Not polling" not in page
+
+        location = {"latitude": "35.0", "longitude": "-97.0", "contact": "me@example.com"}
+        await client.post("/settings/location", data={"csrf": token, **location})
+        await client.post("/targets", data={"csrf": token, "name": "Ha", "url": TARGET_URL})
+        steps = steps_in((await client.get("/")).text)
+        assert [done for done, _ in steps] == [True, True, False, False, False]
+
+        form = trigger_form(token, "nws.alerts", "two", events="Flood Watch")
+        assert (await client.post("/triggers", data=form)).status_code == 200
+        page = (await client.get("/")).text
+        assert [done for done, _ in steps_in(page)] == [True, True, False, True, False]
+        # What the steps do not cover is still said.
+        assert "Email is not set up" in page
+
+        # A test that went through is the last of them, and the list goes.
+        ui.history.add(an_entry("failed"))
+        assert len(steps_in((await client.get("/")).text)) == 5
+        ui.history.add(an_entry("sent"))
+        assert steps_in((await client.get("/")).text) == []
+
+
+def an_entry(result: Literal["sent", "failed"]) -> Entry:
+    return Entry(
+        at=NOW,
+        trigger="two",
+        trigger_name="Two",
+        target="ha",
+        transition="started",
+        about="Flood Watch",
+        outcome="Made up",
+        result=result,
+        test=True,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_stormhook_that_is_set_up_but_lost_its_location_says_so(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, ui = session
+    ui.history.add(an_entry("sent"))
+    steps = steps_in((await client.get("/")).text)
+    assert [done for done, _ in steps] == [False, True, True, True, True]
+
+
+# The settings page's sections
+
+
+def opened(page: str) -> list[str]:
+    return re.findall(r'<details id="([^"]+)"[^>]* open>', page)
+
+
+def state_of(page: str, section: str) -> str:
+    found = re.search(
+        rf'<details id="{section}".*?<span class="state">(.*?)</span>.*?</summary>', page, re.S
+    )
+    assert found, section
+    return found[1]
+
+
+@pytest.mark.anyio
+async def test_the_optional_settings_are_closed_and_say_whether_they_are_set(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    page = (await client.get("/settings")).text
+    assert opened(page) == []
+    assert re.findall(r'<details id="([^"]+)"', page) == ["email", "mqtt", "general"]
+    # Needed before anything works, so it is never closed.
+    assert page.index('name="latitude"') < page.index("<details")
+    assert state_of(page, "email") == "Off"
+    assert state_of(page, "mqtt") == "Off"
+    assert BASE_URL in state_of(page, "general")
+
+    save_email(data_dir)
+    assert (await client.post("/settings/mqtt", data={"csrf": token, **MQTT_FORM})).is_success
+    page = (await client.get("/settings")).text
+    assert state_of(page, "email") == "On, through smtp.example.com"
+    assert state_of(page, "mqtt") == "On, through 192.0.2.30"
+    # A server with no account to send from sends nothing.
+    secrets = tomllib.loads((data_dir / config.SECRETS_FILE).read_text(encoding="utf-8"))
+    del secrets["email"]
+    (data_dir / config.SECRETS_FILE).write_text(tomli_w.dumps(secrets), encoding="utf-8")
+    assert state_of((await client.get("/settings")).text, "email") == "Not finished"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("section", "form"),
+    [
+        ("email", {"smtp_host": "smtp.example.com", "to": "nonsense", "from": "nonsense"}),
+        ("mqtt", {"mqtt_host": "192.0.2.30", "password": "x"}),
+        ("general", {"timeout_seconds": "soon"}),
+    ],
+)
+async def test_a_mistake_in_a_settings_section_leaves_it_open(
+    session: tuple[httpx2.AsyncClient, str, UiContext], section: str, form: dict[str, str]
+) -> None:
+    client, token, _ = session
+    wrong = await client.post(f"/settings/{section}", data={"csrf": token, **form})
+    assert wrong.status_code == 400
+    assert opened(wrong.text) == [section]
+
+
+@pytest.mark.anyio
+async def test_a_problem_with_the_callback_address_opens_where_it_is_set(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
+    del written["callbacks"]["base_url"]
+    written["mqtt"] = {"host": "192.0.2.30"}
+    (data_dir / config.CONFIG_FILE).write_text(tomli_w.dumps(written), encoding="utf-8")
+    wrong = await client.post("/settings/mqtt", data={"csrf": token, "off": "1"})
+    assert wrong.status_code == 400
+    assert opened(wrong.text) == ["mqtt", "general"]
+
+
+@pytest.mark.anyio
+async def test_a_link_can_open_a_settings_section(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    assert opened((await client.get("/settings?open=mqtt")).text) == ["mqtt"]
+    assert opened((await client.get("/settings?open=%22%3E")).text) == []
+
+
+# What a trigger says about its callback
+
+
+@pytest.mark.anyio
+async def test_the_box_for_a_callback_says_what_it_does(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, _, _ = session
+    label = "Tell me if the automation does not confirm that it ran"
+    page = (await client.get("/triggers/tornado/edit")).text
+    assert re.search(rf'name="expect_callback" value="1" checked> {label}</label>', page)
+    assert "Expect a callback" not in page
+    # With no email set up there is nothing to tell them with, so the page says that.
+    assert "shows only in the history" in page
+    assert 'href="/settings?open=email#email"' in page
+    listed = (await client.get("/triggers")).text
+    assert "Tells you if the automation does not confirm that it ran." in listed
+    assert listed.count("does not confirm that it ran") == 1
+    save_email(data_dir)
+    page = (await client.get("/triggers/tornado/edit")).text
+    assert "stormhook emails you" in page
+    assert "shows only in the history" not in page
 
 
 # The MQTT sensors

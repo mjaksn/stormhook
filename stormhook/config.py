@@ -455,17 +455,22 @@ class Settings:
         secret = self.secrets.targets.get(target_id)
         return None if secret is None else secret.url.get_secret_value()
 
+    def polling_problems(self) -> list[str]:
+        """Say what is missing without which nothing is polled at all."""
+        found = []
+        if self.secrets.location is None:
+            found.append("No location is set.")
+        if self.secrets.contact is None:
+            found.append("No contact address is set; no source can be polled without one.")
+        return found
+
     def problems(self) -> list[str]:
         """Say what stops stormhook working fully, in words fit for the UI.
 
         An empty list means nothing is missing. None of these stop the files loading:
         a first run has no files at all, and the UI is how they get filled in.
         """
-        found = []
-        if self.secrets.location is None:
-            found.append("No location is set.")
-        if self.secrets.contact is None:
-            found.append("No contact address is set; no source can be polled without one.")
+        found = self.polling_problems()
         for target in self.config.targets:
             if target.id not in self.secrets.targets:
                 found.append(f"Target {target.name} has no URL.")

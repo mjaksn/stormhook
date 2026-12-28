@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
-{% from "_url_hint.html" import url_hint, webhook_id with context %}
+{% from "_url_hint.html" import url_box with context %}
 {% block main %}
 <h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
 <form method="post" action="{{ root }}/triggers" class="stack">
@@ -111,24 +111,22 @@
     {% if targets %}
     <details id="new-target" class="stack"{% if v.new_target_name or v.new_target_url %} open{% endif %}>
       <summary>{{ "Use a new target instead" if new else "Replace it with a new target" }}</summary>
-      <p class="hint">{% if not new and current %}The new target takes the place of <strong>{{ current.name }}</strong> for this trigger, which reports to one target at a time. {{ current.name }} stays on the Targets page.{% else %}This trigger then reports to the new target, and not to the one picked above.{% endif %} Leave both boxes empty to keep the one above.</p>
+      <p class="hint">{% if not new and current %}The new target takes the place of <strong>{{ current.name }}</strong> for this trigger, which reports to one target at a time. {{ current.name }} stays on the Targets page.{% else %}This trigger then reports to the new target, and not to the one picked above.{% endif %} Leave the name and the URL empty to keep the one above.</p>
     {% else %}
     <div id="new-target" class="stack">
       <p class="hint">A target is where the trigger sends its news, usually a Home Assistant automation. There is none yet, so this adds the first.</p>
     {% endif %}
       <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"></label>
       <p class="hint">Your own words for it, different from every other target's name.</p>
-      <label>Target URL <input name="new_target_url" id="new-url" autocomplete="off" aria-describedby="new-target-url" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id"></label>
-      {% if v.new_target_url %}<p class="bad">The URL you typed was not kept. Type it again before you save, or make a new Webhook ID.</p>{% endif %}
-      {{ webhook_id("new-url") }}
-      {{ url_hint("new-target-url") }}
+      {% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+      {{ url_box("new-url", "new_target_url", "Target URL", "new-target-url", example, lost=v.new_target_url) }}
     {% if targets %}</details>{% else %}</div>{% endif %}
     <p>Report when it</p>
     {% for t in transitions %}
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
     {% endfor %}
-    <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Expect a callback</label>
-    <p class="hint">With a callback, the automation confirms it ran, and a missing one is emailed. {% if mqtt_set %}stormhook's blueprints confirm over MQTT, with nothing to add to Home Assistant.{% elif base_url_set %}With no MQTT broker on the <a href="{{ root }}/settings">settings page</a>, it needs a <code>rest_command</code> in Home Assistant, which the <a href="https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt" target="_blank" rel="noreferrer noopener">setup guide</a> gives.{% else %}It needs an MQTT broker, or the callback address, on the <a href="{{ root }}/settings">settings page</a>.{% endif %}</p>
+    <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Tell me if the automation does not confirm that it ran</label>
+    <p class="hint">The automation confirms by calling stormhook back. {% if email_set %}If it says nothing within {{ timeout }} seconds, or says that it failed, stormhook emails you.{% else %}If it does not, that shows only in the history until you set up the <a href="{{ root }}/settings?open=email#email">failure email</a>.{% endif %} {% if mqtt_set %}stormhook's blueprints call back over MQTT, with nothing to add to Home Assistant.{% elif base_url_set %}With no MQTT broker on the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a>, that needs a <code>rest_command</code> in Home Assistant, which the <a href="https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt" target="_blank" rel="noreferrer noopener">setup guide</a> gives.{% else %}That needs an <a href="{{ root }}/settings?open=mqtt#mqtt">MQTT broker</a> or the <a href="{{ root }}/settings?open=general#general">callback address</a> on the settings page.{% endif %}</p>
   </fieldset>
   <div class="actions"><button type="submit">Save the trigger</button></div>
 </form>

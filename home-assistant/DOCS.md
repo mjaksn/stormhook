@@ -20,15 +20,17 @@ have turned its updates off.
 
 The app has no options on its **Configuration** tab. Everything is on its own pages, which
 **Open Web UI** shows, or the sidebar once **Show in sidebar** is on. Only administrators
-of your Home Assistant can open them, and they need no other password.
+of your Home Assistant can open them, and they need no other password. The **Status** page
+lists these steps too, and marks each one that is done.
 
 1. **Start the app** and open its pages.
 2. **On Settings**, enter your latitude, longitude and contact email address. The National
    Weather Service asks for the address, and nothing is watched until all are set. If you
-   have the Mosquitto broker app, also press **Use Home Assistant's broker** there.
+   have the Mosquitto broker app, also open **Home Assistant sensors and callbacks (MQTT)**
+   there and press **Use Home Assistant's broker**.
    stormhook starts again after each save, which takes a moment.
 3. **On Targets**, open **Add a target**, type a name of your own and press **Make a Webhook
-   ID**. It fills in the URL. Press **Add the target**.
+   ID**. It makes the URL too. Press **Add the target**.
 4. **Also on Targets**, press **Import "Phone alerts"**, or **Import "Your own actions"** to
    do something else. Home Assistant opens its import page: confirm there.
 5. **In Home Assistant**, make an automation from the blueprint, which is under
@@ -43,7 +45,7 @@ of your Home Assistant can open them, and they need no other password.
 The blueprints can act on some triggers only, or ring for some. They know a trigger by its ID,
 such as `tornado-warning`, which **Triggers** shows beside each one to copy.
 
-You can also type the URL yourself, for an automation you already have. It is
+You can also press **Type the URL yourself**, for an automation you already have. It is
 `http://homeassistant:8123/api/webhook/` and then the automation's Webhook ID, exactly as it
 is there. If that is `your-webhook-id`, the URL is
 `http://homeassistant:8123/api/webhook/your-webhook-id`. The button starts the URL with
@@ -68,9 +70,10 @@ while Home Assistant restarts, but not while the machine they share is off.
 
 ## Callbacks
 
-Tick **Expect a callback** on a trigger to be told when its automation did not run: the
-automation then confirms each alert to stormhook as its last step. You have no address to
-find or fill in, since stormhook sends one along with each alert.
+Tick **Tell me if the automation does not confirm that it ran** on a trigger to get an
+email when it did not, once the failure email is set up: the automation then confirms
+each alert to stormhook as its last step. You have no address to find or fill in, since
+stormhook sends one along with each alert.
 
 - **With Home Assistant's broker on**, the blueprints confirm through it. There is nothing
   else to set up.
@@ -84,9 +87,9 @@ no port is open on your network.
 ## Sensors for dashboards
 
 With the Mosquitto broker app and the MQTT integration, press **Use Home Assistant's
-broker** on the settings page. Each trigger is then a sensor, on a device named
-**stormhook**. For any other broker, or a topic or discovery prefix of your own, fill in
-the form there instead.
+broker** on the settings page, under **Home Assistant sensors and callbacks (MQTT)**.
+Each trigger is then a sensor, on a device named **stormhook**. For any other broker, or
+a topic or discovery prefix of your own, fill in the form there instead.
 
 ## Moving from stormhook in Docker
 

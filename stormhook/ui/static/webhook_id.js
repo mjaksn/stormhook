@@ -1,5 +1,7 @@
 // Makes a Webhook ID for a new target, puts it in the target's URL, and shows it to copy
 // into the automation, which copy.js does. The ID is made here and goes nowhere but the form.
+// The box with the URL stays out of sight until somebody asks to type one, where the page
+// knows Home Assistant's address and so can make the whole URL.
 (function () {
   "use strict";
   var LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -7,6 +9,7 @@
 
   var MISSING =
     "Type your Home Assistant's address at the start of the URL, such as http://192.0.2.20:8123";
+  var NEEDED = "Make a Webhook ID, or type a URL.";
 
   // 32 letters and digits, each as likely as the next: whoever knows the ID can run the
   // automation, so it must not be possible to guess.
@@ -39,6 +42,14 @@
     var made = maker.querySelector("[data-made]");
     var shown = maker.querySelector("[data-id]");
     var said = maker.querySelector("[data-said]");
+    var part = document.getElementById(url.id + "-part");
+    var byHand = maker.querySelector("[data-by-hand]");
+    var base = maker.getAttribute("data-base");
+
+    function show(whether) {
+      part.hidden = !whether;
+      byHand.hidden = whether;
+    }
 
     // Whether the ID still is the one in the URL, and the URL has an address before it.
     function check() {
@@ -48,7 +59,7 @@
       var whole = /^https?:\/\/[^\/?#]+\//i.test(typed);
       made.hidden = !used;
       url.setCustomValidity(used && !whole ? MISSING : "");
-      if (whole && said.textContent === MISSING) {
+      if (whole) {
         said.textContent = "";
       }
       return whole;
@@ -56,17 +67,33 @@
 
     maker.querySelector("[data-make]").addEventListener("click", function () {
       shown.value = make();
-      url.value = address(url.value.trim(), maker.getAttribute("data-base")) + PATH + shown.value;
+      url.value = address(url.value.trim(), base) + PATH + shown.value;
       if (check()) {
         said.textContent = "";
       } else {
         said.textContent = MISSING;
+        show(true);
         url.focus();
         url.setSelectionRange(0, 0);
       }
     });
 
+    byHand.addEventListener("click", function () {
+      show(true);
+      url.focus();
+    });
+
+    // A browser cannot point at a box that is out of sight, and would refuse the form
+    // without a word.
+    url.addEventListener("invalid", function () {
+      show(true);
+      if (url.value === "") {
+        said.textContent = NEEDED;
+      }
+    });
+
     url.addEventListener("input", check);
+    show(base === "" || maker.hasAttribute("data-shown"));
     maker.hidden = false;
   }
 
