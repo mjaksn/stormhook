@@ -15,7 +15,7 @@ import pytest
 from jinja2 import Environment, StrictUndefined
 
 from stormhook import config
-from stormhook.callbacks import Callbacks
+from stormhook.callbacks import TOKEN, Callbacks
 from stormhook.samples import sample_payload
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -199,7 +199,8 @@ def test_the_setup_guide_offers_the_blueprint(blueprint: Path) -> None:
 
 
 # Made-up phones, by device id, and the notify entity each has.
-PHONES = {"d-ann": "Ann Phone", "d-bo": "Bo Phone", "d-old": "Old Tablet"}
+# Two of them have one name, and so one action, which reaches one of the two.
+PHONES = {"d-ann": "Ann Phone", "d-ann-2": "Ann phone", "d-bo": "Bo Phone", "d-old": "Old Tablet"}
 GROUPS = {
     "notify.family": ["notify.ann", "notify.bo", "notify.speaker"],
     # A device that is turned off has no entity to find.
@@ -227,7 +228,9 @@ def _missed(sent: list[str], **chosen: Any) -> bool:
     found = re.search(r"if a phone was missed\n    if: >-\n((?:      .*\n)+)", source)
     assert found
     known = {"picked": [], "grouped": [], "yaml_groups": []} | chosen
-    known["phones"] = known["picked"] + [p for group in known["grouped"] for p in group]
+    # Each phone once, as the blueprint has them.
+    phones = known["picked"] + [p for group in known["grouped"] for p in group]
+    known["phones"] = list(dict.fromkeys(phones))
     held = _phone(" ".join(found[1].split()), sent=sent, **known)
     assert isinstance(held, bool)
     return held
@@ -266,6 +269,15 @@ def test_a_group_from_configuration_yaml_can_be_typed_in_any_usual_way() -> None
         (["bo_phone"], {"grouped": [["d-bo"], []]}, True),
         # A phone that was picked counts, though its group did without it.
         (["bo_phone"], {"picked": ["d-old"], "grouped": [["d-bo", "d-old"]]}, True),
+        (["bo_phone"], {"picked": ["d-bo"], "grouped": [["d-bo", "d-old"]]}, False),
+        # One action went to one of two phones with one name. Inside one group that is
+        # one of the group. Across two groups, or a group and a picked phone, it is not
+        # known which, so neither counts as reached.
+        (["ann_phone"], {"grouped": [["d-ann", "d-ann-2"]]}, False),
+        (["ann_phone"], {"grouped": [["d-ann"], ["d-ann-2"]]}, True),
+        (["ann_phone"], {"picked": ["d-ann"], "grouped": [["d-ann-2"]]}, True),
+        (["ann_phone"], {"picked": ["d-ann", "d-ann-2"]}, True),
+        (["ann_phone", "bo_phone"], {"grouped": [["d-ann", "d-bo"], ["d-ann-2", "d-bo"]]}, False),
         # Getting this far says that the action was there.
         ([], {"yaml_groups": ["my_devices"]}, False),
         ([], {"picked": ["d-ann"], "yaml_groups": ["my_devices"]}, True),
@@ -275,3 +287,16 @@ def test_the_callback_waits_for_picked_phones_and_one_of_each_group(
     sent: list[str], chosen: dict[str, Any], missed: bool
 ) -> None:
     assert _missed(sent, **chosen) is missed
+
+
+def test_a_callback_s_topic_is_checked_by_the_token_s_own_shape() -> None:
+    # One shape, wherever it is written out: a change in one place alone would lose
+    # every callback over MQTT without an error anywhere.
+    shape = "/callback/" + TOKEN.pattern + "$"
+    for blueprint in BLUEPRINTS:
+        assert shape in _template(blueprint, "callback_topic"), blueprint.name
+    for name in ("setup.md", "design/payload-and-config.md"):
+        guide = (ROOT / "docs" / name).read_text(encoding="utf-8")
+        assert shape in guide, name
+        # Never straight from the request: its caller could name any topic on the broker.
+        assert 'topic: "{{ trigger.json' not in guide, name

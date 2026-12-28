@@ -78,7 +78,9 @@ blueprint:
         `notify.my_devices`. Their phones ring on silent, and have the alert replaced and
         cleared, as the others do. Home Assistant does not say which phones are in such a
         group, so one that is also picked above is alerted twice, and it does not say if one
-        was missed: that is only in its log.
+        was missed: that is only in its log. A name that is not such a group stops the
+        automation there, after the phones it could send to: what you add below does not
+        run, and stormhook gets no callback. Send a test after adding one.
       default: []
       selector:
         text:
@@ -296,7 +298,9 @@ actions:
                   data: "{{ notification }}"
                 - variables:
                     sent: "{{ sent + [phone] }}"
-  # After the phones, since a name that is not an action ends the automation here.
+  # After the phones, since a name that is not an action ends the automation here. Before
+  # the phones without a notify entity, which can end it too and are the less likely to
+  # be reached: after them, one phone that is gone would keep the alert from every group.
   - alias: Each notify group from configuration.yaml
     repeat:
       for_each: "{{ yaml_groups }}"
@@ -310,21 +314,31 @@ actions:
       for_each: "{{ phones | reject('in', reachable) | list }}"
       sequence: *send
   # Every phone that was picked counts, and one phone of each group: a group can hold a
-  # device that is not in use.
+  # device that is not in use. Two phones with one name share one action, which went to
+  # one of them, so a name says that a phone was reached only where no other phone has it:
+  # for a group, no phone outside it.
   - alias: Stop before the callback if a phone was missed
     if: >-
       {% set missed = namespace(any=phones | length == 0 and yaml_groups | length == 0) %}
-      {% set names = namespace(picked=[]) %}
+      {% set names = namespace(all=[]) %}
+      {% for phone in phones %}
+      {% set names.all = names.all + [device_attr(phone, 'name') | default('', true) | slugify] %}
+      {% endfor %}
       {% for phone in picked %}
-      {% set names.picked = names.picked
+      {% set name = device_attr(phone, 'name') | default('', true) | slugify %}
+      {% if name not in sent or names.all | select('eq', name) | list | length > 1 %}
+      {% set missed.any = true %}{% endif %}
+      {% endfor %}
+      {% for members in grouped %}
+      {% set inside = namespace(names=[]) %}
+      {% for phone in members %}
+      {% set inside.names = inside.names
       + [device_attr(phone, 'name') | default('', true) | slugify] %}
       {% endfor %}
-      {% if names.picked | unique | select('in', sent) | list | length < picked | length %}
-      {% set missed.any = true %}{% endif %}
-      {% for members in grouped %}
       {% set reached = namespace(any=false) %}
-      {% for phone in members %}
-      {% if device_attr(phone, 'name') | default('', true) | slugify in sent %}
+      {% for name in inside.names | unique %}
+      {% if name in sent and names.all | select('eq', name) | list | length
+      == inside.names | select('eq', name) | list | length %}
       {% set reached.any = true %}{% endif %}
       {% endfor %}
       {% if not reached.any %}{% set missed.any = true %}{% endif %}
