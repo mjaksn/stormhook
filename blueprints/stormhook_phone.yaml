@@ -1,9 +1,10 @@
 blueprint:
   name: stormhook - phone alerts
   description: >-
-    Sends what stormhook reports to phones with the Home Assistant app, then calls
-    stormhook back if it asked for that. Where the stormhook trigger reports updates and
-    the end, an update replaces the alert before it, and the end clears it.
+    Sends what stormhook reports to phones and tablets with the Home Assistant app, picked
+    one by one or as notify groups, then calls stormhook back if it asked for that.
+    Where the stormhook trigger reports updates and the end, an update replaces the alert
+    before it, and the end clears it.
 
 
     The callback goes over MQTT if stormhook's settings page has your MQTT broker, and then
@@ -21,10 +22,11 @@ blueprint:
     ```
 
 
-    The callback says that Home Assistant knows every phone and tried to send to it. It
-    cannot say that a phone showed the alert: when Google's or Apple's service refuses
-    one or cannot be reached, Home Assistant only writes that in its log. Use **Send a
-    test** in stormhook to see it arrive.
+    The callback says that Home Assistant knows every phone you picked, and at least one in
+    each group made as a helper, and tried to send to them. It cannot say
+    that a phone showed the alert: when Google's or Apple's service refuses one or cannot
+    be reached, Home Assistant only writes that in its log. Use **Send a test** in
+    stormhook to see it arrive.
   domain: automation
   author: mjaksn
   source_url: https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_phone.yaml
@@ -43,13 +45,43 @@ blueprint:
     phones:
       name: Phones
       description: >-
-        Each needs the Home Assistant app, with notifications allowed, and a device name
-        of its own in the app: of two phones with one name, only one gets the alert.
+        Phones and tablets to alert, besides those in the groups below. Each needs the Home
+        Assistant app, with notifications allowed, and a device name of its own in the app:
+        of two with one name, only one gets the alert. stormhook is called back only if all
+        of these could be sent to.
+      default: []
       selector:
         device:
           multiple: true
           filter:
             - integration: mobile_app
+    phone_groups:
+      name: Notify groups made as helpers
+      description: >-
+        Groups from **Settings** > **Devices & services** > **Helpers**. Every phone in one
+        gets the alert just as if it were picked above, and once, even if it is picked too.
+        Anything in the group that is not a phone or tablet with the Home Assistant app gets
+        nothing. A device you are not using at the moment does no harm: one phone of each
+        group that could be sent to is enough for the callback.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: notify
+              integration: group
+    notify_actions:
+      name: Notify groups from configuration.yaml
+      description: >-
+        The names of groups written there with `platform: group`, such as
+        `notify.my_devices`. Their phones ring on silent, and have the alert replaced and
+        cleared, as the others do. Home Assistant does not say which phones are in such a
+        group, so one that is also picked above is alerted twice, and it does not say if one
+        was missed: that is only in its log.
+      default: []
+      selector:
+        text:
+          multiple: true
     trigger_ids:
       name: Only these stormhook triggers
       description: >-
@@ -131,7 +163,9 @@ triggers:
     local_only: !input local_only
 
 variables:
-  phones: !input phones
+  picked: !input phones
+  phone_groups: !input phone_groups
+  notify_actions: !input notify_actions
   trigger_ids: !input trigger_ids
   loud_trigger_ids: !input loud_trigger_ids
   say_when_over: !input say_when_over
@@ -188,6 +222,22 @@ variables:
     or item.valid_to | default(none) %}
     {% set left = as_timestamp(end) - as_timestamp(now()) if end else 0 %}
     {{ [[left, 3600] | max, 2419200] | min | int * 1000 }}
+  # The phones in each group that is a helper, a group inside it included. Only phones: the
+  # alert's sound, link and tag mean nothing to anything else.
+  grouped: >-
+    {% set app = integration_entities('mobile_app') %}
+    {% set found = namespace(groups=[]) %}
+    {% for group in phone_groups %}
+    {% set members = expand(group) | map(attribute='entity_id') | select('in', app)
+    | map('device_id') | reject('none') | unique | list %}
+    {% set found.groups = found.groups + [members] %}
+    {% endfor %}
+    {{ found.groups }}
+  phones: "{{ (picked + grouped | sum(start=[])) | unique | list }}"
+  # As the action to call, however it was typed.
+  yaml_groups: >-
+    {{ notify_actions | map('trim') | map('regex_replace', '^notify[.]', '') | map('slugify')
+    | reject('eq', '') | unique | list }}
   # A phone that is registered but turned off, or without notifications, has no action to
   # call, and calling it ends the automation before the other phones. Home Assistant
   # versions that show it give each phone that can be sent to a notify entity, so those
@@ -239,16 +289,42 @@ actions:
                   data: "{{ notification }}"
                 - variables:
                     sent: "{{ sent + [phone] }}"
+  # After the phones, since a name that is not an action ends the automation here.
+  - alias: Each notify group from configuration.yaml
+    repeat:
+      for_each: "{{ yaml_groups }}"
+      sequence:
+        - action: "notify.{{ repeat.item }}"
+          data: "{{ notification }}"
   - if: "{{ transition == 'started' and not is_test }}"
     then: !input also_started
   - alias: The phones without a notify entity
     repeat:
       for_each: "{{ phones | reject('in', reachable) | list }}"
       sequence: *send
+  # Every phone that was picked counts, and one phone of each group: a group can hold a
+  # device that is not in use.
   - alias: Stop before the callback if a phone was missed
-    if: "{{ phones | length == 0 or sent | length < phones | length }}"
+    if: >-
+      {% set missed = namespace(any=phones | length == 0 and yaml_groups | length == 0) %}
+      {% set names = namespace(picked=[]) %}
+      {% for phone in picked %}
+      {% set names.picked = names.picked
+      + [device_attr(phone, 'name') | default('', true) | slugify] %}
+      {% endfor %}
+      {% if names.picked | unique | select('in', sent) | list | length < picked | length %}
+      {% set missed.any = true %}{% endif %}
+      {% for members in grouped %}
+      {% set reached = namespace(any=false) %}
+      {% for phone in members %}
+      {% if device_attr(phone, 'name') | default('', true) | slugify in sent %}
+      {% set reached.any = true %}{% endif %}
+      {% endfor %}
+      {% if not reached.any %}{% set missed.any = true %}{% endif %}
+      {% endfor %}
+      {{ missed.any }}
     then:
-      - stop: "stormhook's alert could not be sent to every phone"
+      - stop: "stormhook's alert missed a phone you picked, or a whole group"
         error: true
   # Last, so that it says the actions above went through.
   - alias: Call stormhook back

@@ -26,6 +26,9 @@ says how.
   place of a box to type them in. A name that is not in the list can still be typed. What
   is saved does not change.
 - A trigger's form can add a new target, and saves the two together.
+- The phone alerts blueprint can send to notify groups, both those made as helpers and
+  those in `configuration.yaml`, with or without phones picked beside them. Automations
+  made from it stay as they are.
 
 ### Changed
 

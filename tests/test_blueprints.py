@@ -5,6 +5,7 @@ drift unnoticed is the wording they make from the payload's fields, so that is r
 from the payloads a test of each example trigger sends.
 """
 
+import ast
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -166,3 +167,82 @@ def test_the_setup_guide_offers_the_blueprint(blueprint: Path) -> None:
     url = f"https://github.com/mjaksn/stormhook/blob/main/blueprints/{blueprint.name}"
     assert f"source_url: {url}\n" in blueprint.read_text(encoding="utf-8")
     assert url in (ROOT / "docs" / "setup.md").read_text(encoding="utf-8")
+
+
+# Made-up phones, by device id, and the notify entity each has.
+PHONES = {"d-ann": "Ann Phone", "d-bo": "Bo Phone", "d-old": "Old Tablet"}
+GROUPS = {
+    "notify.family": ["notify.ann", "notify.bo", "notify.speaker"],
+    # A device that is turned off has no entity to find.
+    "notify.unused": [],
+}
+
+
+def _phone(template: str, **known: Any) -> Any:
+    """Render one of the phone blueprint's templates against the made-up phones."""
+    environment = Environment(undefined=StrictUndefined)
+    devices = {"notify.ann": "d-ann", "notify.bo": "d-bo"}
+    environment.globals["integration_entities"] = lambda domain: list(devices)
+    environment.globals["expand"] = lambda group: [{"entity_id": e} for e in GROUPS[group]]
+    environment.globals["device_attr"] = lambda device, _: PHONES.get(device)
+    environment.filters["device_id"] = devices.get
+    environment.filters["slugify"] = lambda text: re.sub(r"[^a-z0-9]+", "_", text.lower())
+    environment.filters["regex_replace"] = lambda text, find, put: re.sub(find, put, text)
+    # What is left is read as Home Assistant reads it, without the space around it.
+    return ast.literal_eval(environment.from_string(template).render(known).strip())
+
+
+def _missed(sent: list[str], **chosen: Any) -> bool:
+    """Say whether the callback is held back once these phones were sent to."""
+    source = BLUEPRINTS[1].read_text(encoding="utf-8")
+    found = re.search(r"if a phone was missed\n    if: >-\n((?:      .*\n)+)", source)
+    assert found
+    known = {"picked": [], "grouped": [], "yaml_groups": []} | chosen
+    known["phones"] = known["picked"] + [p for group in known["grouped"] for p in group]
+    held = _phone(" ".join(found[1].split()), sent=sent, **known)
+    assert isinstance(held, bool)
+    return held
+
+
+def test_a_new_field_leaves_automations_made_before_it_alone() -> None:
+    inputs = BLUEPRINTS[1].read_text(encoding="utf-8")
+    for name in ("phones", "phone_groups", "notify_actions"):
+        field = re.search(rf"^    {name}:\n((?:      .*\n)+)", inputs, re.MULTILINE)
+        assert field, name
+        assert "      default: []\n" in field[1]
+
+
+def test_a_helper_groups_phones_are_found_and_nothing_else_in_it() -> None:
+    grouped = _phone(
+        _template(BLUEPRINTS[1], "grouped"), phone_groups=["notify.family", "notify.unused"]
+    )
+    assert grouped == [["d-ann", "d-bo"], []]
+
+
+def test_a_group_from_configuration_yaml_can_be_typed_in_any_usual_way() -> None:
+    typed = [" notify.my_devices ", "my_devices", "My Devices", "notify.others", " "]
+    names = _phone(_template(BLUEPRINTS[1], "yaml_groups"), notify_actions=typed)
+    assert names == ["my_devices", "others"]
+
+
+@pytest.mark.parametrize(
+    ("sent", "chosen", "missed"),
+    [
+        (["ann_phone", "bo_phone"], {"picked": ["d-ann", "d-bo"]}, False),
+        (["ann_phone"], {"picked": ["d-ann", "d-bo"]}, True),
+        ([], {}, True),
+        # One phone of a group is enough, but there has to be one.
+        (["bo_phone"], {"grouped": [["d-bo", "d-old"]]}, False),
+        ([], {"grouped": [["d-bo", "d-old"]]}, True),
+        (["bo_phone"], {"grouped": [["d-bo"], []]}, True),
+        # A phone that was picked counts, though its group did without it.
+        (["bo_phone"], {"picked": ["d-old"], "grouped": [["d-bo", "d-old"]]}, True),
+        # Getting this far says that the action was there.
+        ([], {"yaml_groups": ["my_devices"]}, False),
+        ([], {"picked": ["d-ann"], "yaml_groups": ["my_devices"]}, True),
+    ],
+)
+def test_the_callback_waits_for_picked_phones_and_one_of_each_group(
+    sent: list[str], chosen: dict[str, Any], missed: bool
+) -> None:
+    assert _missed(sent, **chosen) is missed

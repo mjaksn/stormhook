@@ -221,10 +221,10 @@ stormhook back last, if the trigger expects a callback, and both write a title a
 message for each kind of weather. The targets page has a button to import each, and so do
 the links here.
 
-- **Phone alerts** sends to the phones you pick. An update replaces the alert before
-  it, and the end clears it or says that it is over. You choose which triggers ring even
-  on silent, and can add actions of your own, such as turning on a light, for when it
-  starts. It needs Home Assistant 2025.4 or later.
+- **Phone alerts** sends to the phones, tablets and notify groups you pick. An update
+  replaces the alert before it, and the end clears it or says that it is over. You choose
+  which triggers ring even on silent, and can add actions of your own, such as turning on
+  a light, for when it starts. It needs Home Assistant 2025.4 or later.
   [Import it](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2Fstormhook_phone.yaml).
 - **Your own actions** runs the actions you pick when the weather starts, changes and
   ends. They can use `title`, `message` and the whole of `trigger.json`. It needs Home
@@ -262,6 +262,17 @@ to send to it, not that each phone showed the alert. When Google's or Apple's se
 refuses an alert or cannot be reached, Home Assistant only writes that in its log. The
 same goes for a phone notification among your own actions. Give each phone a device name
 of its own in the Home Assistant app: of two with one name, only one gets the alert.
+
+Phone alerts takes both kinds of notify group, with or without phones picked beside them:
+
+- **A group made as a helper**, under **Settings** > **Devices & services** > **Helpers**.
+  Each phone in it gets the alert as if you had picked it, and only once. One phone of the
+  group that could be sent to is enough for the callback, so a device you are not using
+  does no harm. Members that are not phones or tablets with the app get nothing.
+- **A group in `configuration.yaml`**, with `platform: group` under `notify:`. Type its
+  name, such as `notify.my_devices`. Home Assistant does not say who is in it, so a phone
+  that you also picked is alerted twice. Nor does it say when a member was missed: it only
+  writes that in its log, and the callback goes out if the group exists.
 
 #### The callback
 
