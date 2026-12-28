@@ -11,7 +11,7 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
 Assistant webhook automations as the usual receiver.
 
-**Status: early, released as 0.2.0.** The service runs and answers `GET /health`, with a
+**Status: early, released as 0.3.0.** The service runs and answers `GET /health`, with a
 503 while a source it polls is stale (named in `stale_sources`) or while an enabled
 trigger reads a source that cannot be polled; if polling or delivery ever stops, that
 answers 503 and the process exits with an error. It also counts the deliveries that have
