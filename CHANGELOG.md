@@ -56,6 +56,8 @@ says how.
   Webhook ID and the URL, and the box for the URL only when you ask to type one, unless
   stormhook does not know Home Assistant's address yet. A trigger's form says that a new
   target takes the place of the one it has.
+- In the phone alerts blueprint, your own actions for when the weather starts no longer wait
+  for the phones, and are done even if one is missed.
 - A trigger is deleted from the list of triggers, after a question, and no longer from its own
   page. A target is deleted after a question too.
 - **Expect a callback** on a trigger's form is now **Tell me if the automation does not confirm

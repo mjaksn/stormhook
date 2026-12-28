@@ -118,9 +118,10 @@ blueprint:
     also_started:
       name: Also do this when it starts
       description: >-
-        Optional, after the phones, such as turning on a light. Not run for a test. A
-        wait in here holds back the callback and the next alert, so put anything long in
-        a script and start it with `script.turn_on`.
+        Optional, such as turning on a light. It does not wait for the phones, and is done
+        even if one is missed. Not run for a test. A wait in here holds back the callback
+        and the next alert, so put anything long in a script and start it with
+        `script.turn_on`.
       default: []
       selector:
         action:
@@ -282,26 +283,10 @@ conditions:
   - "{{ for_this }}"
 
 actions:
-  - variables:
-      sent: []
-  - alias: Each phone, whether or not the one before it worked
-    repeat:
-      for_each: "{{ reachable }}"
-      sequence: &send
-        - variables:
-            phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
-        # Two phones with one name share one action, which reaches only one of them.
-        - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
-          then:
-            - continue_on_error: true
-              sequence:
-                - action: "notify.mobile_app_{{ phone }}"
-                  data: "{{ notification }}"
-                - variables:
-                    sent: "{{ sent + [phone] }}"
   # A name that is not an action ends the automation, whatever it is told to do on an
-  # error. In two branches, neither the groups nor the rest is kept from being done by
-  # that: Home Assistant finishes both, and then the automation ends before the callback.
+  # error, and a phone that is gone or a mistyped group is one. In three branches, none
+  # of these keeps the others from being done: Home Assistant finishes them all, and then
+  # the automation ends before the callback.
   - parallel:
       - alias: Each notify group from configuration.yaml
         sequence:
@@ -310,10 +295,29 @@ actions:
               sequence:
                 - action: "notify.{{ repeat.item }}"
                   data: "{{ notification }}"
-      - alias: The rest
+      - alias: Your own actions
         sequence:
           - if: "{{ transition == 'started' and not is_test }}"
             then: !input also_started
+      - alias: The phones
+        sequence:
+          - variables:
+              sent: []
+          - alias: Each phone, whether or not the one before it worked
+            repeat:
+              for_each: "{{ reachable }}"
+              sequence: &send
+                - variables:
+                    phone: "{{ device_attr(repeat.item, 'name') | default('', true) | slugify }}"
+                # Two phones with one name share one action, which reaches only one of them.
+                - if: "{{ phone not in ['', 'unknown'] and phone not in sent }}"
+                  then:
+                    - continue_on_error: true
+                      sequence:
+                        - action: "notify.mobile_app_{{ phone }}"
+                          data: "{{ notification }}"
+                        - variables:
+                            sent: "{{ sent + [phone] }}"
           - alias: The phones without a notify entity
             repeat:
               for_each: "{{ phones | reject('in', reachable) | list }}"

@@ -288,6 +288,9 @@ Phone alerts takes both kinds of notify group, with or without phones picked bes
   not such a group is not sent to, nor are the groups after it, and stormhook gets no
   callback. The phones and your own actions go ahead. Send a test after adding one.
 
+Your own actions in this blueprint start together with the alerts, not after them, and are
+done even if a phone or a group is missed.
+
 #### The callback
 
 You have no address to look up for the callback: stormhook sends one along with each

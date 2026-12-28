@@ -319,16 +319,18 @@ def test_a_phone_nobody_picked_can_have_the_name_of_one_that_was(chosen: dict[st
     assert _missed(["ann_phone"], {"notify.ann_2": "d-ann-2"}, **chosen)
 
 
-def test_a_group_that_is_not_there_keeps_nothing_else_from_being_done() -> None:
+def test_neither_a_phone_nor_a_group_that_is_gone_keeps_the_rest_from_being_done() -> None:
     # Home Assistant ends a sequence at an action it does not know, but not the one beside it.
     actions = BLUEPRINTS[1].read_text(encoding="utf-8").partition("\nactions:\n")[2]
     before, found, after = actions.partition("  - parallel:\n")
+    # Not even the phones that go first: where none has a notify entity, all of them do.
     assert found
-    assert "yaml_groups" not in before
-    groups, rest = after.partition("      - alias: The rest\n")[::2]
-    assert 'for_each: "{{ yaml_groups }}"' in groups
-    assert "!input also_started" in rest and "The phones without a notify entity" in rest
-    # What was sent to is known only inside its own branch.
-    branch, last = rest.partition("\n  # Last, so that")[::2]
-    assert "Stop before the callback if a phone was missed" in branch
+    assert all(line.startswith("  #") for line in before.splitlines())
+    branches, _, last = after.partition("\n  # Last, so that")
     assert "Call stormhook back" in last
+    groups, own, phones = re.split(r"^      - alias: .+\n", branches, flags=re.MULTILINE)[1:]
+    assert 'for_each: "{{ yaml_groups }}"' in groups
+    assert "!input also_started" in own
+    # What was sent to is known only inside its own branch.
+    order = ["sent: []", '"{{ reachable }}"', "reject('in', reachable)", "if a phone was missed"]
+    assert sorted(order, key=phones.index) == order
