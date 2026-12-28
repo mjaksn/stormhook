@@ -11,7 +11,7 @@
 {% endif %}
 {% for t in targets %}
 <section class="card">
-  <h2>{{ t.name }} <span class="muted">{{ t.id }}</span></h2>
+  <h2>{{ t.name }}</h2>
   <p>URL: {% if t.url %}<code>{{ t.url }}</code>{% else %}<span class="bad">none saved</span>{% endif %}</p>
   <p>Used by: {{ t.used_by | join(", ") if t.used_by else "no trigger" }}</p>
   <details>
@@ -54,9 +54,8 @@
   <h2>Add a target</h2>
   <form method="post" action="{{ root }}/targets" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ form.id if form is defined and form and not form.existing else '' }}" required></label>
-    <p class="hint">A short name for stormhook's own use, not the automation's Webhook ID. Lower case letters, digits and hyphens. It cannot be changed later.</p>
     <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
+    <p class="hint">Your own words for it, different from every other target's name.</p>
     <label>URL <input name="url" autocomplete="off" aria-describedby="url-to-add" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id" required></label>
     {{ url_hint("url-to-add") }}
     <button type="submit">Add the target</button>

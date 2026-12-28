@@ -33,12 +33,12 @@ of your Home Assistant can open them, and they need no other password.
    **Settings** > **Automations & scenes** > **Blueprints**. For **Webhook ID**, make up a
    long random text of letters and digits, such as a password manager makes, and copy it.
    Save the automation.
-5. **On Targets** again, add a target. Its **URL** is `http://homeassistant:8123/api/webhook/`
-   and then the Webhook ID you copied, exactly as it is in the automation. If that is
-   `your-webhook-id`, the URL is `http://homeassistant:8123/api/webhook/your-webhook-id`.
-   The target's **Id** is something else: a short name for stormhook's own use. Type
-   `homeassistant` as it stands, whatever address you use yourself. Only if Home Assistant
-   itself serves https on port 8123, use its usual https address instead.
+5. **On Targets** again, add a target. Its **Name** is up to you. Its **URL** is
+   `http://homeassistant:8123/api/webhook/` and then the Webhook ID you copied, exactly as
+   it is in the automation. If that is `your-webhook-id`, the URL is
+   `http://homeassistant:8123/api/webhook/your-webhook-id`. Type `homeassistant` as it
+   stands, whatever address you use yourself. Only if Home Assistant itself serves https on
+   port 8123, use its usual https address instead.
 6. **On Triggers**, choose what to watch for and pick that target. Save it, then press
    **Send a test**. Your phone, or a notification in Home Assistant, says "Test: ...".
 7. **On the app's Info tab**, turn on **Watchdog**, so that Home Assistant starts stormhook

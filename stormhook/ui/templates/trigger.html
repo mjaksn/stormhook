@@ -102,12 +102,11 @@
       </select>
     </label>
     {% endif %}
-    <details id="new-target" class="stack"{% if not targets or v.new_target_id or v.new_target_name or v.new_target_url %} open{% endif %}>
+    <details id="new-target" class="stack"{% if not targets or v.new_target_name or v.new_target_url %} open{% endif %}>
       <summary>Add a new target</summary>
-      <p class="hint">{% if targets %}It is saved together with this trigger, which then reports there instead of to the target above. Leave all three boxes empty to use the one above.{% else %}There is no target yet, so this trigger needs one. The two are saved together.{% endif %}</p>
-      <label>Target id <input name="new_target_id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ v.new_target_id or '' }}"></label>
-      <p class="hint">A short name for stormhook's own use, not the automation's Webhook ID. Lower case letters, digits and hyphens. It cannot be changed later.</p>
+      <p class="hint">{% if targets %}It is saved together with this trigger, which then reports there instead of to the target above. Leave both boxes empty to use the one above.{% else %}There is no target yet, so this trigger needs one. The two are saved together.{% endif %}</p>
       <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"></label>
+      <p class="hint">Your own words for it, different from every other target's name.</p>
       <label>Target URL <input name="new_target_url" autocomplete="off" aria-describedby="new-target-url" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id"></label>
       {% if v.new_target_url %}<p class="bad">The URL you typed was not kept. Type it again before you save.</p>{% endif %}
       {{ url_hint("new-target-url") }}

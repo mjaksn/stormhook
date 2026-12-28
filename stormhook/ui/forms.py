@@ -7,7 +7,9 @@ it is about, never by the value given, which may be a secret.
 
 from __future__ import annotations
 
-from collections.abc import Container, Mapping
+import re
+import unicodedata
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -129,25 +131,49 @@ class NewTarget:
     url: str
 
 
-def new_target(form: Mapping[str, Any], taken: Container[str]) -> NewTarget | None:
-    """Return the target a trigger's form adds, or None where its boxes are all empty.
+def target_id(name: str, taken: Container[str]) -> str:
+    """Make a new target's id from its name: one the files can use that is not ``taken``.
 
-    Raises :class:`FormError` for one that is not whole, or whose id is in ``taken``.
+    Nobody types it, and a new name leaves it as it is, so it only has to be told apart.
+    """
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    # Short enough to leave room for a number within the 63 characters an id can have.
+    start = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:50].strip("-") or "target"
+    made, number = start, 1
+    while made in taken:
+        number += 1
+        made = f"{start}-{number}"
+    return made
+
+
+def distinct_name(name: str, others: Iterable[config.Target]) -> None:
+    """Raise :class:`FormError` if one of ``others`` has ``name``, ignoring case.
+
+    Only the pages ask this. A file written by hand may hold two targets of one name,
+    and still loads.
+    """
+    for other in others:
+        if other.name.casefold() == name.casefold():
+            raise FormError(
+                [f"Another target is already called {other.name}. Give this one its own name."]
+            )
+
+
+def new_target(form: Mapping[str, Any], targets: Sequence[config.Target]) -> NewTarget | None:
+    """Return the target a trigger's form adds, or None where its boxes are both empty.
+
+    Raises :class:`FormError` for one that is not whole, or named as one of ``targets``.
     The models check the values.
     """
-    target = NewTarget(*(_text(form, f"new_target_{name}") for name in ("id", "name", "url")))
-    if not (target.id or target.name or target.url):
+    name, url = _text(form, "new_target_name"), _text(form, "new_target_url")
+    if not (name or url):
         return None
-    problems = [
-        f"The new target needs {what}."
-        for value, what in ((target.id, "an id"), (target.name, "a name"), (target.url, "a URL"))
-        if not value
-    ]
-    if target.id in taken:
-        problems.append(f"The new target's id, {target.id}, is already used by another target.")
-    if problems:
-        raise FormError(problems)
-    return target
+    if not name:
+        raise FormError(["The new target needs a name."])
+    if not url:
+        raise FormError(["The new target needs a URL."])
+    distinct_name(name, targets)
+    return NewTarget(target_id(name, {t.id for t in targets}), name, url)
 
 
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:

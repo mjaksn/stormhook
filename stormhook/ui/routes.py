@@ -26,7 +26,7 @@ from starlette.requests import Request as StarletteRequest
 from starlette.types import Message
 
 from stormhook import __version__, config, mqtt
-from stormhook.config import Settings
+from stormhook.config import Settings, Target
 from stormhook.home_assistant import SHOWN_UNDER, BrokerUnknownError
 from stormhook.ui import UiContext, auth, events, forms
 from stormhook.ui.latest import latest_line, local_time
@@ -847,32 +847,39 @@ async def targets_page(request: Request) -> Response:
 
 @router.post("/targets", response_class=HTMLResponse)
 async def save_target(request: Request) -> Response:
-    """Add a target, or change one. A blank URL keeps the saved one."""
+    """Add a target, or change one. A blank URL keeps the saved one.
+
+    A new target's id is made from its name, and stays when the name is changed.
+    """
+    target_id = ""
 
     def config_change(form: dict[str, Any], data: dict[str, Any]) -> None:
-        target_id = form.get("id", "").strip()
+        nonlocal target_id
         name = form.get("name", "").strip()
         targets = data.setdefault("targets", [])
+        known = [Target.model_validate(t) for t in targets]
+        if not form.get("existing"):
+            forms.distinct_name(name, known)
+            target_id = forms.target_id(name, {t.id for t in known})
+            targets.append({"id": target_id, "name": name})
+            return
+        target_id = form.get("id", "").strip()
         for target in targets:
             if target["id"] == target_id:
-                if not form.get("existing"):
-                    raise forms.FormError([f"id: {target_id} is already used by another target"])
+                # A name it has already can stay, whatever a file written by hand holds.
+                if name != target["name"]:
+                    forms.distinct_name(name, [t for t in known if t.id != target_id])
                 target["name"] = name
                 return
-        if form.get("existing"):
-            raise forms.FormError([f"Target {target_id} no longer exists."])
-        targets.append({"id": target_id, "name": name})
+        raise forms.FormError(["That target no longer exists."])
 
     def secrets_change(form: dict[str, Any], data: dict[str, Any]) -> None:
-        target_id = form.get("id", "").strip()
         url = form.get("url", "").strip()
         urls = data.setdefault("targets", {})
         if url:
             urls[target_id] = {"url": url}
-        elif target_id not in urls:
-            raise forms.FormError(
-                [f"targets.{target_id}.url: Enter a URL; none is saved for this target"]
-            )
+        elif target_id not in urls or not form.get("existing"):
+            raise forms.FormError(["Enter a URL; none is saved for this target."])
 
     return await _change(
         request, config_change, secrets_change, page="targets.html", context=_targets_context
@@ -1025,7 +1032,7 @@ async def save_trigger(request: Request) -> Response:
         secrets = forms.secrets_data(settings.secrets)
         triggers = data.setdefault("triggers", [])
         try:
-            target = forms.new_target(form, {t.id for t in settings.config.targets})
+            target = forms.new_target(form, settings.config.targets)
             if target is not None:
                 data.setdefault("targets", []).append({"id": target.id, "name": target.name})
                 secrets.setdefault("targets", {})[target.id] = {"url": target.url}

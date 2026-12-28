@@ -21,6 +21,7 @@ from urllib.parse import quote
 
 import httpx2
 import pytest
+import tomli_w
 
 from stormhook import config
 from stormhook.__main__ import make_service
@@ -584,13 +585,64 @@ async def test_adding_and_renaming_a_target(
 ) -> None:
     client, token, _ = session
     new = "http://192.0.2.20:8123/api/webhook/another-made-up-id"
-    await client.post("/targets", data={"csrf": token, "id": "ha-2", "name": "Two", "url": new})
+    await client.post("/targets", data={"csrf": token, "name": "Two", "url": new})
     await client.post(
         "/targets", data={"csrf": token, "id": "ha", "name": "Renamed", "url": "", "existing": "1"}
     )
     cfg, secrets = saved(data_dir)
-    assert {t["id"]: t["name"] for t in cfg["targets"]} == {"ha": "Renamed", "ha-2": "Two"}
-    assert secrets["targets"] == {"ha": {"url": TARGET_URL}, "ha-2": {"url": new}}
+    # A new target's id comes from its name; an old one keeps its id under any name.
+    assert {t["id"]: t["name"] for t in cfg["targets"]} == {"ha": "Renamed", "two": "Two"}
+    assert secrets["targets"] == {"ha": {"url": TARGET_URL}, "two": {"url": new}}
+
+
+@pytest.mark.parametrize(
+    ("name", "taken", "made"),
+    [
+        ("Home Assistant: tornado automation", set(), "home-assistant-tornado-automation"),
+        ("  Café n° 2! ", set(), "cafe-n-2"),
+        ("Phone", {"phone", "phone-2"}, "phone-3"),
+        ("警報", set(), "target"),
+        ("警報", {"target"}, "target-2"),
+        ("x" * 200, {"x" * 50}, "x" * 50 + "-2"),
+    ],
+)
+def test_a_targets_id_is_made_from_its_name(name: str, taken: set[str], made: str) -> None:
+    assert forms.target_id(name, taken) == made
+    config.Target(id=made, name=name)
+
+
+@pytest.mark.anyio
+async def test_no_two_targets_can_be_given_one_name(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    url = "http://192.0.2.20:8123/api/webhook/another-made-up-id"
+    await client.post("/targets", data={"csrf": token, "name": "Two", "url": url})
+    before = saved(data_dir)
+    said = "Another target is already called"
+    for data in ({"name": " two ", "url": url}, {"id": "ha", "existing": "1", "name": "TWO"}):
+        response = await client.post("/targets", data={"csrf": token, **data})
+        assert response.status_code == 400
+        assert any(said in p for p in problems_in(response)), problems_in(response)
+    assert saved(data_dir) == before
+
+
+@pytest.mark.anyio
+async def test_a_target_that_shares_its_name_already_can_still_get_a_new_url(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    # Written by hand: the file may hold two of one name, and has always been taken.
+    written = saved(data_dir)[0]
+    written["targets"].append({"id": "twin", "name": "Home Assistant"})
+    (data_dir / config.CONFIG_FILE).write_text(tomli_w.dumps(written), encoding="utf-8")
+    names = {t["id"]: t["name"] for t in saved(data_dir)[0]["targets"]}
+    assert names["ha"] == names["twin"]
+    url = "http://192.0.2.20:8123/api/webhook/another-made-up-id"
+    form = {"csrf": token, "id": "twin", "existing": "1", "name": names["twin"], "url": url}
+    response = await client.post("/targets", data=form)
+    assert response.status_code == 200, problems_in(response)
+    assert saved(data_dir)[1]["targets"]["twin"] == {"url": url}
 
 
 @pytest.mark.anyio
@@ -612,13 +664,15 @@ async def test_each_url_box_says_that_it_ends_in_the_automations_webhook_id(
 
 
 @pytest.mark.anyio
-async def test_the_targets_page_tells_a_targets_own_id_from_the_webhook_id(
+async def test_the_only_id_the_pages_ask_for_a_target_is_the_webhook_id(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
     client, _, _ = session
     page = (await client.get("/targets")).text
-    assert "not the automation's Webhook ID" in page
+    assert not re.search(r'<input name="id"', page)
+    assert '<span class="muted">ha</span>' not in page
     assert "last four characters" in page
+    assert "target_id" not in (await client.get("/triggers/new")).text
 
 
 @pytest.mark.anyio
@@ -627,7 +681,7 @@ async def test_a_new_target_needs_a_url_and_a_used_one_cannot_be_removed(
 ) -> None:
     client, token, _ = session
     before = saved(data_dir)
-    missing = await client.post("/targets", data={"csrf": token, "id": "x", "name": "X", "url": ""})
+    missing = await client.post("/targets", data={"csrf": token, "name": "X", "url": ""})
     assert missing.status_code == 400
     used = await client.post("/targets/ha/delete", data={"csrf": token})
     assert used.status_code == 400
@@ -654,7 +708,6 @@ def trigger_form(token: str, kind: str, trigger_id: str, **fields: str) -> dict[
 
 NEW_URL = "http://192.0.2.20:8123/api/webhook/a-second-made-up-id-5678"
 NEW_TARGET = {
-    "new_target_id": "ha-2",
     "new_target_name": "Second automation",
     "new_target_url": NEW_URL,
 }
@@ -674,9 +727,9 @@ async def test_a_target_added_on_a_triggers_page_is_saved_with_it_and_used(
     response = await client.post("/triggers", data=form)
     assert response.status_code == 200, problems_in(response)
     cfg, secrets = saved(data_dir)
-    assert next(t for t in cfg["triggers"] if t["id"] == "two")["target"] == "ha-2"
-    assert {t["id"]: t["name"] for t in cfg["targets"]}["ha-2"] == "Second automation"
-    assert secrets["targets"] == {"ha": {"url": TARGET_URL}, "ha-2": {"url": NEW_URL}}
+    assert next(t for t in cfg["triggers"] if t["id"] == "two")["target"] == "second-automation"
+    assert {t["id"]: t["name"] for t in cfg["targets"]}["second-automation"] == "Second automation"
+    assert secrets["targets"] == {"ha": {"url": TARGET_URL}, "second-automation": {"url": NEW_URL}}
     config.load(data_dir)
 
 
@@ -686,8 +739,7 @@ async def test_a_target_added_on_a_triggers_page_is_saved_with_it_and_used(
     [
         ({"new_target_url": ""}, "The new target needs a URL."),
         ({"new_target_name": " "}, "The new target needs a name."),
-        ({"new_target_id": ""}, "The new target needs an id."),
-        ({"new_target_id": "ha"}, "The new target's id, ha, is already used by another target."),
+        ({"new_target_name": "HOME assistant"}, "Another target is already called"),
         ({"new_target_url": "made-up-key"}, "url"),
         ({"events": ""}, "Choose at least one NWS event."),
     ],
@@ -730,7 +782,7 @@ async def test_a_first_trigger_can_be_set_up_with_its_target_at_once(tmp_path: P
         del form["target"]
         response = await client.post("/triggers", data=form)
         assert response.status_code == 200, problems_in(response)
-    assert [t["target"] for t in saved(tmp_path)[0]["triggers"]] == ["ha-2"]
+    assert [t["target"] for t in saved(tmp_path)[0]["triggers"]] == ["second-automation"]
 
 
 def ticked(page: str) -> list[str]:
@@ -1563,14 +1615,15 @@ async def test_adding_a_target_cannot_replace_one(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
-    before = saved(data_dir)
+    # An id sent by hand is not the new one's: that would put its URL in the old one's place.
     response = await client.post(
         "/targets",
-        data={"csrf": token, "id": "ha", "name": "Other", "url": "http://192.0.2.99/x"},
+        data={"csrf": token, "id": "ha", "name": "HA", "url": "http://192.0.2.99/x"},
     )
-    assert response.status_code == 400
-    assert any("already used" in p for p in problems_in(response))
-    assert saved(data_dir) == before
+    assert response.status_code == 200, problems_in(response)
+    cfg, secrets = saved(data_dir)
+    assert {t["id"]: t["name"] for t in cfg["targets"]} == {"ha": "Home Assistant", "ha-2": "HA"}
+    assert secrets["targets"]["ha"] == {"url": TARGET_URL}
 
 
 @pytest.mark.anyio
@@ -1906,7 +1959,7 @@ async def test_a_form_with_a_mistake_keeps_the_other_edits_but_no_secret(
     assert "<option selected>kt</option>" in response.text
     added = await client.post(
         "/targets",
-        data={"csrf": token, "id": "Bad Id", "name": "Kept", "url": "http://192.0.2.5/secret-hook"},
+        data={"csrf": token, "name": "Kept", "url": "192.0.2.5/secret-hook"},
     )
     assert added.status_code == 400
     assert 'value="Kept"' in added.text

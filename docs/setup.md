@@ -243,7 +243,7 @@ text of letters and digits. In stormhook, the target's URL is Home Assistant's a
 then `/api/webhook/`, then that same id, character for character. If the Webhook ID in the
 automation is `your-webhook-id`, the URL is
 `http://192.0.2.20:8123/api/webhook/your-webhook-id`, with your own Home Assistant's
-address. The target's own id is something else, a short name for stormhook's use.
+address. Give the target any name no other target has.
 
 Several triggers can share a target and one automation; use a target and an automation of
 their own for those that should do something else. Do not give two automations the same

@@ -655,6 +655,8 @@ async def test_a_callback_trigger_whose_target_has_no_url_is_emailed(
     assert target.requests == []
     (failed,) = reported
     assert "The delivery failed (the target has no URL)" in failed.detail
+    # By its name: the pages show no target's id.
+    assert "to target Home Assistant: tornado." in failed.detail
 
 
 @pytest.mark.anyio

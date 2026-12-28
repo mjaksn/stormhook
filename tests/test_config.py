@@ -331,7 +331,7 @@ def test_a_target_without_a_url_is_a_problem_not_an_error(tmp_path: Path) -> Non
     text = SECRETS_TOML.split("[targets.ha-freeze]")[0]
     settings = load(write(tmp_path, secrets_text=text))
     assert settings.target_url("ha-freeze") is None
-    assert settings.problems() == ["Target ha-freeze has no URL."]
+    assert settings.problems() == ["Target Home Assistant: freeze warning has no URL."]
 
 
 def test_a_url_without_a_target_is_ignored_and_not_saved(tmp_path: Path) -> None:

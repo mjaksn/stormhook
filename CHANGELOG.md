@@ -29,6 +29,10 @@ says how.
 
 ### Changed
 
+- The settings pages no longer ask for a target's id, or show it. A new target's id is made
+  from its name, and each target needs a name of its own. Targets you have keep their ids,
+  and a `config.toml` written by hand is read as before. The status page and the failure
+  email name a target by its name.
 - `callbacks.base_url` is no longer required for a trigger that expects a callback while
   an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
   such a configuration, so set the address again before going back to it.

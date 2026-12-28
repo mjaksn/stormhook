@@ -468,7 +468,7 @@ class Settings:
             found.append("No contact address is set; no source can be polled without one.")
         for target in self.config.targets:
             if target.id not in self.secrets.targets:
-                found.append(f"Target {target.id} has no URL.")
+                found.append(f"Target {target.name} has no URL.")
         if self.config.triggers and (self.config.email is None or self.secrets.email is None):
             found.append(
                 "Email is not set up, so stormhook could not report its own failures: "
