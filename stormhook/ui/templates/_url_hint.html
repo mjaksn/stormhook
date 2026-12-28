@@ -4,10 +4,12 @@
 {# A target's URL: a button that makes a Webhook ID and the URL with it, and the box the URL is
    in, with the id ``box``. The script shows the button, and puts the box away until it is asked
    for, unless the page cannot tell where Home Assistant is or ``shown`` is set. Without the
-   script the URL is typed by hand. ``lost`` says that one typed before was not kept. #}
-{% macro url_box(box, name, label, hint, placeholder, required=false, shown=false, lost=false) -%}
+   script the URL is typed by hand. ``lost`` says that one typed before was not kept.
+   ``base`` is where the target reaches Home Assistant, for one that has a URL already: a
+   new Webhook ID must not move it to where most of the others are. #}
+{% macro url_box(box, name, label, hint, placeholder, required=false, shown=false, lost=false, base=none) -%}
 {% if lost %}<p class="bad">The URL was not kept. Make a new Webhook ID, or type the URL again. If the automation has the ID from before, give it the new one.</p>{% endif %}
-<div class="webhook-id" data-url="{{ box }}" data-base="{{ ha_address or ("http://homeassistant:8123" if in_app else "") }}"{% if shown or lost %} data-shown{% endif %} hidden>
+<div class="webhook-id" data-url="{{ box }}" data-base="{{ base if base is not none else ha_address or ("http://homeassistant:8123" if in_app else "") }}"{% if shown or lost %} data-shown{% endif %} hidden>
   <div class="actions">
     <button type="button" class="secondary" data-make>Make a Webhook ID</button>
     <button type="button" class="link" data-by-hand hidden>Type the URL yourself</button>

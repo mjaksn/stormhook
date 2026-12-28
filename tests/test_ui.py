@@ -26,6 +26,7 @@ import tomli_w
 from stormhook import config
 from stormhook.__main__ import make_service
 from stormhook.app import create_app
+from stormhook.callbacks import TOKEN
 from stormhook.config import EmailAccount, SmtpServer
 from stormhook.delivery import _matches
 from stormhook.history import FILE as HISTORY_FILE
@@ -682,6 +683,34 @@ async def test_each_url_box_has_a_button_that_makes_a_webhook_id(
     assert (await client.get("/static/webhook_id.js")).status_code == 200
 
 
+@pytest.mark.anyio
+async def test_a_new_webhook_id_leaves_a_target_at_the_home_assistant_it_has(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, token, _ = session
+    # One at another Home Assistant than most, and one that is not Home Assistant's.
+    for name, url in (
+        ("Second", "http://192.0.2.20:8123/api/webhook/another-made-up-id"),
+        ("Cabin", "https://cabin.example.com/api/webhook/a-third-made-up-id"),
+        ("Hook", "https://hooks.example.com/services/made-up"),
+    ):
+        added = await client.post("/targets", data={"csrf": token, "name": name, "url": url})
+        assert added.status_code == 200
+    page = (await client.get("/targets")).text
+    bases = dict(
+        re.findall(r'<div class="webhook-id" data-url="([^"]+)" data-base="([^"]*)"', page)
+    )
+    most = "http://192.0.2.20:8123"
+    # The URL's box is out of sight there, so the address is the form's alone to get right.
+    assert bases == {
+        "new-url": most,
+        "new-url-of-ha": most,
+        "new-url-of-second": most,
+        "new-url-of-cabin": "https://cabin.example.com",
+        "new-url-of-hook": "",
+    }
+
+
 @pytest.mark.parametrize(
     ("urls", "address"),
     [
@@ -1264,25 +1293,41 @@ async def test_two_triggers_cannot_have_names_that_make_one_id(
 
 
 @pytest.mark.anyio
-async def test_a_trigger_named_by_hand_loads_and_is_asked_for_a_plain_name_when_saved(
+async def test_a_trigger_keeps_the_name_it_has_and_a_new_one_has_to_be_plain(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
     client, token, _ = session
+    # As the pages before 0.3.0 saved them, or a file written by hand: any name, and here
+    # one whose id would be the other trigger's.
     written = tomllib.loads((data_dir / config.CONFIG_FILE).read_text(encoding="utf-8"))
+    names = {"tornado": "Mom's phone (tornado)", "enhanced": "Tornado"}
     for trigger in written["triggers"]:
-        trigger["name"] = "Severe (home)"
+        trigger["name"] = names[trigger["id"]]
     (data_dir / config.CONFIG_FILE).write_text(tomli_w.dumps(written), encoding="utf-8")
     config.load(data_dir)
-    off = {"csrf": token, "enabled": "false"}
-    assert (await client.post("/triggers/enhanced/enabled", data=off)).status_code == 200
-    form = trigger_form(token, "spc.md", "tornado", existing="1") | {"name": "Severe (home)"}
+    page = (await client.get("/triggers/tornado/edit")).text
+    box = re.search(r'<input name="name"[^>]*>', page)
+    # No pattern for the browser to refuse the saved name by.
+    assert box and "pattern=" not in box[0]
+    assert "It can keep the name it has." in page
+    for trigger_id in names:
+        # What it watches changes, and the name stays.
+        form = trigger_form(token, "spc.md", trigger_id, existing="1")
+        form["name"] = names[trigger_id]
+        assert (await client.post("/triggers", data=form)).status_code == 200
+    assert {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]} == names
+    form = trigger_form(token, "spc.md", "tornado", existing="1") | {"name": "Mom's phone"}
     refused = await client.post("/triggers", data=form)
     assert refused.status_code == 400
     assert any("letters A to Z, digits and spaces" in p for p in problems_in(refused))
-    form["name"] = "Severe home"
+    form["name"] = "Moms phone"
     assert (await client.post("/triggers", data=form)).status_code == 200
-    names = {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]}
-    assert names == {"tornado": "Severe home", "enhanced": "Severe (home)"}
+    assert {t["id"]: t["name"] for t in saved(data_dir)[0]["triggers"]} == names | {
+        "tornado": "Moms phone"
+    }
+    # A plain name has the rule in the page again.
+    box = re.search(r'<input name="name"[^>]*>', (await client.get("/triggers/tornado/edit")).text)
+    assert box and 'pattern="[A-Za-z0-9 ]+"' in box[0]
 
 
 @pytest.mark.anyio
@@ -1666,10 +1711,50 @@ async def test_a_test_s_callback_can_come_over_mqtt(data_dir: Path) -> None:
     assert asked[0]["url"] is None
     topic, _, token = asked[0]["mqtt_topic"].rpartition("/")
     # The shape both blueprints ask of it, and stormhook's own link.
-    assert topic == "trial/callback" and re.fullmatch(r"cb_[A-Za-z0-9_-]{43}", token)
+    assert topic == "trial/callback" and TOKEN.fullmatch(token)
     assert service.publisher is not None and service.publisher.take is not None
     await service.publisher.take(token, b'{"status": "succeeded"}')
     assert probe.message == "The automation ran and called back."
+    await ui.probes.aclose()
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_test_is_not_sent_where_its_callback_could_not_come(data_dir: Path) -> None:
+    receiver = Receiver()
+    service = with_broker(data_dir)
+    # A broker and no callback address, and with no location nothing listens to the broker.
+    ui = ui_for(data_dir, receiver, service=None)
+    async for client, token in signed_in(ui):
+        shown = await client.post("/triggers/tornado/test", data={"csrf": token})
+        (probe,) = ui.probes._probes.values()
+        await asyncio.wait_for(probe.done.wait(), 5)
+        shown = await client.get(f"/probes/{probe.id}")
+    # Sent with no callback to make, the receiver's answer would have passed for one.
+    assert receiver.payloads == [] and probe.state == "failed"
+    assert "The test was not sent." in shown.text and "the settings page" in shown.text
+    await ui.probes.aclose()
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_test_leaves_mqtt_out_once_the_broker_has_not_been_heard_from(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receiver = Receiver()
+    service = with_broker(data_dir, base_url=True)
+    monkeypatch.setattr(Publisher, "hears", property(lambda self: False))
+    ui = ui_for(data_dir, receiver, service=service)
+    async for client, token in signed_in(ui):
+        await client.post("/triggers/tornado/test", data={"csrf": token})
+        for _ in range(50):
+            if receiver.payloads:
+                break
+            await asyncio.sleep(0.01)
+    callback = receiver.payloads[0]["delivery"]["callback"]
+    assert (
+        callback["url"].startswith(f"{BASE_URL}/callbacks/cb_") and callback["mqtt_topic"] is None
+    )
     await ui.probes.aclose()
     await service.aclose()
 

@@ -11,8 +11,14 @@
   <input type="hidden" name="existing" value="1">
   <p class="muted">{{ kinds[kind] }}</p>
   {% endif %}
+  {% if kept_name %}
+  {# The browser would refuse the name it has, so the server checks a new one instead. #}
+  <label>Name <input name="name" id="trigger-name" value="{{ v.name or '' }}" aria-describedby="name-hint" required></label>
+  <p class="hint" id="name-hint">It can keep the name it has. A new one is letters, digits and spaces, different from every other trigger's name.</p>
+  {% else %}
   <label>Name <input name="name" id="trigger-name" value="{{ v.name or '' }}" placeholder="Tornado warning" pattern="[A-Za-z0-9 ]+" maxlength="63" title="Letters A to Z, digits and spaces" aria-describedby="name-hint" required></label>
   <p class="hint" id="name-hint">Letters, digits and spaces, different from every other trigger's name.</p>
+  {% endif %}
   {% if new %}
   <p id="trigger-id" hidden>ID: <code></code></p>
   <p class="hint">Blueprints and automations know the trigger by its ID. It is made from the name, and stays the same if you rename the trigger.</p>

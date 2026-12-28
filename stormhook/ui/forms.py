@@ -189,14 +189,21 @@ def trigger_name(typed: str) -> str:
     """Return a trigger's name with its spaces tidied, or raise :class:`FormError`.
 
     The pages take only what an id can be made from by one plain rule, so that a name and
-    its id are easily told to belong together. A file written by hand may hold any name.
+    its id are easily told to belong together. A file written by hand may hold any name,
+    and so may one saved by a version before 0.3.0; a trigger keeps such a name until it
+    is renamed.
     """
     name = re.sub(" +", " ", typed).strip(" ")
-    if not re.fullmatch(r"[A-Za-z0-9 ]{1,63}", name):
+    if not plain_name(name):
         raise FormError(
             ["The name can have letters A to Z, digits and spaces, up to 63 of them in all."]
         )
     return name
+
+
+def plain_name(name: str) -> bool:
+    """Whether ``name`` is one the pages take for a trigger that is new or renamed."""
+    return re.fullmatch(r"[A-Za-z0-9 ]{1,63}", name) is not None
 
 
 def trigger_id(name: str) -> str:

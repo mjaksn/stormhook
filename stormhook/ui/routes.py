@@ -866,6 +866,8 @@ def _targets_context(settings: Settings, problems: list[str] | None = None) -> d
                 "id": target.id,
                 "name": target.name,
                 "url": forms.mask_url(url) if url else None,
+                # Where this one reaches Home Assistant, which may not be where most do.
+                "address": forms.home_assistant_address([url]) if url else None,
                 "has_webhook_id": bool(url and forms.webhook_id(url)),
                 "used_by": used.get(target.id, []),
             }
@@ -1005,10 +1007,14 @@ def _edit_context(
     new: bool,
     problems: list[str] | None = None,
 ) -> dict[str, Any]:
+    triggers = settings.config.triggers
+    was = None if new else next((t.name for t in triggers if t.id == values.get("id")), None)
     return {
         "nav": "triggers",
         "problems": problems or [],
         "new": new,
+        # A name from before the pages asked for a plain one, which the trigger can keep.
+        "kept_name": was if was is not None and not forms.plain_name(was) else None,
         "kind": kind,
         "kinds": forms.KINDS,
         "v": values,
@@ -1084,7 +1090,8 @@ async def edit_trigger(request: Request, trigger_id: str) -> Response:
 async def save_trigger(request: Request) -> Response:
     """Add a trigger, or replace one with what its form says.
 
-    A new trigger's id is made from its name, and stays when the name is changed.
+    A new trigger's id is made from its name, and stays when the name is changed. A name
+    is checked when it is new or changed, so a trigger keeps the one it has.
     The form can add a target too, for this trigger. Both are saved at once, so neither
     is ever there without the other.
     """
@@ -1103,8 +1110,12 @@ async def save_trigger(request: Request) -> Response:
             others = known if new else [t for t in known if t.id != trigger_id]
             if not new and len(others) == len(known):
                 raise forms.FormError(["That trigger no longer exists."])
-            name = forms.trigger_name(form.get("name", ""))
-            forms.distinct_trigger(name, others)
+            was = None if new else next(t.name for t in known if t.id == trigger_id)
+            name = form.get("name", "")
+            # A name it has already can stay: an earlier version's pages took any.
+            if name != was:
+                name = forms.trigger_name(name)
+                forms.distinct_trigger(name, others)
             if new:
                 trigger_id = forms.trigger_id(name)
             target = forms.new_target(form, settings.config.targets)
@@ -1227,7 +1238,10 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
     if trigger is None:
         raise HTTPException(404, "No such trigger.")
     ui = _ui(request)
-    listening = ui.service is not None and ui.service.publisher is not None
+    service = ui.service
+    listening = (
+        service is not None and service.publisher is not None and service.callbacks.over_mqtt
+    )
     probe = ui.probes.start(trigger, settings, ui.history, zone=_zone(ui), listening=listening)
     if probe is None:
         return _page(request, "_probe.html", {"probe": None, "busy": True})

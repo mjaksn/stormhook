@@ -36,7 +36,7 @@
       <input type="hidden" name="existing" value="1">
       <label>Name <input name="name" value="{{ form.name if wrong else t.name }}" required></label>
       {% if t.url %}<p class="hint">Its URL stays as it is, unless you make a new Webhook ID or type a new URL.</p>{% endif %}
-      {{ url_box("new-url-of-" ~ t.id, "url", "New URL", "url-of-" ~ t.id, "Leave blank to keep the saved one" if t.url else example, shown=not t.url, lost=wrong and lost_url) }}
+      {{ url_box("new-url-of-" ~ t.id, "url", "New URL", "url-of-" ~ t.id, "Leave blank to keep the saved one" if t.url else example, shown=not t.url, lost=wrong and lost_url, base=t.address) }}
       <button type="submit">Save</button>
     </form>
     {% if t.used_by %}<p class="hint">To delete this target, first give its triggers another one.</p>{% endif %}
