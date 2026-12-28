@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
+{% from "_url_hint.html" import url_hint with context %}
 {% block main %}
 <h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
 <form method="post" action="{{ root }}/triggers" class="stack">
@@ -100,9 +101,17 @@
         {% for t in targets %}<option value="{{ t.id }}" {% if v.target == t.id %}selected{% endif %}>{{ t.name }}</option>{% endfor %}
       </select>
     </label>
-    {% else %}
-    <p class="bad">Add a <a href="{{ root }}/targets">target</a> first.</p>
     {% endif %}
+    <details id="new-target" class="stack"{% if not targets or v.new_target_id or v.new_target_name or v.new_target_url %} open{% endif %}>
+      <summary>Add a new target</summary>
+      <p class="hint">{% if targets %}It is saved together with this trigger, which then reports there instead of to the target above. Leave all three boxes empty to use the one above.{% else %}There is no target yet, so this trigger needs one. The two are saved together.{% endif %}</p>
+      <label>Target id <input name="new_target_id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ v.new_target_id or '' }}"></label>
+      <p class="hint">A short name for stormhook's own use, not the automation's Webhook ID. Lower case letters, digits and hyphens. It cannot be changed later.</p>
+      <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"></label>
+      <label>Target URL <input name="new_target_url" autocomplete="off" aria-describedby="new-target-url" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id"></label>
+      {% if v.new_target_url %}<p class="bad">The URL you typed was not kept. Type it again before you save.</p>{% endif %}
+      {{ url_hint("new-target-url") }}
+    </details>
     <p>Report when it</p>
     {% for t in transitions %}
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>

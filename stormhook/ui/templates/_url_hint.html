@@ -1,0 +1,3 @@
+{% macro url_hint(box) -%}
+<p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://{{ "homeassistant" if in_app else "192.0.2.20" }}:8123/api/webhook/<strong>your-webhook-id</strong></code>{% if not in_app %}, with your Home Assistant's own address{% endif %}.</p>
+{%- endmacro %}

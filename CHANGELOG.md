@@ -25,6 +25,7 @@ says how.
 - An NWS alerts trigger's form has a list of the NWS event names to search and tick, in
   place of a box to type them in. A name that is not in the list can still be typed. What
   is saved does not change.
+- A trigger's form can add a new target, and saves the two together.
 
 ### Changed
 

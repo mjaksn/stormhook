@@ -1009,7 +1009,11 @@ async def edit_trigger(request: Request, trigger_id: str) -> Response:
 
 @router.post("/triggers", response_class=HTMLResponse)
 async def save_trigger(request: Request) -> Response:
-    """Add a trigger, or replace one with what its form says."""
+    """Add a trigger, or replace one with what its form says.
+
+    The form can add a target too, for this trigger. Both are saved at once, so neither
+    is ever there without the other.
+    """
     form = await _form(request)
     kind = form.get("kind", "")
     new = not form.get("existing")
@@ -1018,9 +1022,16 @@ async def save_trigger(request: Request) -> Response:
         settings = await _load(request)
         _signed_in_or_403(request, settings)
         data = forms.config_data(settings.config)
+        secrets = forms.secrets_data(settings.secrets)
         triggers = data.setdefault("triggers", [])
         try:
+            target = forms.new_target(form, {t.id for t in settings.config.targets})
+            if target is not None:
+                data.setdefault("targets", []).append({"id": target.id, "name": target.name})
+                secrets.setdefault("targets", {})[target.id] = {"url": target.url}
             fields = forms.trigger_fields(form, kind, trigger_id)
+            if target is not None:
+                fields["target"] = target.id
             index = next((i for i, t in enumerate(triggers) if t["id"] == trigger_id), None)
             if new and index is not None:
                 raise forms.FormError([f"id: {trigger_id} is already used by another trigger"])
@@ -1030,11 +1041,11 @@ async def save_trigger(request: Request) -> Response:
                 triggers.append(fields)
             else:
                 triggers[index] = fields
-            checked = forms.checked_config(data)
+            checked = Settings(forms.checked_config(data), forms.checked_secrets(secrets))
         except forms.FormError as e:
             ctx = _edit_context(settings, kind, form, new=new, problems=e.problems)
             return _page(request, "trigger.html", ctx, status=400)
-        return await _save(request, Settings(checked, settings.secrets))
+        return await _save(request, checked)
 
 
 @router.post("/triggers/{trigger_id}/enabled", response_class=HTMLResponse)

@@ -1,8 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Targets{% endblock %}
-{% macro url_hint(box) -%}
-<p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://{{ "homeassistant" if in_app else "192.0.2.20" }}:8123/api/webhook/<strong>your-webhook-id</strong></code>{% if not in_app %}, with your Home Assistant's own address{% endif %}.</p>
-{%- endmacro %}
+{% from "_url_hint.html" import url_hint with context %}
 {% block main %}
 <h1>Targets</h1>
 <p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here. Its last four characters are shown: they are the end of the Webhook ID in the automation, if the two match.</p>

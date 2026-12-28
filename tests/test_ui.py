@@ -652,6 +652,87 @@ def trigger_form(token: str, kind: str, trigger_id: str, **fields: str) -> dict[
     }
 
 
+NEW_URL = "http://192.0.2.20:8123/api/webhook/a-second-made-up-id-5678"
+NEW_TARGET = {
+    "new_target_id": "ha-2",
+    "new_target_name": "Second automation",
+    "new_target_url": NEW_URL,
+}
+
+
+@pytest.mark.anyio
+async def test_a_target_added_on_a_triggers_page_is_saved_with_it_and_used(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    for path in ("/triggers/new", "/triggers/tornado/edit"):
+        page = (await client.get(path)).text
+        for name in NEW_TARGET:
+            assert f'name="{name}"' in page, path
+        assert "/api/webhook/<strong>your-webhook-id</strong>" in page
+    form = trigger_form(token, "nws.alerts", "two", events="Flood Watch", **NEW_TARGET)
+    response = await client.post("/triggers", data=form)
+    assert response.status_code == 200, problems_in(response)
+    cfg, secrets = saved(data_dir)
+    assert next(t for t in cfg["triggers"] if t["id"] == "two")["target"] == "ha-2"
+    assert {t["id"]: t["name"] for t in cfg["targets"]}["ha-2"] == "Second automation"
+    assert secrets["targets"] == {"ha": {"url": TARGET_URL}, "ha-2": {"url": NEW_URL}}
+    config.load(data_dir)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"new_target_url": ""}, "The new target needs a URL."),
+        ({"new_target_name": " "}, "The new target needs a name."),
+        ({"new_target_id": ""}, "The new target needs an id."),
+        ({"new_target_id": "ha"}, "The new target's id, ha, is already used by another target."),
+        ({"new_target_url": "made-up-key"}, "url"),
+        ({"events": ""}, "Choose at least one NWS event."),
+    ],
+)
+async def test_a_mistake_beside_a_new_target_saves_nothing_and_keeps_the_rest(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+    data_dir: Path,
+    changes: dict[str, str],
+    problem: str,
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    fields = {"events": "Flood Watch", **NEW_TARGET, **changes}
+    response = await client.post(
+        "/triggers", data=trigger_form(token, "nws.alerts", "two", **fields)
+    )
+    assert response.status_code == 400
+    assert any(problem in html.unescape(p) for p in problems_in(response)), problems_in(response)
+    assert saved(data_dir) == before
+    page = response.text
+    assert 'value="Trigger two"' in page
+    assert ticked(page) == ([fields["events"]] if fields["events"] else [])
+    # The part of the form that holds the new target is open, with what was typed but
+    # its URL, which no page shows again.
+    assert re.search(r'<details id="new-target"[^>]* open>', page)
+    if name := fields["new_target_name"].strip():
+        assert f'value="{name}"' in page
+    assert "5678" not in page and "made-up-key" not in page
+    assert ("The URL you typed was not kept" in page) == bool(fields["new_target_url"])
+
+
+@pytest.mark.anyio
+async def test_a_first_trigger_can_be_set_up_with_its_target_at_once(tmp_path: Path) -> None:
+    ui = ui_for(tmp_path)
+    async for client, token in signed_in(ui):
+        page = (await client.get("/triggers/new")).text
+        assert re.search(r'<details id="new-target"[^>]* open>', page)
+        assert '<select name="target"' not in page
+        form = trigger_form(token, "nws.alerts", "two", events="Flood Watch", **NEW_TARGET)
+        del form["target"]
+        response = await client.post("/triggers", data=form)
+        assert response.status_code == 200, problems_in(response)
+    assert [t["target"] for t in saved(tmp_path)[0]["triggers"]] == ["ha-2"]
+
+
 def ticked(page: str) -> list[str]:
     """Return the NWS event names whose boxes are ticked, in the page's order."""
     boxes = re.findall(r'<input type="checkbox" name="events" value="([^"]*)"([^>]*)>', page)

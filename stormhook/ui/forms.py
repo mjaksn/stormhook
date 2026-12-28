@@ -7,7 +7,8 @@ it is about, never by the value given, which may be a secret.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -117,6 +118,36 @@ def _text(form: Mapping[str, Any], name: str) -> str:
 def _optional_number(form: Mapping[str, Any], name: str) -> str | None:
     value = _text(form, name)
     return value or None
+
+
+@dataclass(frozen=True)
+class NewTarget:
+    """A target typed in on a trigger's form, to be saved with the trigger."""
+
+    id: str
+    name: str
+    url: str
+
+
+def new_target(form: Mapping[str, Any], taken: Container[str]) -> NewTarget | None:
+    """Return the target a trigger's form adds, or None where its boxes are all empty.
+
+    Raises :class:`FormError` for one that is not whole, or whose id is in ``taken``.
+    The models check the values.
+    """
+    target = NewTarget(*(_text(form, f"new_target_{name}") for name in ("id", "name", "url")))
+    if not (target.id or target.name or target.url):
+        return None
+    problems = [
+        f"The new target needs {what}."
+        for value, what in ((target.id, "an id"), (target.name, "a name"), (target.url, "a URL"))
+        if not value
+    ]
+    if target.id in taken:
+        problems.append(f"The new target's id, {target.id}, is already used by another target.")
+    if problems:
+        raise FormError(problems)
+    return target
 
 
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:
