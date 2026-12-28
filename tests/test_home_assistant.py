@@ -151,7 +151,7 @@ async def test_every_address_on_the_containers_pages_is_at_the_root(data_dir: Pa
 
 def test_no_page_or_script_has_an_address_of_its_own() -> None:
     """Every address of stormhook's in a template starts with the path, and no script has one."""
-    elsewhere = ("https://", "/_my_redirect/blueprint_import?")
+    elsewhere = ("https://", "/_my_redirect/blueprint_import?", "/_my_redirect/blueprints")
     ui = Path(__file__).parent.parent / "stormhook" / "ui"
     for template in sorted((ui / "templates").glob("*.html")):
         text = template.read_text(encoding="utf-8")
@@ -485,6 +485,8 @@ async def test_the_blueprint_buttons_open_this_home_assistants_own_import_page(
         page = (await client.get("/targets")).text
     links = re.findall(r'<a [^>]*href="/_my_redirect/blueprint_import\?[^>]*>', page)
     assert len(links) == 2
+    links += re.findall(r'<a [^>]*href="/_my_redirect/blueprints"[^>]*>', page)
+    assert len(links) == 3
     # Out of the frame, or Home Assistant would open inside itself.
     assert all('target="_top"' in link for link in links)
     assert "my.home-assistant.io" not in page

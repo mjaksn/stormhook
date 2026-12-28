@@ -1208,24 +1208,30 @@ async def test_a_trigger_the_loader_would_refuse_is_shown_again_with_why(
 
 
 @pytest.mark.anyio
-async def test_a_triggers_id_is_shown_to_copy_and_never_typed(
+async def test_a_triggers_id_is_neither_shown_nor_typed(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
     client, _, _ = session
     new = (await client.get("/triggers/new")).text
     assert 'name="id"' not in new
-    assert 'src="/static/trigger_id.js"' in new
-    for path in ("/triggers", "/triggers/tornado/edit"):
-        page = (await client.get(path)).text
-        assert '<code id="id-of-tornado">tornado</code>' in page, path
-        assert 'data-copy="id-of-tornado"' in page, path
-        assert '<script src="/static/copy.js" defer></script>' in page, path
-    for script in ("copy.js", "trigger_id.js"):
-        assert (await client.get(f"/static/{script}")).status_code == 200
-    # Kept from the form that changes it, where nobody can type it either.
-    assert re.findall(r'<input[^>]*name="id"[^>]*>', page) == [
+    listed = (await client.get("/triggers")).text
+    changed = (await client.get("/triggers/tornado/edit")).text
+    for page in (new, listed, changed):
+        assert "ID: " not in page and "by its ID" not in page
+        assert "<code>tornado</code>" not in page and "id-of-" not in page
+    # Kept in the form that changes it, where nobody can type it.
+    assert re.findall(r'<input[^>]*name="id"[^>]*>', changed) == [
         '<input type="hidden" name="id" value="tornado">'
     ]
+
+
+@pytest.mark.anyio
+async def test_the_targets_page_says_how_some_alerts_ring_and_others_do_not(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    page = " ".join((await client.get("/targets")).text.split())
+    assert "make a second target with an automation of its own" in page
 
 
 @pytest.mark.parametrize(
@@ -1817,6 +1823,69 @@ async def test_the_targets_page_imports_each_blueprint(data_dir: Path) -> None:
         assert link, name
         assert 'href="https://my.home-assistant.io/redirect/blueprint_import/?' in link[0]
         assert 'target="_blank"' in link[0] and "noreferrer" in link[0]
+
+
+@pytest.mark.anyio
+async def test_the_targets_page_opens_the_blueprints_already_imported(data_dir: Path) -> None:
+    async for client, _ in signed_in(ui_for(data_dir)):
+        page = (await client.get("/targets")).text
+    (link,) = re.findall(
+        r'<a [^>]*href="https://my.home-assistant.io/redirect/blueprints/"[^>]*>', page
+    )
+    assert 'target="_blank"' in link and "noreferrer" in link
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("default", ["F", "C"])
+async def test_a_forecast_trigger_starts_with_the_default_unit_picked(
+    data_dir: Path, default: str
+) -> None:
+    path = data_dir / config.CONFIG_FILE
+    text = path.read_text(encoding="utf-8")
+    path.write_text(f'{text}\n[units]\ntemperature = "{default}"\n', encoding="utf-8")
+    async for client, _ in signed_in(ui_for(data_dir)):
+        page = (await client.get("/triggers/new?kind=nws.forecast")).text
+    unit = re.search(r'<select name="unit">(.*?)</select>', page, re.S)
+    assert unit
+    assert re.findall(r'<option value="(\w*)" (\w*)>', unit[1]) == [
+        ("F", "selected" if default == "F" else ""),
+        ("C", "selected" if default == "C" else ""),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_with_no_unit_of_its_own_is_saved_in_the_default_it_had(
+    data_dir: Path,
+) -> None:
+    path = data_dir / config.CONFIG_FILE
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + """
+[units]
+temperature = "C"
+
+[[triggers]]
+id = "frost"
+name = "Frost"
+source = "nws.forecast"
+metric = "min_temperature"
+below = 0
+within_hours = 24
+target = "ha"
+report = ["started"]
+""",
+        encoding="utf-8",
+    )
+    async for client, token in signed_in(ui_for(data_dir)):
+        page = (await client.get("/triggers/frost/edit")).text
+        assert '<option value="C" selected>' in page
+        form = trigger_form(token, "nws.forecast", "frost", target="ha")
+        form |= {"existing": "1", "id": "frost", "metric": "min_temperature", "direction": "below"}
+        form |= {"threshold": "0", "unit": "C", "within_hours": "24"}
+        assert (await client.post("/triggers", data=form)).status_code == 200
+    (frost,) = [t for t in config.load(data_dir).config.triggers if t.id == "frost"]
+    assert isinstance(frost, config.NwsForecastTrigger)
+    assert (frost.unit, frost.below) == ("C", 0)
 
 
 @pytest.mark.anyio

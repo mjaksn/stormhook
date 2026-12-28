@@ -261,6 +261,28 @@ def test_a_value_that_cannot_be_read_is_left_out_and_named() -> None:
     assert sorted(skipped) == ["max_temperature"] + ["min_temperature"] * 3
 
 
+@pytest.mark.parametrize(
+    ("value", "kept"), [(-100, False), (-91, False), (-80, True), (134, True), (141, False)]
+)
+def test_a_value_no_place_can_have_is_left_out_but_a_record_is_not(value: int, kept: bool) -> None:
+    # The gridpoint has given -100 °F as a night's low beside a high of 62.
+    night = ("2026-12-08T01:00:00+00:00/PT14H", value)
+    day = ("2026-12-08T13:00:00+00:00/PT13H", value)
+    skipped: list[str] = []
+    found = parse(grid_body(lows=[night], highs=[day]), zone=CHICAGO, skipped=skipped)
+    assert sorted(found) == (
+        ["max_temperature/2026-12-08", "min_temperature/2026-12-08"] if kept else []
+    )
+    assert skipped == ([] if kept else ["min_temperature", "max_temperature"])
+
+
+@pytest.mark.parametrize("real_first", [True, False])
+def test_a_value_no_place_can_have_does_not_take_a_real_ones_place(real_first: bool) -> None:
+    real, bad = ("2026-12-06T01:00:00+00:00/PT14H", 29), ("2026-12-06T10:00:00+00:00/PT2H", -100)
+    found = items(grid_body(lows=[real, bad] if real_first else [bad, real]))
+    assert found["min_temperature/2026-12-06"].value("F") == 29
+
+
 def test_a_series_in_fahrenheit_is_read_as_well() -> None:
     body = grid_body()
     series = body["properties"]["minTemperature"]
@@ -329,6 +351,20 @@ def test_an_item_ends_as_expired_once_its_range_passes_even_on_a_304() -> None:
         ("ended", "min_temperature/2026-12-06", "expired"),
     ]
     assert "min_temperature/2026-12-06" not in second.tracked
+
+
+@pytest.mark.parametrize("unread", [None, {}])
+def test_an_impossible_value_held_from_an_earlier_version_ends_and_may_start_again(
+    unread: dict[str, ForecastItem] | None,
+) -> None:
+    bad = low(-100)
+    result = diff({bad.id: bad}, unread, now=NOW)
+    assert result.changes == [Change("ended", bad, "forecast_changed")]
+    assert result.tracked == {}
+    # The night is not over: its real low is news.
+    real = low(29)
+    after = diff(result.tracked, {real.id: real}, now=NOW, ended=result.ended)
+    assert after.changes == [Change("started", real)]
 
 
 def test_a_value_whose_range_has_passed_is_not_started() -> None:
@@ -928,6 +964,77 @@ async def test_a_restart_remembers_what_was_started(data_dir: Path, target: Targ
     await again.aclose()
     # One start only, not a second at the restart.
     assert [b["transition"] for b in target.bodies] == ["started"]
+
+
+def later_body(lows: list[tuple[str, float]]) -> dict[str, Any]:
+    """Return a newer forecast than :func:`grid_body` gives, with these lows."""
+    return grid_body(lows, updated="2026-12-05T20:26:56+00:00")
+
+
+TONIGHT, TOMORROW = "2026-12-06T01:00:00+00:00/PT14H", "2026-12-07T01:00:00+00:00/PT14H"
+
+
+@pytest.mark.anyio
+async def test_an_impossible_low_starts_no_cold_trigger(
+    data_dir: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    poller = poller_for(data_dir, Api(ok(grid_body([(TONIGHT, -100), (TOMORROW, 40)]))), target)
+    (trigger,) = config.load(data_dir).config.triggers
+    await poller.poll_once()
+    await drain(poller.sender)
+    # The low is not known, so neither is whether the trigger has something.
+    known = poller.current(trigger)
+    await poller.aclose()
+    assert target.bodies == []
+    assert not known
+    assert "Left out 1 forecast value(s)" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_an_impossible_low_neither_changes_nor_ends_a_real_one(
+    data_dir: Path, target: Target
+) -> None:
+    bad = later_body([(TONIGHT, -100), (TOMORROW, 40)])
+    warmer = grid_body([(TONIGHT, 40), (TOMORROW, 40)], updated="2026-12-05T21:26:56+00:00")
+    poller = poller_for(data_dir, Api(ok(grid_body()), ok(bad), ok(warmer)), target)
+    seen = []
+    for _ in range(3):
+        await poller.poll_once()
+        await drain(poller.sender)
+        seen.append([(b["transition"], b["item"]["value"]) for b in target.bodies])
+    await poller.aclose()
+    assert seen == [
+        [("started", 29)],
+        [("started", 29)],
+        [("started", 29), ("ended", 40)],
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("next_low", [-100, None, 29, 40])
+async def test_an_alert_started_by_an_impossible_low_ends_after_an_upgrade(
+    data_dir: Path, target: Target, monkeypatch: pytest.MonkeyPatch, next_low: int | None
+) -> None:
+    lows: list[tuple[str, float]] = [(TONIGHT, -100), (TOMORROW, 40)]
+    with monkeypatch.context() as before:
+        before.setattr(nws_forecast, "plausible", lambda celsius: True)
+        old = poller_for(data_dir, Api(ok(grid_body(lows))), target)
+        await old.poll_once()
+        await drain(old.sender)
+        await old.aclose()
+    assert [(b["transition"], b["item"]["value"]) for b in target.bodies] == [("started", -100)]
+    lows = [(TOMORROW, 40)] if next_low is None else [(TONIGHT, next_low), (TOMORROW, 40)]
+    new = poller_for(data_dir, Api(ok(later_body(lows))), target)
+    await new.poll_once()
+    await drain(new.sender)
+    await new.aclose()
+    # A real low that is a freeze too corrects the alert, and anything else ends it.
+    said = [
+        (b["transition"], b["item"].get("end_reason"), b["item"]["value"])
+        for b in target.bodies[1:]
+    ]
+    expected = {29: ("updated", None, 29), 40: ("ended", "forecast_changed", 40)}
+    assert said == [expected.get(next_low or 0, ("ended", "forecast_changed", -100))]
 
 
 @pytest.mark.anyio

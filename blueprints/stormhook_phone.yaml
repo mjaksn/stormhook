@@ -86,27 +86,18 @@ blueprint:
       selector:
         text:
           multiple: true
-    trigger_ids:
-      name: Only these stormhook triggers
+    ring_on_silent:
+      name: Ring even on silent
       description: >-
-        The IDs of the triggers to act on, such as `tornado-warning`. Copy each from
-        stormhook's Triggers page. Leave empty for every trigger that uses the webhook. For
-        one that is not listed nothing runs, and stormhook is not called back.
-      default: []
-      selector:
-        text:
-          multiple: true
-    loud_trigger_ids:
-      name: Ring even on silent for these
-      description: >-
-        The IDs of the stormhook triggers whose alert rings when it starts, even with the
-        phone on silent. Copy each from stormhook's Triggers page. On an iPhone, allow critical alerts for the app; they also get
+        On, every alert from this automation rings when it starts, even with the phone on
+        silent. A change and the end do not. To have only some weather ring, give that
+        weather's triggers a target of their own in stormhook, and make a second automation
+        for it with this on. On an iPhone, allow critical alerts for the app; they also get
         past Do Not Disturb. Android plays the alert as an alarm, so there Do Not Disturb
         has to allow alarms.
-      default: []
+      default: false
       selector:
-        text:
-          multiple: true
+        boolean:
     say_when_over:
       name: Say when it is over
       description: >-
@@ -172,11 +163,7 @@ variables:
   picked: !input phones
   phone_groups: !input phone_groups
   notify_actions: !input notify_actions
-  trigger_ids: !input trigger_ids
-  loud_trigger_ids: !input loud_trigger_ids
-  for_this: >-
-    {{ trigger_ids | length == 0
-    or trigger.json.trigger.id in trigger_ids | map('trim') | map('lower') | list }}
+  ring_on_silent: !input ring_on_silent
   say_when_over: !input say_when_over
   stormhook_url: !input stormhook_url
   item: "{{ trigger.json.item }}"
@@ -223,8 +210,7 @@ variables:
   tag: >-
     {{ (this.entity_id ~ '/' ~ trigger.json.trigger.id ~ '/' ~ item.id) | md5 }}
   loud: >-
-    {{ transition == 'started'
-    and trigger.json.trigger.id in loud_trigger_ids | map('trim') | map('lower') | list }}
+    {{ ring_on_silent and transition == 'started' }}
   # How long Google keeps an alert for an Android phone that is offline, in milliseconds:
   # until the weather is due to end, so that none turns up long after it. At least an
   # hour, and at most the four weeks Google allows.
@@ -278,9 +264,6 @@ variables:
     {% endif %}
     {{ {'title': title, 'message': message, 'data': data} }}
     {% endif %}
-
-conditions:
-  - "{{ for_this }}"
 
 actions:
   # A name that is not an action ends the automation, whatever it is told to do on an

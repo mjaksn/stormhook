@@ -26,7 +26,8 @@ of its own right after.
   **Re-import blueprint**. Without a broker nothing changes. With a callback address set
   as well, the topic is left out once stormhook has not been able to listen to the broker
   for two minutes, so that the address is used, which does need the `rest_command`.
-- Buttons on the targets page that open Home Assistant's import page for each blueprint.
+- Buttons on the targets page that open Home Assistant's import page for each blueprint, and
+  one that opens its list of blueprints.
 - The targets page says beside each URL that it has to end in the automation's Webhook ID,
   with an example.
 - An NWS alerts trigger's form has a list of the NWS event names to search and tick, in
@@ -45,12 +46,18 @@ of its own right after.
 
 ### Changed
 
+- **The blueprints no longer ask for trigger ids, so check your automations once you have
+  imported them again.** The phone alerts blueprint has one switch, **Ring even on silent**, in
+  place of the list **Ring even on silent for these**. It is off until you turn it on, so an
+  automation that had something in that list no longer rings on silent before you do. **Only
+  these stormhook triggers** is gone from both blueprints, so an automation that had something
+  in it now acts on every trigger that uses its webhook. To treat some triggers differently,
+  give them a target and an automation of their own.
 - The blueprints say what **stormhook's own address** is for, when to fill it in and what
   with.
 - The settings pages no longer ask for an id. A target needs only a name, and its id is not
-  shown. A trigger's id is made from its name, so "Tornado alert" is `tornado-alert`, and the
-  pages show it to copy into a blueprint or an automation. For that, a trigger's name can have
-  only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
+  shown. A trigger's id is made from its name, so "Tornado alert" is `tornado-alert`, and is not
+  shown either. For that, a trigger's name can have only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
   you have keep their ids, so automations, sensors and the history go on as they were, and a
   `config.toml` written by hand is read as before. A trigger with another kind of name works
   as it did, and keeps it until you rename it. The status page and the failure email name
@@ -70,6 +77,16 @@ of its own right after.
 - `callbacks.base_url` is no longer required for a trigger that expects a callback while
   an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
   such a configuration, so set the address again before going back to it.
+- A forecast trigger's form has the unit from the settings picked, in place of a choice called
+  "The default", and saves the one that is picked. A trigger that names none in `config.toml`
+  still follows the settings until it is saved from the form.
+
+### Fixed
+
+- A false alert from a temperature trigger. The NWS forecast has given -100 °F as a night's
+  low beside a mild high, and stormhook took it for the low. A value below about -90 °F or
+  above 140 °F is now left out, so it neither starts an alert nor hides or ends a real one.
+  An alert that such a value started ends at the first good read after the upgrade.
 
 ## 0.2.0 - 2026-12-27
 

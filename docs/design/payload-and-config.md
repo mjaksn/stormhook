@@ -373,7 +373,8 @@ are two items, each starting on its own.
   it ends on. Two values of one metric centred on the same date are one item, the more
   extreme of the two.
 - `value` is a whole degree, rounded as the NWS shows it (halves up), in the
-  trigger's own `unit` if it names one, or the default from `[units]` if not.
+  trigger's own `unit` if it names one, or the default from `[units]` if not. The
+  settings pages always save one, with the default picked for a new trigger.
 - `valid_from` and `valid_to` are the range, in place of a single time: the gridpoint
   gives no moment for a low or high.
 - No `url`: the gridpoint's names the home's grid cell, about 2.5 km across, and would
@@ -400,6 +401,14 @@ the trigger reports `ended` and that try comes before the next poll; once a poll
 queued its `ended`, the two are dropped together, as for an alert. Where the trigger
 reports no `ended`, the late `started` is dropped: nothing would follow it, and alone it
 would be an alarm for a night that is over.
+
+A value below -68 °C or above 60 °C, about -90 and 140 °F, is left out like one that
+cannot be read. Nowhere the NWS forecasts has been as cold or as hot, and the gridpoint has
+given -100 °F as a night's low beside a high of 62 °F, which looks like what stands there for no
+value. So it starts no trigger, and does not take the place of a real value held for the
+same night, which goes on as it was. Versions up to 0.2.0 took it for the low: an item one of
+them held with such a value, and what a trigger started for it, ends with
+`forecast_changed` at the first good poll, unless that brings the real value.
 
 A forecast with no low that can be read, or no high, while an enabled trigger reads
 that one, fails the poll and changes nothing: the gridpoint always carries a week of
@@ -843,8 +852,8 @@ case. The files need no such thing: two targets that share a name still load.
 
 On the settings pages a trigger's name is letters A to Z, digits and spaces, up to 63 of them,
 and a new trigger's id is that name in lower case with hyphens for the spaces: "Tornado alert" is
-`tornado-alert`. The id is shown to copy, never typed, and stays when the trigger is renamed,
-since blueprints, automations, sensors and the history know the trigger by it. A name is refused
+`tornado-alert`. The id is neither shown nor typed, and stays when the trigger is renamed, since
+sensors, the history and automations written by hand know the trigger by it. A name is refused
 if another trigger has it, or has the id that goes with it. In the files a name can be any text,
 and so can one saved by the pages of a version before 0.3.0. Such a name still loads, and the
 trigger keeps it through any other change made from its page; only a new name is checked.

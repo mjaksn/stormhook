@@ -50,6 +50,7 @@ __all__ = [
     "fetch_grid",
     "fetch_point",
     "parse",
+    "plausible",
 ]
 
 # The name this source goes by in payloads, trigger settings and saved records.
@@ -65,6 +66,9 @@ _SERIES: dict[Metric, str] = {
     "min_temperature": "minTemperature",
     "max_temperature": "maxTemperature",
 }
+# In Celsius, about -90 and 140 °F. No place the NWS forecasts for has been below -80 °F
+# or above 134 °F, so a value past these is no forecast, however extreme the weather.
+_COLDEST, _HOTTEST = -68.0, 60.0
 _DURATION = re.compile(r"^P(?:(?P<d>\d+)D)?(?:T(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?)?$")
 
 
@@ -77,6 +81,15 @@ def convert(celsius: float, unit: Unit) -> int:
     value = celsius * 9 / 5 + 32 if unit == "F" else celsius
     # Rounded first to drop the float error in a value like 29.000000000000004.
     return math.floor(round(value, 6) + 0.5)
+
+
+def plausible(celsius: float) -> bool:
+    """Whether ``celsius`` can be a temperature where the NWS forecasts.
+
+    The gridpoint has given a night's low as -100 °F beside a mild high, which looks like
+    what stands there for no value. Taken for a low, it is the hardest freeze there is.
+    """
+    return _COLDEST <= celsius <= _HOTTEST
 
 
 class ForecastItem(BaseModel):
@@ -284,9 +297,10 @@ def parse(
 ) -> dict[str, ForecastItem]:
     """Return the lows and highs in a gridpoint response, by id.
 
-    A value that cannot be read is left out, and its metric added to ``skipped``. Two
-    values of one metric whose ranges centre on the same local date are one item, the
-    more extreme of the two: a low is the lowest, a high the highest.
+    A value that cannot be read, or that no place can have (:func:`plausible`), is left
+    out, and its metric added to ``skipped``. Two values of one metric whose ranges
+    centre on the same local date are one item, the more extreme of the two: a low is
+    the lowest, a high the highest.
     """
     properties = body["properties"]
     updated: datetime | None = None
@@ -312,8 +326,9 @@ def parse(
                 if isinstance(value, bool) or not isinstance(value, int | float):
                     raise TypeError("not a number")
                 celsius = _celsius(float(value), uom)
-                if not math.isfinite(celsius):
-                    raise ValueError("not a finite number")
+                # Not true of a NaN either.
+                if not plausible(celsius):
+                    raise ValueError("not a temperature")
                 start, end = _range(entry["validTime"])
                 middle = start + (end - start) / 2
                 local = middle.astimezone(zone).date()
@@ -340,7 +355,7 @@ def _beyond(a: ForecastItem, b: ForecastItem) -> bool:
     return a.celsius < b.celsius if a.metric == "min_temperature" else a.celsius > b.celsius
 
 
-EndReason = Literal["expired"]
+EndReason = Literal["expired", "forecast_changed"]
 
 
 @dataclass(frozen=True)
@@ -388,6 +403,10 @@ def diff(
     latest version of it has passed: a forecast that moves the range later keeps it
     going rather than ending it and starting it again. An item that has ended is not
     started again while it is remembered, in ``ended``, until a day after its range.
+
+    A version before 0.3.0 could hold a value that no place can have (:func:`plausible`),
+    and start a trigger for it. Unless the response has the real one, that item ends as
+    ``forecast_changed``, and is not remembered: its real value may still come.
     """
     changes: list[Change] = []
     tracked: dict[str, ForecastItem] = {}
@@ -400,6 +419,9 @@ def diff(
         if item.is_over(now):
             changes.append(Change("ended", held, "expired"))
             memory[key] = max(held.valid_to, item.valid_to) + REMEMBER_ENDED
+            continue
+        if not plausible(item.celsius):
+            changes.append(Change("ended", held, "forecast_changed"))
             continue
         if item is not held and (
             item.celsius != held.celsius

@@ -1028,6 +1028,8 @@ def _edit_context(
         "v": values,
         "targets": settings.config.targets,
         "ha_address": _home_assistant_address(settings),
+        # For a new trigger, and one from a file that names no unit and so follows this.
+        "default_unit": settings.config.units.temperature,
         "days": forms.DAYS,
         "levels": forms.LEVELS,
         "hazards": forms.HAZARDS,
