@@ -605,9 +605,11 @@ match both version strings, builds the sdist and the wheel with
 `mjaksn/workflows` and pushes it to `ghcr.io/mjaksn/stormhook` and Docker Hub as the
 version, as MAJOR.MINOR and as `latest`, checks that the pushed image starts and
 reports that version, and then creates the GitHub release with that version's
-`CHANGELOG.md` section as its notes. CI builds and installs the wheel and rehearses
-the image build on every pull request, so the release path is exercised before a tag
-needs it.
+`CHANGELOG.md` section as its notes. It also builds the Home Assistant app on that image,
+for amd64 and arm64, and pushes it to `ghcr.io/mjaksn/stormhook-home-assistant` with the
+same tags; the release page does not wait for that. CI builds and installs the wheel and
+rehearses both image builds on every pull request, so the release path is exercised before
+a tag needs it.
 
 The Home Assistant app has the version of the image inside it, named in
 `home-assistant/config.yaml`. Home Assistant offers whatever version that file on main
@@ -617,12 +619,9 @@ the image is out.
 Nobody can install the app yet, whatever version of stormhook is out. What is left, in
 this order:
 
-1. `mjaksn/workflows` can publish only one image for a repository. Let it publish a
-   second, and have `release.yml` publish `ghcr.io/mjaksn/stormhook-home-assistant` for
-   amd64 and arm64 after the image it is built on.
-2. Release a version. A new GHCR package is private, and Home Assistant cannot pull it:
-   make it public.
-3. In one pull request, name that version in `home-assistant/config.yaml`, add
+1. Release a version, which publishes the app's image. A new GHCR package is private, and
+   Home Assistant cannot pull it: make it public.
+2. In one pull request, name that version in `home-assistant/config.yaml`, add
    `repository.yaml` at the root, without which Home Assistant does not list the app, and
    take out what says that the app cannot be installed yet: `README.md`, `docs/setup.md`,
    `home-assistant/DOCS.md`, `home-assistant/CHANGELOG.md`, the comment in
