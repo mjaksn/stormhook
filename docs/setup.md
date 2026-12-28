@@ -202,9 +202,11 @@ listed on the history page.
 Each target is a Home Assistant automation with a webhook trigger. Every request is a
 JSON `POST`, so the automation finds it in `trigger.json`:
 
-- `trigger.json.trigger.id`: which stormhook trigger fired, safe to branch on. The triggers page
-  shows each trigger's ID to copy. stormhook makes it from the trigger's first name, so
-  "Tornado warning" is `tornado-warning`, and it stays the same if you rename the trigger.
+- `trigger.json.trigger.id`: which stormhook trigger fired, safe to branch on. stormhook makes
+  it from the trigger's first name, in lower case with hyphens for the spaces, so "Tornado
+  warning" is `tornado-warning`, and it stays the same if you rename the trigger. The settings
+  pages do not show it, and the blueprints do not need it: it is in the request, which the
+  automation's trace in Home Assistant shows, and in `config.toml`.
 - `trigger.json.transition`: `started`, `updated` or `ended`.
 - `trigger.json.item`: what it is about. Its fields depend on `item.source`:
   - `nws.alerts`: `event`, `headline`, `severity`, `ends_at`, `instruction`.
@@ -225,9 +227,9 @@ message for each kind of weather. The targets page has a button to import each, 
 the links here.
 
 - **Phone alerts** sends to the phones, tablets and notify groups you pick. An update
-  replaces the alert before it, and the end clears it or says that it is over. You choose
-  which triggers ring even on silent, and can add actions of your own, such as turning on
-  a light, for when it starts. It needs Home Assistant 2025.4 or later.
+  replaces the alert before it, and the end clears it or says that it is over. It can ring even
+  on silent when the weather starts, and do actions of your own then, such as turning on a
+  light. It needs Home Assistant 2025.4 or later.
   [Import it](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2Fstormhook_phone.yaml).
 - **Your own actions** runs the actions you pick when the weather starts, changes and
   ends. They can use `title`, `message` and the whole of `trigger.json`. It needs Home
@@ -254,12 +256,22 @@ same id, character for character. If the Webhook ID in the automation is `your-w
 the URL is `http://192.0.2.20:8123/api/webhook/your-webhook-id`, with your own Home
 Assistant's address.
 
-Several triggers can share a target and one automation; use a target and an automation of
-their own for those that should do something else. Do not give two automations the same
-webhook where a callback is expected: the first to finish would answer for both.
+Several triggers can share a target and its automation, which then treats them alike. Give
+those that should do something else a target and an automation of their own. To have tornado
+warnings ring even on silent and a freeze not, for example:
+
+1. On stormhook's targets page, add two targets, such as "Phone, ring" and "Phone, quiet".
+2. In Home Assistant, make an automation from **Phone alerts** for each, with that target's
+   Webhook ID and the same phones. Turn on **Ring even on silent** in the first alone.
+3. On the triggers page, pick the first target in the tornado trigger, and the second in the
+   other.
+
+If two automations of yours do the same long list of actions, put the list in a script, and
+start it from both. Do not give two automations the same webhook where a callback is expected:
+the first to finish would answer for both.
 
 Send a test from the triggers page to try it. A test alerts the phones, as "Test: ...",
-and rings if that trigger is one that rings on silent. In the other blueprint a test only
+and rings if the automation does. In the other blueprint a test only
 shows a notification in Home Assistant, unless you turn on running the actions for it.
 
 Requests are handled one at a time, in order, so that an end never overtakes its start.
@@ -335,6 +347,12 @@ the automation uses the network instead.
 Home Assistant keeps its own copy of a blueprint. To take a newer one, open it under
 **Blueprints** and choose **Re-import blueprint**. **Open Blueprints** on stormhook's targets
 page goes there.
+
+The blueprints from 0.2.0 had two fields for trigger ids, **Only these stormhook triggers** and
+**Ring even on silent for these**. The newer ones have neither. An automation where one was
+filled in still runs, but as if it were empty: it acts on every trigger that uses its webhook,
+and **nothing in it rings on silent until you turn on Ring even on silent**. Where it was to
+act on some triggers only, give the others a target of their own, or none that leads there.
 
 The rest of this section is for writing the automation by hand.
 

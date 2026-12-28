@@ -1208,24 +1208,30 @@ async def test_a_trigger_the_loader_would_refuse_is_shown_again_with_why(
 
 
 @pytest.mark.anyio
-async def test_a_triggers_id_is_shown_to_copy_and_never_typed(
+async def test_a_triggers_id_is_neither_shown_nor_typed(
     session: tuple[httpx2.AsyncClient, str, UiContext],
 ) -> None:
     client, _, _ = session
     new = (await client.get("/triggers/new")).text
     assert 'name="id"' not in new
-    assert 'src="/static/trigger_id.js"' in new
-    for path in ("/triggers", "/triggers/tornado/edit"):
-        page = (await client.get(path)).text
-        assert '<code id="id-of-tornado">tornado</code>' in page, path
-        assert 'data-copy="id-of-tornado"' in page, path
-        assert '<script src="/static/copy.js" defer></script>' in page, path
-    for script in ("copy.js", "trigger_id.js"):
-        assert (await client.get(f"/static/{script}")).status_code == 200
-    # Kept from the form that changes it, where nobody can type it either.
-    assert re.findall(r'<input[^>]*name="id"[^>]*>', page) == [
+    listed = (await client.get("/triggers")).text
+    changed = (await client.get("/triggers/tornado/edit")).text
+    for page in (new, listed, changed):
+        assert "ID: " not in page and "by its ID" not in page
+        assert "<code>tornado</code>" not in page and "id-of-" not in page
+    # Kept in the form that changes it, where nobody can type it.
+    assert re.findall(r'<input[^>]*name="id"[^>]*>', changed) == [
         '<input type="hidden" name="id" value="tornado">'
     ]
+
+
+@pytest.mark.anyio
+async def test_the_targets_page_says_how_some_alerts_ring_and_others_do_not(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    page = " ".join((await client.get("/targets")).text.split())
+    assert "make a second target with an automation of its own" in page
 
 
 @pytest.mark.parametrize(

@@ -43,8 +43,9 @@ lists these steps too, and marks each one that is done.
 7. **On the app's Info tab**, turn on **Watchdog**, so that Home Assistant starts stormhook
    again if it ever stops. It is off until you do.
 
-The blueprints can act on some triggers only, or ring for some. They know a trigger by its ID,
-such as `tornado-warning`, which **Triggers** shows beside each one to copy.
+An automation treats all the triggers that share its target alike. To have some alerts ring even
+on silent and others not, add a second target and make a second automation for it, with **Ring
+even on silent** on. Then pick that target in the triggers that are to ring.
 
 You can also press **Type the URL yourself**, for an automation you already have. It is
 `http://homeassistant:8123/api/webhook/` and then the automation's Webhook ID, exactly as it

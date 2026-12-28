@@ -852,8 +852,8 @@ case. The files need no such thing: two targets that share a name still load.
 
 On the settings pages a trigger's name is letters A to Z, digits and spaces, up to 63 of them,
 and a new trigger's id is that name in lower case with hyphens for the spaces: "Tornado alert" is
-`tornado-alert`. The id is shown to copy, never typed, and stays when the trigger is renamed,
-since blueprints, automations, sensors and the history know the trigger by it. A name is refused
+`tornado-alert`. The id is neither shown nor typed, and stays when the trigger is renamed, since
+sensors, the history and automations written by hand know the trigger by it. A name is refused
 if another trigger has it, or has the id that goes with it. In the files a name can be any text,
 and so can one saved by the pages of a version before 0.3.0. Such a name still loads, and the
 trigger keeps it through any other change made from its page; only a new name is checked.

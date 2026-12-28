@@ -46,12 +46,18 @@ of its own right after.
 
 ### Changed
 
+- **The blueprints no longer ask for trigger ids, so check your automations once you have
+  imported them again.** The phone alerts blueprint has one switch, **Ring even on silent**, in
+  place of the list **Ring even on silent for these**. It is off until you turn it on, so an
+  automation that had something in that list no longer rings on silent before you do. **Only
+  these stormhook triggers** is gone from both blueprints, so an automation that had something
+  in it now acts on every trigger that uses its webhook. To treat some triggers differently,
+  give them a target and an automation of their own.
 - The blueprints say what **stormhook's own address** is for, when to fill it in and what
   with.
 - The settings pages no longer ask for an id. A target needs only a name, and its id is not
-  shown. A trigger's id is made from its name, so "Tornado alert" is `tornado-alert`, and the
-  pages show it to copy into a blueprint or an automation. For that, a trigger's name can have
-  only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
+  shown. A trigger's id is made from its name, so "Tornado alert" is `tornado-alert`, and is not
+  shown either. For that, a trigger's name can have only letters A to Z, digits and spaces. Each needs a name of its own. Targets and triggers
   you have keep their ids, so automations, sensors and the history go on as they were, and a
   `config.toml` written by hand is read as before. A trigger with another kind of name works
   as it did, and keeps it until you rename it. The status page and the failure email name

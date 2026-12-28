@@ -6,7 +6,6 @@
 {% for t in triggers %}
 <section class="card {% if not t.enabled %}off{% endif %}">
   <h2><a href="{{ root }}/triggers/{{ t.id }}/edit">{{ t.name }}</a> {% if not t.enabled %}<span class="muted">off</span>{% endif %}</h2>
-  <p class="copyable">ID: <code id="id-of-{{ t.id }}">{{ t.id }}</code> <button type="button" class="link" data-copy="id-of-{{ t.id }}">Copy</button> <span class="hint" role="status"></span></p>
   <p>{{ t.kind }}: {{ t.what }}</p>
   <p class="muted">Reports {{ t.report }} to {{ t.target }}.{% if t.expect_callback %} Tells you if the automation does not confirm that it ran.{% endif %}</p>
   <div class="actions">
@@ -46,6 +45,5 @@
     <li><a href="{{ root }}/triggers/new?kind=spc.md">SPC mesoscale discussion</a> covering the location</li>
   </ul>
 </section>
-<script src="{{ root }}/static/copy.js" defer></script>
 <script src="{{ root }}/static/dialog.js" defer></script>
 {% endblock %}

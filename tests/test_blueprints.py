@@ -128,33 +128,36 @@ def test_the_title_says_when_it_is_a_test() -> None:
     assert _say("title", "tornado-warning", is_test=True) == "Test: Tornado Warning"
 
 
-def _listed(blueprint: Path, variable: str, listed: list[str], **about: Any) -> bool:
-    """Say whether a trigger is one of those ``listed`` in a blueprint's field."""
+@pytest.mark.parametrize(
+    ("ring", "transition", "loud"),
+    [
+        (True, "started", True),
+        (True, "updated", False),
+        (True, "ended", False),
+        (False, "started", False),
+    ],
+)
+def test_one_switch_says_whether_a_start_rings(ring: bool, transition: str, loud: bool) -> None:
     environment = Environment(undefined=StrictUndefined)
-    known = {"trigger": {"json": {"trigger": about}}, "transition": "started"}
-    template = environment.from_string(_template(blueprint, variable))
-    said = template.render(known | {"trigger_ids": listed, "loud_trigger_ids": listed})
-    return bool(ast.literal_eval(said.strip()))
+    template = environment.from_string(_template(BLUEPRINTS[1], "loud"))
+    said = template.render(ring_on_silent=ring, transition=transition).strip()
+    assert ast.literal_eval(said) is loud
 
 
-@pytest.mark.parametrize("variable", ["for_this", "loud"])
-def test_a_trigger_is_listed_by_its_id(variable: str) -> None:
-    for blueprint in BLUEPRINTS if variable == "for_this" else BLUEPRINTS[1:]:
-        for listed, found in (
-            (["tornado-warning"], True),
-            # As pasted with a space, or typed.
-            (["something-else", " Tornado-Warning "], True),
-            (["Tornado warning"], False),
-            (["tornado"], False),
-        ):
-            about = {"id": "tornado-warning", "name": "Tornado warning"}
-            assert _listed(blueprint, variable, listed, **about) is found, (blueprint.name, listed)
+@pytest.mark.parametrize("blueprint", BLUEPRINTS, ids=lambda b: b.stem)
+def test_no_field_asks_for_a_triggers_id(blueprint: Path) -> None:
+    # A trigger already picks its target, and an ID copied by hand is easily wrong.
+    text = blueprint.read_text(encoding="utf-8")
+    assert "trigger_ids" not in text
+    assert "conditions:" not in text.partition("\ntriggers:\n")[2].partition("\nactions:\n")[0]
 
 
-def test_an_empty_list_is_every_trigger_to_act_on_and_none_to_ring() -> None:
-    for blueprint in BLUEPRINTS:
-        assert _listed(blueprint, "for_this", [], id="tornado", name="Tornado warning")
-    assert not _listed(BLUEPRINTS[1], "loud", [], id="tornado", name="Tornado warning")
+def test_ringing_is_off_until_it_is_turned_on() -> None:
+    # A key of its own: an automation from before has a list under the old one.
+    field = BLUEPRINTS[1].read_text(encoding="utf-8").partition("    ring_on_silent:\n")[2]
+    field = field.partition("    say_when_over:\n")[0]
+    assert "      name: Ring even on silent\n" in field
+    assert "      default: false\n      selector:\n        boolean:\n" in field
 
 
 def _topic(callback: dict[str, Any] | None) -> str:

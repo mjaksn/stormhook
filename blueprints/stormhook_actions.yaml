@@ -44,16 +44,6 @@ blueprint:
         can run this automation.
       selector:
         text:
-    trigger_ids:
-      name: Only these stormhook triggers
-      description: >-
-        The IDs of the triggers to act on, such as `tornado-warning`. Copy each from
-        stormhook's Triggers page. Leave empty for every trigger that uses the webhook. For
-        one that is not listed nothing runs, and stormhook is not called back.
-      default: []
-      selector:
-        text:
-          multiple: true
     started_actions:
       name: When it starts
       default: []
@@ -122,10 +112,6 @@ triggers:
     local_only: !input local_only
 
 variables:
-  trigger_ids: !input trigger_ids
-  for_this: >-
-    {{ trigger_ids | length == 0
-    or trigger.json.trigger.id in trigger_ids | map('trim') | map('lower') | list }}
   run_on_test: !input run_on_test
   stormhook_url: !input stormhook_url
   item: "{{ trigger.json.item }}"
@@ -165,9 +151,6 @@ variables:
     {% elif item.local_date is defined %}{% set day = item.local_date | as_datetime %}
     {{ trigger.json.trigger.name }}, for {{ day.strftime('%A, %B ') ~ day.day }}
     {% else %}{{ trigger.json.trigger.name }}{% endif %}
-
-conditions:
-  - "{{ for_this }}"
 
 actions:
   - choose:
