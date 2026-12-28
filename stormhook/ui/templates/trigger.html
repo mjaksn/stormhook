@@ -69,10 +69,10 @@
       </label>
       <label>Degrees <input name="threshold" inputmode="decimal" value="{{ v.threshold or '' }}" required></label>
       <label>Unit
+        {% set unit = v.unit or default_unit %}
         <select name="unit">
-          <option value="" {% if not v.unit %}selected{% endif %}>The default</option>
-          <option value="F" {% if v.unit == "F" %}selected{% endif %}>°F</option>
-          <option value="C" {% if v.unit == "C" %}selected{% endif %}>°C</option>
+          <option value="F" {% if unit == "F" %}selected{% endif %}>°F</option>
+          <option value="C" {% if unit == "C" %}selected{% endif %}>°C</option>
         </select>
       </label>
     </div>

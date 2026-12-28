@@ -333,7 +333,8 @@ the automation uses the network instead.
 #### A newer blueprint
 
 Home Assistant keeps its own copy of a blueprint. To take a newer one, open it under
-**Blueprints** and choose **Re-import blueprint**.
+**Blueprints** and choose **Re-import blueprint**. **Open Blueprints** on stormhook's targets
+page goes there.
 
 The rest of this section is for writing the automation by hand.
 

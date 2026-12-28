@@ -26,7 +26,8 @@ of its own right after.
   **Re-import blueprint**. Without a broker nothing changes. With a callback address set
   as well, the topic is left out once stormhook has not been able to listen to the broker
   for two minutes, so that the address is used, which does need the `rest_command`.
-- Buttons on the targets page that open Home Assistant's import page for each blueprint.
+- Buttons on the targets page that open Home Assistant's import page for each blueprint, and
+  one that opens its list of blueprints.
 - The targets page says beside each URL that it has to end in the automation's Webhook ID,
   with an example.
 - An NWS alerts trigger's form has a list of the NWS event names to search and tick, in
@@ -70,6 +71,16 @@ of its own right after.
 - `callbacks.base_url` is no longer required for a trigger that expects a callback while
   an MQTT broker is set. A payload's `delivery.callback.url` is then `null`. 0.2.0 refuses
   such a configuration, so set the address again before going back to it.
+- A forecast trigger's form has the unit from the settings picked, in place of a choice called
+  "The default", and saves the one that is picked. A trigger that names none in `config.toml`
+  still follows the settings until it is saved from the form.
+
+### Fixed
+
+- A false alert from a temperature trigger. The NWS forecast has given -100 °F as a night's
+  low beside a mild high, and stormhook took it for the low. A value below about -90 °F or
+  above 140 °F is now left out, so it neither starts an alert nor hides or ends a real one.
+  An alert that such a value started ends at the first good read after the upgrade.
 
 ## 0.2.0 - 2026-12-27
 

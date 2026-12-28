@@ -1820,6 +1820,69 @@ async def test_the_targets_page_imports_each_blueprint(data_dir: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_the_targets_page_opens_the_blueprints_already_imported(data_dir: Path) -> None:
+    async for client, _ in signed_in(ui_for(data_dir)):
+        page = (await client.get("/targets")).text
+    (link,) = re.findall(
+        r'<a [^>]*href="https://my.home-assistant.io/redirect/blueprints/"[^>]*>', page
+    )
+    assert 'target="_blank"' in link and "noreferrer" in link
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("default", ["F", "C"])
+async def test_a_forecast_trigger_starts_with_the_default_unit_picked(
+    data_dir: Path, default: str
+) -> None:
+    path = data_dir / config.CONFIG_FILE
+    text = path.read_text(encoding="utf-8")
+    path.write_text(f'{text}\n[units]\ntemperature = "{default}"\n', encoding="utf-8")
+    async for client, _ in signed_in(ui_for(data_dir)):
+        page = (await client.get("/triggers/new?kind=nws.forecast")).text
+    unit = re.search(r'<select name="unit">(.*?)</select>', page, re.S)
+    assert unit
+    assert re.findall(r'<option value="(\w*)" (\w*)>', unit[1]) == [
+        ("F", "selected" if default == "F" else ""),
+        ("C", "selected" if default == "C" else ""),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_with_no_unit_of_its_own_is_saved_in_the_default_it_had(
+    data_dir: Path,
+) -> None:
+    path = data_dir / config.CONFIG_FILE
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + """
+[units]
+temperature = "C"
+
+[[triggers]]
+id = "frost"
+name = "Frost"
+source = "nws.forecast"
+metric = "min_temperature"
+below = 0
+within_hours = 24
+target = "ha"
+report = ["started"]
+""",
+        encoding="utf-8",
+    )
+    async for client, token in signed_in(ui_for(data_dir)):
+        page = (await client.get("/triggers/frost/edit")).text
+        assert '<option value="C" selected>' in page
+        form = trigger_form(token, "nws.forecast", "frost", target="ha")
+        form |= {"existing": "1", "id": "frost", "metric": "min_temperature", "direction": "below"}
+        form |= {"threshold": "0", "unit": "C", "within_hours": "24"}
+        assert (await client.post("/triggers", data=form)).status_code == 200
+    (frost,) = [t for t in config.load(data_dir).config.triggers if t.id == "frost"]
+    assert isinstance(frost, config.NwsForecastTrigger)
+    assert (frost.unit, frost.below) == ("C", 0)
+
+
+@pytest.mark.anyio
 async def test_a_test_callback_can_report_a_failure(data_dir: Path) -> None:
     receiver = Receiver()
     ui = ui_for(data_dir, receiver)

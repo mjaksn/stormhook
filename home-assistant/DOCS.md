@@ -32,7 +32,8 @@ lists these steps too, and marks each one that is done.
 3. **On Targets**, open **Add a target**, type a name of your own and press **Make a Webhook
    ID**. It makes the URL too. Press **Add the target**.
 4. **Also on Targets**, press **Import "Phone alerts"**, or **Import "Your own actions"** to
-   do something else. Home Assistant opens its import page: confirm there.
+   do something else. Home Assistant opens its import page: confirm there. If you have
+   imported it before, press **Open Blueprints** instead.
 5. **In Home Assistant**, make an automation from the blueprint, which is under
    **Settings** > **Automations & scenes** > **Blueprints**. For its **Webhook ID**, press
    **Show the Webhook ID** on the target in stormhook, copy it and paste it. Save the
