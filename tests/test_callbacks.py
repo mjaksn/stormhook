@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -1438,7 +1438,7 @@ def test_the_access_log_never_holds_a_callback_token(data_dir: Path) -> None:
 SUCCEEDED = b'{"status": "succeeded"}'
 
 
-async def over_mqtt(data_dir: Path) -> tuple[Service, Callable[[str, bytes], Awaitable[None]]]:
+async def over_mqtt(data_dir: Path) -> tuple[Service, Callable[[str, bytes], Awaitable[bool]]]:
     """Return a service with a broker set, and what its publisher hands callbacks to."""
     text = CONFIG_TOML.replace(*EXPECT) + '\n[mqtt]\nhost = "192.0.2.30"\n'
     (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
@@ -1494,4 +1494,54 @@ async def test_an_unreadable_callback_over_mqtt_is_logged_and_leaves_the_token(
     assert len(service.callbacks.records) == 1
     await take(token(data_dir), SUCCEEDED)
     assert service.callbacks.records == []
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_broker_keeps_a_callback_until_what_came_of_it_is_saved(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks, DLV)
+    await answered(service.callbacks, OTHER)
+
+    def full(path: Path, text: str, *, private: bool) -> None:
+        raise OSError("no space left")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("stormhook.callbacks.write_atomic", full)
+        # A restart now would wait for it again, and the broker's copy is what ends that.
+        assert not await take(token(data_dir), SUCCEEDED)
+        assert not await take(token(data_dir), SUCCEEDED)
+    assert [r.delivery for r in service.callbacks.records] == [OTHER]
+    assert await take(token(data_dir, OTHER), SUCCEEDED)
+    # And what is for nothing, or cannot be read, has nothing to save.
+    assert await take(token(data_dir), SUCCEEDED)
+    assert await take(token(data_dir), b"not json")
+    await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_callback_counts_before_its_save_is_done(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, take = await over_mqtt(data_dir)
+    await answered(service.callbacks, DLV)
+    await answered(service.callbacks, OTHER)
+    go = threading.Event()
+
+    def slow(path: Path, text: str, *, private: bool) -> None:
+        assert go.wait(5)
+        write_atomic(path, text, private=private)
+
+    monkeypatch.setattr("stormhook.callbacks.write_atomic", slow)
+    try:
+        both = [
+            asyncio.create_task(cast(Any, take(token(data_dir, d), SUCCEEDED)), eager_start=True)
+            for d in (DLV, OTHER)
+        ]
+        assert service.callbacks.records == [] and not any(t.done() for t in both)
+    finally:
+        go.set()
+    assert await asyncio.gather(*both) == [True, True]
     await service.aclose()

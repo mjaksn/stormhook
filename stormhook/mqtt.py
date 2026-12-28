@@ -31,7 +31,7 @@ import socket
 import ssl
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import Any, Protocol
@@ -58,7 +58,7 @@ RETRY_SECONDS = 5.0
 RETRY_LONGEST_SECONDS = 60.0
 # How long the broker has to accept a connection, name lookup and TLS included.
 OPEN_SECONDS = 20.0
-# Between tries to be sent callbacks where the login may not have them.
+# Between looks at whether the broker passes callbacks on.
 RECHECK_SECONDS = 60.0
 # How long it has to answer for a message before the connection counts as lost.
 ANSWER_SECONDS = 30.0
@@ -182,8 +182,10 @@ class Publisher:
         self._connect = connect
         self._sleep = sleep
         self._monotonic = monotonic
-        # Given each callback that comes: its token and its message. Set by the application.
-        self.take: Callable[[str, bytes], Awaitable[None]] | None = None
+        # Given each callback that comes: its token and its message. What it does before it
+        # first waits is done in the order they came. Says whether what came of it is saved,
+        # and so whether the broker's copy can go. Set by the application.
+        self.take: Callable[[str, bytes], Awaitable[bool]] | None = None
         # Whether the sensors in the broker are being kept up to date now.
         self.connected = False
         # Set once the first connection has taken the callbacks the broker kept, or has
@@ -195,8 +197,9 @@ class Publisher:
         self._listened = monotonic()
         # Whether the login may use the callbacks' topic, as far as is known.
         self.hears_callbacks = True
-        # One batch of callbacks at a time, so that two for one token stay in order.
-        self._taking = asyncio.Lock()
+        # The callbacks taken and not yet saved, and how many of them each token has.
+        self._takes: set[asyncio.Task[None]] = set()
+        self._unsaved: Counter[str] = Counter()
         # Set to take the sensors out of the broker on stopping, as when they are
         # turned off or moved; otherwise they stay, unavailable, for the next start.
         self.forget = False
@@ -251,8 +254,7 @@ class Publisher:
             await self._keep_publishing(link)
         except Exception:
             # The link was lost. What came before that is taken all the same.
-            with contextlib.suppress(BrokerError):
-                await self._take_callbacks(link)
+            self._take_callbacks(link)
             raise
         finally:
             self.connected = False
@@ -264,42 +266,43 @@ class Publisher:
             for task in callbacks:
                 task.cancel()
             await asyncio.gather(*callbacks, return_exceptions=True)
+            await self._finish_taking()
             if opened:
                 said = self._goodbye(link)
             if await link.close() and said:
                 self.forget = False
 
     async def _take_as_they_come(self, link: Link) -> None:
-        """Take each callback when it comes, until cancelled or the link is lost."""
-        with contextlib.suppress(BrokerError):
-            while True:
-                await link.came()
-                await self._take_callbacks(link)
+        """Take each callback when it comes, until cancelled."""
+        while True:
+            await link.came()
+            self._take_callbacks(link)
 
     async def _listen(self, link: Link) -> None:
-        """Have the broker send the callbacks, and see that it does.
+        """Have the broker send the callbacks, and see now and then that it does.
 
-        One that will not is asked again now and then, since only its owner can change
-        that. A link that is lost ends this; :meth:`_keep_publishing` says so.
+        One that will not is asked again, since only its owner can change that, and one
+        that did can be told to stop without the connection ending. A link that is lost
+        ends this; :meth:`_keep_publishing` says so.
         """
         topic = self._sensors.callbacks
+        heard = False
         with contextlib.suppress(BrokerError):
             while True:
-                heard = False
                 try:
-                    await link.listen((f"{topic}/+",))
-                    self._listening = True
+                    if not heard:
+                        await link.listen((f"{topic}/+",))
+                        self._listening = True
                     # Mosquitto agrees to a topic its access list denies, and then passes
                     # nothing on. So a message there has to come back too.
                     heard = await link.reaches(f"{topic}/check")
                 except BrokerError:
                     link.check()
+                    heard = False
                 # The broker sends in order, so every callback it kept has come by now.
-                await self._take_callbacks(link)
+                self._take_callbacks(link)
                 self.caught_up.set()
                 self._note_callbacks(heard)
-                if heard:
-                    return
                 await asyncio.sleep(RECHECK_SECONDS)
 
     async def _keep_publishing(self, link: Link) -> None:
@@ -379,26 +382,48 @@ class Publisher:
             log.info("The MQTT broker passes on callbacks again")
         self.hears_callbacks = heard
 
-    async def _take_callbacks(self, link: Link) -> None:
-        """Hand over the callbacks that came, then clear each from the broker."""
-        async with self._taking:
-            tokens: dict[str, None] = {}
-            # Until no more have come: clearing one's topic takes a later message there
-            # out of the broker too, and a stop would then lose it.
-            while calls := link.called():
-                for token, payload in calls:
-                    tokens[token] = None
-                    if self.take is None:
-                        continue
-                    try:
-                        await self.take(token, payload)
-                    except Exception as e:
-                        # Cleared all the same, or it would come again with each connection.
-                        log.error("A callback over MQTT could not be taken (%s)", type(e).__name__)
-            # After them all: a stop in between leaves the message for the next start,
-            # and a token that is used up by then is turned away.
-            for token in tokens:
+    def _take_callbacks(self, link: Link) -> None:
+        """Hand over the callbacks that came, each without waiting for another's save."""
+        called = link.called()
+        # All of them first: the topic is cleared after the last one for its token.
+        self._unsaved.update(token for token, _ in called)
+        for token, payload in called:
+            # Started here and now, so that they count in the order they came.
+            task = asyncio.create_task(self._take(link, token, payload), eager_start=True)
+            if not task.done():
+                self._takes.add(task)
+                task.add_done_callback(self._takes.discard)
+
+    async def _take(self, link: Link, token: str, payload: bytes) -> None:
+        """Hand over one callback, and clear it from the broker once it is saved.
+
+        Until then the broker's copy is what a restart would have. One that is never
+        cleared comes again with the next connection, and is turned away then.
+        """
+        saved = False
+        try:
+            saved = self.take is None or await self.take(token, payload)
+        except Exception as e:
+            log.error("A callback over MQTT could not be taken (%s)", type(e).__name__)
+        finally:
+            self._unsaved[token] -= 1
+            if not self._unsaved[token]:
+                del self._unsaved[token]
+        # Clearing a topic takes a later message there out of the broker too, and a stop
+        # would then lose it. So what has come by now is taken first, and the last one
+        # for a token clears it.
+        self._take_callbacks(link)
+        if saved and token not in self._unsaved:
+            with contextlib.suppress(BrokerError):
                 link.publish(f"{self._sensors.callbacks}/{token}", "")
+
+    async def _finish_taking(self) -> None:
+        """Give what was taken a moment to be saved, and so cleared, before the link closes."""
+        if self._takes:
+            _, late = await asyncio.wait(self._takes, timeout=CLOSE_SECONDS)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
 
     def _clear(self, link: Link) -> set[str]:
         """Clear what the broker was found to keep for triggers that are gone.

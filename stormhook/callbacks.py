@@ -250,6 +250,11 @@ class Callbacks:
         return list(self._records.values())
 
     @property
+    def saved(self) -> bool:
+        """Whether the last save got through, so that a restart would know what this does."""
+        return not self._save_warned
+
+    @property
     def over_mqtt(self) -> bool:
         """Whether a delivery sent now is given the MQTT topic to call back on.
 
@@ -458,7 +463,8 @@ class Callbacks:
         """Take a callback. Return False for a token that is unknown or already used.
 
         The reason is the receiver's own text: it goes into the failure email, as plain
-        text, and never into the log.
+        text, and never into the log. It counts before this first waits, which is for the
+        save: see :attr:`saved` for whether that got through.
         """
         record = self._find(token)
         if record is None:

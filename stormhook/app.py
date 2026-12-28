@@ -193,8 +193,11 @@ def create_app(
             return ui.probes.receive(token, said, reason)
         return service is not None and await service.callbacks.receive(token, said, reason)
 
-    async def take_message(token: str, payload: bytes) -> None:
-        """Take a callback that came over MQTT, where only the log can answer."""
+    async def take_message(token: str, payload: bytes) -> bool:
+        """Take a callback that came over MQTT, where only the log can answer.
+
+        Return whether what came of it is on disk: until then the broker keeps its copy.
+        """
         said = read_body(payload)
         if not awaited(token) or (said is not None and not await take(token, *said)):
             log.info("A callback came over MQTT for nothing that is waited for")
@@ -203,6 +206,7 @@ def create_app(
                 'A callback over MQTT could not be read; it has to be {"status": "succeeded"},'
                 ' or "failed" with an optional reason'
             )
+        return service is None or service.callbacks.saved
 
     if service is not None and service.publisher is not None:
         service.publisher.take = take_message
