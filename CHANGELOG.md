@@ -20,7 +20,7 @@ says how.
   `rest_command` for them. Import them again to have that: **Blueprints**, then
   **Re-import blueprint**. Without a broker nothing changes. With a callback address set
   as well, the topic is left out once stormhook has not been able to listen to the broker
-  for two minutes, so that the address is used.
+  for two minutes, so that the address is used, which does need the `rest_command`.
 - Buttons on the targets page that open Home Assistant's import page for each blueprint.
 - The targets page says beside each URL that it has to end in the automation's Webhook ID,
   with an example.

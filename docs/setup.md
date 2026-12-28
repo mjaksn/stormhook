@@ -271,8 +271,9 @@ to send to it, not that each phone showed the alert. When Google's or Apple's se
 refuses an alert or cannot be reached, Home Assistant only writes that in its log. The
 same goes for a phone notification among your own actions. Give each phone a device name
 of its own in the Home Assistant app: of two with one name, only one gets the alert. The
-blueprint cannot tell which, so stormhook gets no callback where both were picked, or
-where they are in different groups.
+blueprint cannot tell which, so stormhook gets no callback unless both are in one group.
+That counts a phone you did not pick, such as an old one that is still registered: delete
+it under **Settings** > **Devices & services** > **Mobile App**, or rename one of the two.
 
 Phone alerts takes both kinds of notify group, with or without phones picked beside them:
 
@@ -294,9 +295,15 @@ request. If the settings page has the MQTT broker Home Assistant uses (see
 [Sensors for your dashboards](#sensors-for-your-dashboards)), the blueprints call back
 through it, and Home Assistant needs nothing else.
 
+If stormhook has an **Address receivers call back to** as well, as the Home Assistant app
+always has, the blueprints call that address once stormhook has not been able to listen to
+the broker for two minutes. That needs the `rest_command` below. Without it, stormhook
+reports those callbacks as missed until it can listen to the broker again.
+
 #### Calling back without MQTT
 
-Without a broker, the automation calls stormhook over the network:
+Without a broker, or while stormhook cannot use it, the automation calls stormhook over the
+network:
 
 1. On stormhook's settings page, open **Callbacks, units and staleness** and set **Address
    receivers call back to**: the address of the
@@ -384,9 +391,8 @@ automation stormhook:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
-With an MQTT broker on stormhook's settings page, leave the `rest_command` out and make
-this the last action instead. `retain` has the broker keep it for a stormhook that is
-starting again just then:
+With an MQTT broker on stormhook's settings page, make this the last action instead.
+`retain` has the broker keep it for a stormhook that is starting again just then:
 
 ```yaml
       - variables:
@@ -400,6 +406,12 @@ starting again just then:
               payload: '{"status": "succeeded"}'
               qos: 1
               retain: true
+        else:
+          - if: "{{ (trigger.json.delivery.callback or {}).url | default('', true) != '' }}"
+            then:
+              - action: rest_command.stormhook_confirm
+                data:
+                  url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
 Keep the check on the topic. The request names it, so without the check somebody who
@@ -407,10 +419,10 @@ learned the webhook id could have Home Assistant publish to any topic on your br
 If you changed the **Topic** on stormhook's settings page, put it there in place of
 `stormhook`.
 
-If stormhook has an **Address receivers call back to** as well, a request leaves the
-topic out once stormhook has not been able to listen to the broker for two minutes, and
-this action then does nothing. Keep the `rest_command` action after it for that case,
-under `if: "{{ topic == '' }}"`.
+The `else` is for when stormhook has an **Address receivers call back to** as well, which the
+Home Assistant app always has. A request leaves the topic out once stormhook has not been
+able to listen to the broker for two minutes, and this then calls that address, so keep the
+`rest_command` too. With no such address, leave out both.
 
 `local_only: true` makes Home Assistant take the request only from an address it counts
 as local: loopback, a private range (10.x, 172.16 to 172.31, 192.168.x, or IPv6's

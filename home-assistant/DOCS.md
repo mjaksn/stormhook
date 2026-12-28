@@ -75,10 +75,12 @@ email when it did not, once the failure email is set up: the automation then con
 each alert to stormhook as its last step. You have no address to find or fill in, since
 stormhook sends one along with each alert.
 
-- **With Home Assistant's broker on**, the blueprints confirm through it. There is nothing
-  else to set up.
-- **Without a broker**, Home Assistant needs a few lines in its `configuration.yaml`, which
-  the setup guide has under
+- **With Home Assistant's broker on**, the blueprints confirm through it, and that works
+  with nothing else set up. While stormhook has not been able to use the broker for two
+  minutes, they confirm over the network instead, which needs the lines below. Without
+  them you get an email about each alert in that time, though its automation ran.
+- **Without a broker**, or to cover the time it is away, Home Assistant needs a few lines in
+  its `configuration.yaml`, which the setup guide has under
   [Calling back without MQTT](https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt).
 
 An automation you write yourself can do either. Callbacks stay inside Home Assistant, so

@@ -7,8 +7,10 @@ from the payloads a test of each example trigger sends.
 
 import ast
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -208,10 +210,13 @@ GROUPS = {
 }
 
 
-def _phone(template: str, **known: Any) -> Any:
+def _phone(template: str, others: Mapping[str, str] = MappingProxyType({}), **known: Any) -> Any:
     """Render one of the phone blueprint's templates against the made-up phones."""
     environment = Environment(undefined=StrictUndefined)
-    devices = {"notify.ann": "d-ann", "notify.bo": "d-bo"}
+    # A phone's sensors are the app's too, and one that nobody picked is registered as well.
+    devices = {"notify.ann": "d-ann", "sensor.bo_battery": "d-bo", "notify.bo": "d-bo"} | dict(
+        others
+    )
     environment.globals["integration_entities"] = lambda domain: list(devices)
     environment.globals["expand"] = lambda group: [{"entity_id": e} for e in GROUPS[group]]
     environment.globals["device_attr"] = lambda device, _: PHONES.get(device)
@@ -222,8 +227,13 @@ def _phone(template: str, **known: Any) -> Any:
     return ast.literal_eval(environment.from_string(template).render(known).strip())
 
 
-def _missed(sent: list[str], **chosen: Any) -> bool:
-    """Say whether the callback is held back once these phones were sent to."""
+def _missed(
+    sent: list[str], others: Mapping[str, str] = MappingProxyType({}), **chosen: Any
+) -> bool:
+    """Say whether the callback is held back once these phones were sent to.
+
+    ``others`` are entities of phones that are registered too, each with its device.
+    """
     source = BLUEPRINTS[1].read_text(encoding="utf-8")
     found = re.search(r"if a phone was missed\n +if: >-\n((?: {14}.*\n)+)", source)
     assert found
@@ -231,7 +241,7 @@ def _missed(sent: list[str], **chosen: Any) -> bool:
     # Each phone once, as the blueprint has them.
     phones = known["picked"] + [p for group in known["grouped"] for p in group]
     known["phones"] = list(dict.fromkeys(phones))
-    held = _phone(" ".join(found[1].split()), sent=sent, **known)
+    held = _phone(" ".join(found[1].split()), others, sent=sent, **known)
     assert isinstance(held, bool)
     return held
 
@@ -300,6 +310,13 @@ def test_a_callback_s_topic_is_checked_by_the_token_s_own_shape() -> None:
         assert shape in guide, name
         # Never straight from the request: its caller could name any topic on the broker.
         assert 'topic: "{{ trigger.json' not in guide, name
+
+
+@pytest.mark.parametrize("chosen", [{"picked": ["d-ann"]}, {"grouped": [["d-ann"]]}])
+def test_a_phone_nobody_picked_can_have_the_name_of_one_that_was(chosen: dict[str, Any]) -> None:
+    # The one action both have may have gone to that one, such as a phone since replaced.
+    assert not _missed(["ann_phone"], **chosen)
+    assert _missed(["ann_phone"], {"notify.ann_2": "d-ann-2"}, **chosen)
 
 
 def test_a_group_that_is_not_there_keeps_nothing_else_from_being_done() -> None:

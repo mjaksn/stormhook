@@ -11,9 +11,10 @@ blueprint:
     in a script and start it with `script.turn_on`.
 
 
-    The callback goes over MQTT if stormhook's settings page has your MQTT broker, and then
-    needs nothing else. Without one, it needs this in configuration.yaml, once and exactly
-    as it stands, and a restart after adding it:
+    The callback goes over MQTT if stormhook's settings page has your MQTT broker. Without
+    one, it goes over the network, as it does while stormhook cannot use the broker and has
+    an address to call back to, which the Home Assistant app always has. That needs this in
+    configuration.yaml, once and exactly as it stands, and a restart after adding it:
 
 
     ```yaml

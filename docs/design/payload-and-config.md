@@ -443,12 +443,13 @@ QoS 1 and retained: the broker then keeps it for a stormhook that is starting ag
 then, and stormhook clears it once it has it. One call is enough, whichever way it comes,
 and a second finds the token used up. Messages for one token are read in the order they
 came, so one that cannot be read does not take the place of one before it that can.
-stormhook takes them as they come, whether or not its sensors can be published. It does
-not connect to a broker that will not let it listen for them. Mosquitto does not say so: it
-agrees to a topic its access list keeps from the login, and passes nothing on. So stormhook
-also publishes an empty message to `<topic>/callback/check` on each connection. If that does
-not come back, the log and the status page say so, the sensors go on, and `mqtt_topic` is left
-out where a `url` is set.
+stormhook takes them as they come, whether or not its sensors can be published.
+
+A broker may refuse to send them to stormhook's login. Mosquitto does not say so: it agrees to
+a topic its access list keeps from the login, and passes nothing on. So stormhook also
+publishes a message to `<topic>/callback/check` on each connection, which the broker does not
+keep. If that does not come back, the log and the status page say so, the sensors go on, and
+`mqtt_topic` is left out where a `url` is set.
 
 A receiver given both ways uses the topic first, as the blueprints do. So where a `url` is
 set, stormhook leaves `mqtt_topic` out once it has not been able to listen to the broker for
@@ -520,8 +521,8 @@ automation:
               url: "{{ trigger.json.delivery.callback.url }}"
 ```
 
-With a broker, the last action needs no `rest_command`. It publishes only to a topic in
-stormhook's own shape, here under the default `stormhook`: the request names the topic, so
+With a broker, the last action can publish the callback instead. It publishes only to a
+topic in stormhook's own shape, here under the default `stormhook`: the request names the topic, so
 whoever knows the webhook id could otherwise have Home Assistant publish anywhere on its
 broker.
 
@@ -537,7 +538,17 @@ broker.
               payload: '{"status": "succeeded"}'
               qos: 1
               retain: true
+        else:
+          - if: "{{ (trigger.json.delivery.callback or {}).url | default('', true) != '' }}"
+            then:
+              - action: rest_command.stormhook_confirm
+                data:
+                  url: "{{ trigger.json.delivery.callback.url }}"
 ```
+
+The `else`, and with it the `rest_command`, is for a `base_url` set beside the broker, as
+the Home Assistant app always has: a request has only the `url` while stormhook has not
+been able to listen to the broker for two minutes. Without a `base_url` it can go.
 
 To report a failure explicitly, publish `{"status": "failed", "reason": "..."}` there, or
 give the `rest_command` it as a JSON payload, from the branch that detected the failure,
