@@ -19,10 +19,28 @@
   <fieldset>
     <legend>What it watches</legend>
     {% if kind == "nws.alerts" %}
-    <label>NWS event names, one per line
-      <textarea name="events" rows="4" required>{{ v.events or '' }}</textarea>
+    <p class="label" id="events-label">Warnings, watches and other NWS events</p>
+    <p class="hint">Tick each one this trigger should fire for.</p>
+    <div class="picker" id="events-picker">
+      <input type="search" id="events-search" placeholder="Search, such as flood" aria-label="Search the events" autocomplete="off" hidden>
+      <p class="hint" id="events-chosen" role="status" hidden></p>
+      <div class="choices" role="group" aria-labelledby="events-label">
+        {% for title, names in [("Chosen", events.chosen), ("Common", events.common), ("All others", events.others)] if names %}
+        <div class="choice-group">
+          <p class="muted">{{ title }}</p>
+          {% set ticked = title == "Chosen" %}
+          {% for name in names %}
+          <label class="check"><input type="checkbox" name="events" value="{{ name }}"{% if ticked %} checked{% endif %}> {{ name }}</label>
+          {% endfor %}
+        </div>
+        {% endfor %}
+        <p class="hint" id="events-none" hidden>Nothing here has that in its name.</p>
+      </div>
+    </div>
+    <label>Not in the list? Type its NWS name, one per line
+      <textarea name="events" rows="2"></textarea>
     </label>
-    <p class="hint">Matched ignoring case. Common ones: {{ common_events | join(", ") }}.</p>
+    <p class="hint">It has to be the whole name the NWS uses. Capitals do not matter.</p>
     {% elif kind == "nws.forecast" %}
     <div class="row">
       <label>Temperature
@@ -101,4 +119,5 @@
   <span class="hint">Anything it started is still ended at its target, if it reported both started and ended.</span>
 </form>
 {% endif %}
+{% if kind == "nws.alerts" %}<script src="{{ root }}/static/events.js" defer></script>{% endif %}
 {% endblock %}

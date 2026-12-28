@@ -1,10 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Targets{% endblock %}
+{% macro url_hint(box) -%}
+<p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://{{ "homeassistant" if in_app else "192.0.2.20" }}:8123/api/webhook/<strong>your-webhook-id</strong></code>{% if not in_app %}, with your Home Assistant's own address{% endif %}.</p>
+{%- endmacro %}
 {% block main %}
 <h1>Targets</h1>
-<p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here.</p>
+<p class="hint">A target is a webhook a trigger calls, usually a Home Assistant automation. Its URL is shown masked, because a webhook id is the whole of its key. A new URL replaces the saved one; the saved one can never be read back here. Its last four characters are shown: they are the end of the Webhook ID in the automation, if the two match.</p>
 {% if in_app %}
-<p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, so a webhook's URL is <code>http://homeassistant:8123/api/webhook/</code> and its id. If Home Assistant itself serves https on that port, use its usual https address instead. The automation's webhook trigger can keep <code>local_only: true</code>, unless Home Assistant's own log then says that it received a remote request for a local webhook: it answers such a call as if it had worked and runs nothing, until that trigger has <code>local_only: false</code>.</p>
+<p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, whatever address you use yourself. If Home Assistant itself serves https on that port, use its usual https address instead. The automation's webhook trigger can keep <code>local_only: true</code>, unless Home Assistant's own log then says that it received a remote request for a local webhook: it answers such a call as if it had worked and runs nothing, until that trigger has <code>local_only: false</code>.</p>
 {% else %}
 <p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant answers every call as if it had worked and runs nothing.</p>
 {% endif %}
@@ -20,7 +23,8 @@
       <input type="hidden" name="id" value="{{ t.id }}">
       <input type="hidden" name="existing" value="1">
       <label>Name <input name="name" value="{{ t.name }}" required></label>
-      <label>New URL <input name="url" autocomplete="off" placeholder="{{ 'Leave blank to keep the saved one' if t.url else 'None saved; enter one' }}"></label>
+      <label>New URL <input name="url" autocomplete="off" aria-describedby="url-of-{{ t.id }}" placeholder="{{ 'Leave blank to keep the saved one' if t.url else 'None saved; enter one' }}"></label>
+      {{ url_hint("url-of-" ~ t.id) }}
       <button type="submit">Save</button>
     </form>
     {% if not t.used_by %}
@@ -36,7 +40,7 @@
 {% endfor %}
 <section>
   <h2>Make the automation</h2>
-  <p class="hint">Two blueprints make the automation in Home Assistant from a form: one alerts phones, the other runs actions you choose. Each opens Home Assistant's own import page, where you confirm. Then make an automation from the blueprint, and give it a <strong>Webhook ID</strong> you make up, long and random. The URL of its target here ends in that same id.</p>
+  <p class="hint">Two blueprints make the automation in Home Assistant from a form: one alerts phones, the other runs actions you choose. Each opens Home Assistant's own import page, where you confirm. Then make an automation from the blueprint, and give it a <strong>Webhook ID</strong> you make up, long and random. Copy that ID: the URL of its target here has to end in it.</p>
   <div class="actions">
     {% for name, label in [("stormhook_phone", "Phone alerts"), ("stormhook_actions", "Your own actions")] %}
     {% set query = "blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2F" ~ name ~ ".yaml" %}
@@ -53,9 +57,10 @@
   <form method="post" action="{{ root }}/targets" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Id <input name="id" pattern="[a-z0-9][a-z0-9-]{0,62}" placeholder="ha-tornado" value="{{ form.id if form is defined and form and not form.existing else '' }}" required></label>
-    <p class="hint">Lower case letters, digits and hyphens. It cannot be changed later.</p>
+    <p class="hint">A short name for stormhook's own use, not the automation's Webhook ID. Lower case letters, digits and hyphens. It cannot be changed later.</p>
     <label>Name <input name="name" placeholder="Home Assistant: tornado automation" value="{{ form.name if form is defined and form and not form.existing else '' }}" required></label>
-    <label>URL <input name="url" autocomplete="off" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/..." required></label>
+    <label>URL <input name="url" autocomplete="off" aria-describedby="url-to-add" placeholder="http://{{ 'homeassistant' if in_app else '192.0.2.20' }}:8123/api/webhook/your-webhook-id" required></label>
+    {{ url_hint("url-to-add") }}
     <button type="submit">Add the target</button>
   </form>
 </section>

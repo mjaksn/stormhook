@@ -20,6 +20,11 @@ says how.
   `rest_command` for them. Import them again to have that: **Blueprints**, then
   **Re-import blueprint**. Without a broker nothing changes.
 - Buttons on the targets page that open Home Assistant's import page for each blueprint.
+- The targets page says beside each URL that it has to end in the automation's Webhook ID,
+  with an example.
+- An NWS alerts trigger's form has a list of the NWS event names to search and tick, in
+  place of a box to type them in. A name that is not in the list can still be typed. What
+  is saved does not change.
 
 ### Changed
 

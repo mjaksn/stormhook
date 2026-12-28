@@ -240,10 +240,14 @@ https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
 
 Then make an automation from the blueprint. For its **Webhook ID**, make up a long random
 text of letters and digits. In stormhook, the target's URL is Home Assistant's address,
-then `/api/webhook/`, then that same id. Several triggers can share a target and one
-automation; use a target and an automation of their own for those that should do something
-else. Do not give two automations the same webhook where a callback is expected: the first
-to finish would answer for both.
+then `/api/webhook/`, then that same id, character for character. If the Webhook ID in the
+automation is `your-webhook-id`, the URL is
+`http://192.0.2.20:8123/api/webhook/your-webhook-id`, with your own Home Assistant's
+address. The target's own id is something else, a short name for stormhook's use.
+
+Several triggers can share a target and one automation; use a target and an automation of
+their own for those that should do something else. Do not give two automations the same
+webhook where a callback is expected: the first to finish would answer for both.
 
 Send a test from the triggers page to try it. A test alerts the phones, as "Test: ...",
 and rings if that trigger is one that rings on silent. In the other blueprint a test only
@@ -293,9 +297,10 @@ The rest of this section is for writing the automation by hand.
 
 ### Webhook ids and where the YAML goes
 
-The webhook id is the last part of the target's URL in `secrets.toml`. The examples
-below read it from Home Assistant's `secrets.yaml`. They cover two of the example
-configuration's three targets, `ha-warning` and `ha-prep`, so for them that file holds:
+The webhook id is the last part of the target's URL, in `secrets.toml` or on the targets
+page, and the automation's has to be exactly the same. The examples below read it from
+Home Assistant's `secrets.yaml`. They cover two of the example configuration's three
+targets, `ha-warning` and `ha-prep`, so for them that file holds:
 
 ```yaml
 stormhook_warning_webhook: replace-with-a-long-random-id-1   # [targets.ha-warning]

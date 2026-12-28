@@ -20,6 +20,7 @@ from stormhook.config import (
     SpcProbabilityTrigger,
     Trigger,
 )
+from stormhook.ui import events
 
 # What a trigger watches, as the UI offers it: one choice per form.
 KINDS: dict[str, str] = {
@@ -40,28 +41,6 @@ LEVELS = {
 }
 HAZARDS = {"tornado": "Tornado", "wind": "Wind", "hail": "Hail"}
 TRANSITIONS = ("started", "updated", "ended")
-# Offered as suggestions; any NWS event name is accepted.
-COMMON_EVENTS = (
-    "Tornado Warning",
-    "Tornado Watch",
-    "Severe Thunderstorm Warning",
-    "Severe Thunderstorm Watch",
-    "Flash Flood Warning",
-    "Flood Warning",
-    "Winter Storm Warning",
-    "Winter Weather Advisory",
-    "Ice Storm Warning",
-    "Blizzard Warning",
-    "Freeze Warning",
-    "Frost Advisory",
-    "Heat Advisory",
-    "Extreme Heat Warning",
-    "Extreme Wind Warning",
-    "High Wind Warning",
-    "Wind Advisory",
-    "Dense Fog Advisory",
-    "Special Weather Statement",
-)
 
 
 class FormError(Exception):
@@ -156,8 +135,10 @@ def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[
         "report": report,
     }
     if kind == "nws.alerts":
-        events = [line.strip() for line in _text(form, "events").splitlines()]
-        data |= {"source": "nws.alerts", "events": [e for e in events if e]}
+        chosen = events.chosen(_text(form, "events"))
+        if not chosen:
+            raise FormError(["Choose at least one NWS event."])
+        data |= {"source": "nws.alerts", "events": chosen}
     elif kind == "nws.forecast":
         direction = _text(form, "direction")
         threshold = _optional_number(form, "threshold")

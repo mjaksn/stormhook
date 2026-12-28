@@ -28,7 +28,7 @@ from starlette.types import Message
 from stormhook import __version__, config, mqtt
 from stormhook.config import Settings
 from stormhook.home_assistant import SHOWN_UNDER, BrokerUnknownError
-from stormhook.ui import UiContext, auth, forms
+from stormhook.ui import UiContext, auth, events, forms
 from stormhook.ui.latest import latest_line, local_time
 
 log = logging.getLogger("stormhook.ui")
@@ -249,6 +249,9 @@ async def _form(request: Request) -> dict[str, Any]:
         raise HTTPException(403, "This form came from another site.")
     form = await _bounded(request).form(max_files=0, max_fields=FORM_FIELDS)
     data: dict[str, Any] = {k: v for k, v in form.multi_items() if isinstance(v, str)}
+    # The one field with several values: a line for each ticked box, then the text box.
+    if picked := [v for v in form.getlist("events") if isinstance(v, str)]:
+        data["events"] = "\n".join(picked)
     if not auth.csrf_matches(request.cookies.get(_csrf_cookie(request)), data.get("csrf")):
         raise HTTPException(403, "This form has expired. Go back, reload the page and try again.")
     return data
@@ -944,7 +947,7 @@ def _edit_context(
         "levels": forms.LEVELS,
         "hazards": forms.HAZARDS,
         "transitions": forms.TRANSITIONS,
-        "common_events": forms.COMMON_EVENTS,
+        "events": events.choices(str(values.get("events") or "")),
         "base_url_set": settings.config.callbacks.base_url is not None,
         "mqtt_set": settings.config.mqtt is not None,
     }

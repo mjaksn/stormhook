@@ -38,8 +38,8 @@ blueprint:
       name: Webhook ID
       description: >-
         Make one up, long and random, such as a password manager makes: whoever knows it
-        can run this automation. It is also the last part of the target's URL in
-        stormhook, after `/api/webhook/`.
+        can run this automation. In stormhook, on the Targets page, the target's URL must
+        end in exactly this ID, right after `/api/webhook/`.
       selector:
         text:
     trigger_ids:

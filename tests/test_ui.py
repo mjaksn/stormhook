@@ -1,6 +1,7 @@
 """The settings UI: the login, the forms, the test button and the delivery history."""
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -32,7 +33,7 @@ from stormhook.mqtt import Publisher
 from stormhook.samples import item_for, sample_payload
 from stormhook.service import Service
 from stormhook.sources.spc_outlook import OutlookItem
-from stormhook.ui import SetupState, UiContext, auth, forms
+from stormhook.ui import SetupState, UiContext, auth, events, forms
 from stormhook.ui.email_test import EmailTest
 from stormhook.ui.probes import Probes
 
@@ -593,6 +594,34 @@ async def test_adding_and_renaming_a_target(
 
 
 @pytest.mark.anyio
+async def test_each_url_box_says_that_it_ends_in_the_automations_webhook_id(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    page = (await client.get("/targets")).text
+    # One box to add a target, and one to change the target there is.
+    boxes = re.findall(r'<input name="url"[^>]*>', page)
+    assert len(boxes) == 2
+    for box in boxes:
+        described = re.search(r'aria-describedby="([^"]+)"', box)
+        assert described, box
+        hint = re.search(rf'<p class="hint" id="{described[1]}">(.*?)</p>', page, re.S)
+        assert hint, box
+        assert "<strong>Webhook ID</strong>" in hint[1]
+        assert "/api/webhook/<strong>your-webhook-id</strong>" in hint[1]
+
+
+@pytest.mark.anyio
+async def test_the_targets_page_tells_a_targets_own_id_from_the_webhook_id(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    page = (await client.get("/targets")).text
+    assert "not the automation's Webhook ID" in page
+    assert "last four characters" in page
+
+
+@pytest.mark.anyio
 async def test_a_new_target_needs_a_url_and_a_used_one_cannot_be_removed(
     session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
 ) -> None:
@@ -621,6 +650,85 @@ def trigger_form(token: str, kind: str, trigger_id: str, **fields: str) -> dict[
         "report_ended": "1",
         **fields,
     }
+
+
+def ticked(page: str) -> list[str]:
+    """Return the NWS event names whose boxes are ticked, in the page's order."""
+    boxes = re.findall(r'<input type="checkbox" name="events" value="([^"]*)"([^>]*)>', page)
+    return [html.unescape(name) for name, rest in boxes if "checked" in rest]
+
+
+def offered(page: str) -> list[str]:
+    """Return every NWS event name the page has a box for."""
+    boxes = re.findall(r'<input type="checkbox" name="events" value="([^"]*)"', page)
+    return [html.unescape(name) for name in boxes]
+
+
+@pytest.mark.anyio
+async def test_a_new_alert_trigger_offers_each_event_name_once_with_none_ticked(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    page = (await client.get("/triggers/new?kind=nws.alerts")).text
+    assert sorted(offered(page)) == sorted(events.NAMES)
+    assert len(offered(page)) == len(set(offered(page)))
+    assert ticked(page) == []
+    assert set(events.COMMON) < set(events.NAMES)
+
+
+@pytest.mark.anyio
+async def test_several_ticked_names_and_typed_ones_are_saved_as_one_list(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form: dict[str, Any] = trigger_form(token, "nws.alerts", "several")
+    # Two boxes, then the text box below them, one of whose names is ticked already.
+    form["events"] = [
+        "Flood Watch",
+        "Tornado Warning",
+        "Invented Event Warning\r\n\r\n flood watch \r\n",
+    ]
+    response = await client.post("/triggers", data=form)
+    assert response.status_code == 200, problems_in(response)
+    trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "several")
+    assert trigger["events"] == ["Flood Watch", "Tornado Warning", "Invented Event Warning"]
+
+
+@pytest.mark.anyio
+async def test_saved_event_names_come_back_ticked_as_they_were_spelled(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    names = ["Invented <Event> Warning", "flood watch", "Tornado Warning"]
+    form: dict[str, Any] = trigger_form(token, "nws.alerts", "kept", events="\n".join(names))
+    assert (await client.post("/triggers", data=form)).status_code == 200
+    page = (await client.get("/triggers/kept/edit")).text
+    assert ticked(page) == names
+    # Not offered again in the list's own spelling, which would save it twice.
+    assert "Flood Watch" not in offered(page)
+
+    form |= {"existing": "1", "events": ticked(page)}
+    assert (await client.post("/triggers", data=form)).status_code == 200
+    trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "kept")
+    assert trigger["events"] == names
+
+
+@pytest.mark.anyio
+async def test_an_alert_trigger_needs_an_event_and_a_refused_form_keeps_its_ticks(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    none = await client.post("/triggers", data=trigger_form(token, "nws.alerts", "x", events=""))
+    assert none.status_code == 400
+    assert problems_in(none) == ["Choose at least one NWS event."]
+
+    form: dict[str, Any] = trigger_form(token, "nws.alerts", "x", target="gone")
+    form["events"] = ["Flood Watch", "Invented Event Warning"]
+    refused = await client.post("/triggers", data=form)
+    assert refused.status_code == 400
+    assert ticked(refused.text) == ["Flood Watch", "Invented Event Warning"]
+    assert saved(data_dir) == before
 
 
 @pytest.mark.anyio
