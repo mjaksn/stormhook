@@ -3129,7 +3129,7 @@ async def test_sensors_turned_off_or_moved_are_taken_out_of_the_old_place(
         CONFIG + '\n[mqtt]\nhost = "192.0.2.30"\n', encoding="utf-8"
     )
     service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
-    publisher = SimpleNamespace(connected=True, forget=False)
+    publisher = SimpleNamespace(connected=True, forget=False, hears_callbacks=True)
     service.publisher = cast(Publisher, publisher)
     async for client, token in signed_in(ui_for(data_dir, service=service)):
         await client.post("/settings/mqtt", data={"csrf": token, **MQTT_FORM, **change})
@@ -3139,11 +3139,15 @@ async def test_sensors_turned_off_or_moved_are_taken_out_of_the_old_place(
 @pytest.mark.anyio
 async def test_the_status_page_says_whether_the_sensors_are_published(data_dir: Path) -> None:
     service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
-    publisher = SimpleNamespace(connected=True, forget=False)
+    publisher = SimpleNamespace(connected=True, forget=False, hears_callbacks=True)
     async for client, _ in signed_in(ui_for(data_dir, service=service)):
         assert "MQTT sensors" not in (await client.get("/")).text
         service.publisher = cast(Publisher, publisher)
-        assert "MQTT sensors are being published" in (await client.get("/")).text
+        page = (await client.get("/")).text
+        assert "MQTT sensors are being published" in page
+        assert "Callbacks over MQTT do not arrive" not in page
+        publisher.hears_callbacks = False
+        assert "Callbacks over MQTT do not arrive" in (await client.get("/")).text
         publisher.connected = False
         assert "MQTT sensors are not being published" in (await client.get("/")).text
 

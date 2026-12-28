@@ -509,6 +509,9 @@ async def status_page(request: Request) -> Response:
                 if service is None or service.publisher is None
                 else service.publisher.connected
             ),
+            "hears_callbacks": (
+                service is None or service.publisher is None or service.publisher.hears_callbacks
+            ),
             "missing": [p for p in settings.problems() if p not in settings.polling_problems()],
             "steps": _first_steps(settings, ui.history),
             "triggers": len(settings.config.triggers),

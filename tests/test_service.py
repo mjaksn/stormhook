@@ -267,6 +267,7 @@ async def test_a_source_with_a_callback_due_waits_for_what_the_broker_kept(
     service = service_in(data_dir)
     publisher = SimpleNamespace(caught_up=asyncio.Event(), hears=True)
     service.publisher = cast(Publisher, publisher)
+    service.sources += [cast(Source, Stand(s, [], source=s)) for s in ("nws.alerts", "spc.outlook")]
     # Nothing of this source's is due, so its first poll waits for nothing.
     await service.kept_callbacks("spc.outlook")
     waiting = asyncio.create_task(service.kept_callbacks("nws.alerts"))
@@ -280,3 +281,19 @@ async def test_a_source_with_a_callback_due_waits_for_what_the_broker_kept(
     await service.kept_callbacks("nws.alerts")
     service.publisher = None
     await service.kept_callbacks("nws.alerts")
+
+
+@pytest.mark.anyio
+async def test_a_callback_for_a_source_nothing_polls_is_waited_for_too(data_dir: Path) -> None:
+    # The first good poll of any source times those records as well, so whichever is
+    # first has to have waited: here the alerts' last trigger is gone and its callback due.
+    records_file(data_dir)
+    service = service_in(data_dir)
+    service.sources += [cast(Source, Stand("outlook", [], source="spc.outlook"))]
+    publisher = SimpleNamespace(caught_up=asyncio.Event(), hears=True)
+    service.publisher = cast(Publisher, publisher)
+    waiting = asyncio.create_task(service.kept_callbacks("spc.outlook"))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    publisher.caught_up.set()
+    await waiting

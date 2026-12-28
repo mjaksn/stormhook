@@ -44,6 +44,7 @@
 {% if publishing is not none %}
 <h2>Home Assistant</h2>
 <p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
+{% if publishing and not hears_callbacks %}<p class="bad">Callbacks over MQTT do not arrive. The log says which topic the broker's login has to be allowed to use.</p>{% endif %}
 {% endif %}
 <h2>Configuration</h2>
 <p>{{ enabled }} of {{ triggers }} trigger{{ "s" if triggers != 1 }} on; {{ targets }} target{{ "s" if targets != 1 }} set up.

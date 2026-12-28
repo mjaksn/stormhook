@@ -473,7 +473,8 @@ sensor there, and automations can call back through the same broker. This is opt
 webhooks go out with or without it.
 
 1. In the broker, make a login for stormhook. With the Mosquitto app (add-on), that can
-   be a Home Assistant user made for it.
+   be a Home Assistant user made for it. If the broker has an access list, let the login
+   read and write `stormhook/#` and `homeassistant/#`.
 2. On stormhook's settings page, open **Home Assistant sensors and callbacks (MQTT)** and enter
    the broker's address and the login. With the Mosquitto app the address is Home
    Assistant's own, and the port is 1883. Save.

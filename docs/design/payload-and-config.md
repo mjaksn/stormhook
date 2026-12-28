@@ -444,7 +444,11 @@ then, and stormhook clears it once it has it. One call is enough, whichever way 
 and a second finds the token used up. Messages for one token are read in the order they
 came, so one that cannot be read does not take the place of one before it that can.
 stormhook takes them as they come, whether or not its sensors can be published. It does
-not connect to a broker that will not let it listen for them.
+not connect to a broker that will not let it listen for them. Mosquitto does not say so: it
+agrees to a topic its access list keeps from the login, and passes nothing on. So stormhook
+also publishes an empty message to `<topic>/callback/check` on each connection. If that does
+not come back, the log and the status page say so, the sensors go on, and `mqtt_topic` is left
+out where a `url` is set.
 
 A receiver given both ways uses the topic first, as the blueprints do. So where a `url` is
 set, stormhook leaves `mqtt_topic` out once it has not been able to listen to the broker for

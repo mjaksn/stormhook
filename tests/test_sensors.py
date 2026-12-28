@@ -303,8 +303,6 @@ def test_only_its_own_leftovers_are_known_as_such(parts: Parts, tmp_path: Path) 
         "stormhook/health",
         "homeassistant/binary_sensor/stormhook/+/config",
         "stormhook/trigger/+",
-        # No sensor's: where a callback comes.
-        "stormhook/callback/+",
     )
     left = left_behind(tmp_path / "before")
     assert set(left) == {GONE_CONFIG, GONE}

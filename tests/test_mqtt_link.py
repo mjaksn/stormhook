@@ -459,18 +459,45 @@ async def test_a_callback_is_heard_whether_or_not_the_broker_had_kept_it(
 
 
 @pytest.mark.anyio
-async def test_a_broker_that_will_not_let_it_listen_for_callbacks_is_refused(
-    broker: SmallBroker,
-) -> None:
-    # The sensors' topics would pass every other check, and every callback be lost.
+async def test_a_topic_the_broker_refuses_is_said_and_costs_no_other(broker: SmallBroker) -> None:
     broker.unheard = ("stormhook/callback/",)
     link = link_to(broker)
     await link.open()
-    with pytest.raises(BrokerError, match="will not let stormhook listen to its topics"):
-        await link.listen(("stormhook/trigger/+", "stormhook/callback/+"))
-    with pytest.raises(BrokerError):
-        link.check()
+    # Asked for side by side, each has its own answer.
+    refused, granted = await asyncio.gather(
+        link.listen(("stormhook/callback/+",)),
+        link.listen(("stormhook/trigger/+",)),
+        return_exceptions=True,
+    )
+    assert isinstance(refused, BrokerError) and granted is None
+    assert "will not let stormhook listen to its topics" in str(refused)
+    link.check()
+    await link.confirm({"stormhook/trigger/tornado": "{}"})
     await link.close()
+
+
+@pytest.mark.anyio
+async def test_a_topic_is_asked_after_by_what_comes_back(
+    broker: SmallBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = link_to(broker)
+    await link.open()
+    await link.listen(("stormhook/callback/+", "stormhook/trigger/+"))
+    # Beside the sensors, which are waited for in their own way.
+    reached, _ = await asyncio.gather(
+        link.reaches("stormhook/callback/check"), link.confirm({"stormhook/trigger/tornado": "{}"})
+    )
+    assert reached
+    (asked,) = [p for p in broker.published if p[0] == "stormhook/callback/check"]
+    # Never kept, so nothing is left there for another program to find.
+    assert asked[1] and not asked[3]
+    assert link.called() == []
+    # A broker answers for what it drops too.
+    broker.denied = ("stormhook/callback/",)
+    monkeypatch.setattr(mqtt, "ANSWER_SECONDS", 0.2)
+    assert not await link.reaches("stormhook/callback/check")
+    # Which leaves nothing to wait for on closing.
+    assert await link.close()
 
 
 @pytest.mark.anyio

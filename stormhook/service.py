@@ -160,12 +160,14 @@ class Service:
         For ``source``'s poller to call before its first poll, which is when what it
         waited for before a restart is timed and its saved deliveries are sent again:
         a callback the broker kept says that one of those arrived, and has to be taken
-        first. Only where the source has such a callback due, and for
+        first. Only where the source has such a callback due, or one that nothing polls
+        now has, since the first good poll of any times those too. For
         :data:`KEPT_SECONDS` at most, so a broker that does not answer holds a start up
         by no more, and nothing else ever waits for it.
         """
         publisher = self.publisher
-        if publisher is None or not any(r.source == source for r in self.callbacks.records):
+        others = {s.source for s in self.sources} - {source}
+        if publisher is None or all(r.source in others for r in self.callbacks.records):
             return
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(KEPT_SECONDS):
