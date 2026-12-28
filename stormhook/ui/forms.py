@@ -241,7 +241,7 @@ def new_target(
 ) -> NewTarget | None:
     """Return the target a trigger's form adds, or None where its boxes are both empty.
 
-    Its id is none of ``owed``: see :attr:`stormhook.service.Service.owed`.
+    Its id is none of ``owed``: see :attr:`stormhook.ui.UiContext.owed`.
 
     Raises :class:`FormError` for one that is not whole, or named as one of ``targets``.
     The models check the values.

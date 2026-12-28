@@ -104,6 +104,24 @@ def has_unfinished(data_dir: Path, settings: Settings, state_file: str, point_fi
         return False
 
 
+def saved_owed(path: Path) -> set[str]:
+    """Return the ids of the targets a source's saved state still has something for.
+
+    See :attr:`stormhook.service.Service.owed`. A file that is missing or cannot be read
+    has nothing for any: polling would start from nothing too.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        started = {
+            was["target"]
+            for memo in data.get("sent", {}).values()
+            for was in memo["items"].values()
+        }
+        return started | {delivery["target"] for delivery in data.get("outbox", [])}
+    except OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError:
+        return set()
+
+
 @dataclass(frozen=True)
 class Unread:
     """What a source has not read though its fetches succeed: see PolledSource.unread.

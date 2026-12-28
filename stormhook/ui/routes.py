@@ -897,11 +897,6 @@ async def targets_page(request: Request) -> Response:
     return _page(request, "targets.html", _targets_context(settings))
 
 
-def _owed(request: Request) -> set[str]:
-    service = _ui(request).service
-    return service.owed if service is not None else set()
-
-
 @router.post("/targets", response_class=HTMLResponse)
 async def save_target(request: Request) -> Response:
     """Add a target, or change one. A blank URL keeps the saved one.
@@ -917,7 +912,7 @@ async def save_target(request: Request) -> Response:
         known = [Target.model_validate(t) for t in targets]
         if not form.get("existing"):
             forms.distinct_name(name, known, "target")
-            target_id = forms.target_id(name, {t.id for t in known} | _owed(request))
+            target_id = forms.target_id(name, {t.id for t in known} | _ui(request).owed)
             targets.append({"id": target_id, "name": name})
             return
         target_id = form.get("id", "").strip()
@@ -1133,7 +1128,7 @@ async def save_trigger(request: Request) -> Response:
                 forms.distinct_trigger(name, others)
             if new:
                 trigger_id = forms.trigger_id(name)
-            target = forms.new_target(form, settings.config.targets, _owed(request))
+            target = forms.new_target(form, settings.config.targets, _ui(request).owed)
             if target is None and not settings.config.targets:
                 raise forms.FormError(
                     [

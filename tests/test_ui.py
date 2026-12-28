@@ -3297,3 +3297,23 @@ async def test_a_name_with_a_line_break_in_it_survives_a_change_of_something_els
     assert response.status_code == 200, problems_in(response)
     (trigger,) = [t for t in saved(data_dir)[0]["triggers"] if t["id"] == "tornado"]
     assert trigger["name"] == kept and "\n" in kept and trigger["events"] == ["Tornado Watch"]
+
+
+@pytest.mark.anyio
+async def test_a_new_target_avoids_the_ids_in_the_saved_state_while_nothing_polls(
+    data_dir: Path,
+) -> None:
+    # Polling can go on from there once the location and the contact address are back.
+    started = {"items": {"alert": {"target": "gone", "expects_end": True}}}
+    (data_dir / "spc-md.json").write_text(json.dumps({"sent": {"t": started}}), encoding="utf-8")
+    queued = {"outbox": [{"target": "left"}], "sent": {}}
+    (data_dir / "nws-alerts.json").write_text(json.dumps(queued), encoding="utf-8")
+    # One that polling would not go on from says nothing, and stops nothing.
+    (data_dir / "spc-outlook.json").write_text("[1, 2", encoding="utf-8")
+    (data_dir / "nws-forecast.json").write_text('{"outbox": 5, "sent": [3]}', encoding="utf-8")
+    async for client, token in signed_in(ui_for(data_dir)):
+        for name in ("Gone", "Left", "New"):
+            form = {"csrf": token, "name": name, "url": NEW_URL}
+            assert (await client.post("/targets", data=form)).status_code == 200
+    ids = {t["name"]: t["id"] for t in saved(data_dir)[0]["targets"]}
+    assert (ids["Gone"], ids["Left"], ids["New"]) == ("gone-2", "left-2", "new")
