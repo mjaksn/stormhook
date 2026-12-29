@@ -16,7 +16,7 @@ settings pages have no login of their own and answer only Home Assistant's proxy
 Nothing is published to PyPI or Docker Hub. Started anywhere else, stormhook still polls
 and delivers, but its pages open for nobody.
 
-**Status: early, released as 0.3.0.** The service runs and answers `GET /health`, with a
+**Status: early, released as 0.4.0.** The service runs and answers `GET /health`, with a
 503 while a source it polls is stale (named in `stale_sources`) or while an enabled
 trigger reads a source that cannot be polled; if polling or delivery ever stops, that
 answers 503 and the process exits with an error. It also counts the deliveries that have

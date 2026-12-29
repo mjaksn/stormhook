@@ -17,7 +17,7 @@ in Home Assistant's sidebar.
 > Weather Radio or Wireless Emergency Alerts on a phone, and treat what stormhook sends
 > as an extra.
 
-**Status: early, released as 0.3.0.** The
+**Status: early, released as 0.4.0.** The
 [changelog](https://github.com/mjaksn/stormhook/blob/main/CHANGELOG.md) lists what each
 release changed. Before 1.0, a minor version may change the configuration or the
 payload.

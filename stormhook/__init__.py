@@ -6,7 +6,7 @@ the test suite.
 
 __all__ = ["DEFAULT_PORT", "__version__"]
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # The port the app's ``ingress_port`` names in home-assistant/config.yaml.
 DEFAULT_PORT = 5002

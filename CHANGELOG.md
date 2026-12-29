@@ -4,7 +4,7 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
-## Unreleased
+## 0.4.0 - 2026-12-29
 
 stormhook is now a Home Assistant app and nothing else. If you run it in a container of
 your own, stay on 0.3.0 or move to the app: from this version the settings pages open
