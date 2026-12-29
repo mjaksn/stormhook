@@ -226,6 +226,12 @@ stormhook back last, if the trigger expects a callback, and both write a title a
 message for each kind of weather. The targets page has a button to import each, and so do
 the links here.
 
+Both have a **Name** field, which you can leave empty. Fill it in to give what the
+automation reports a name of your own, such as "Storms likely tomorrow". That name is then
+the title, in place of one made from the weather, such as "Tornado risk: 10%", and the
+message says what the weather is. Every trigger that uses the automation's webhook gets the
+same name.
+
 - **Phone alerts** sends to the phones, tablets and notify groups you pick. An update
   replaces the alert before it, and the end clears it or says that it is over. It can ring even
   on silent when the weather starts, and do actions of your own then, such as turning on a
@@ -346,7 +352,8 @@ the automation uses the network instead.
 
 Home Assistant keeps its own copy of a blueprint. To take a newer one, open it under
 **Blueprints** and choose **Re-import blueprint**. **Open Blueprints** on stormhook's targets
-page goes there.
+page goes there. A copy from before the blueprints had a **Name** field shows none until
+then.
 
 The blueprints from 0.2.0 had two fields for trigger ids, **Only these stormhook triggers** and
 **Ring even on silent for these**. The newer ones have neither. An automation where one was

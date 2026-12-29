@@ -50,15 +50,19 @@ def _say(name: str, trigger_id: str, **changes: Any) -> str:
         "item": item,
         "transition": "started",
         "is_test": False,
+        "custom_name": "",
     } | changes
-    rendered = environment.from_string(_template(BLUEPRINTS[0], name)).render(known)
-    return " ".join(rendered.split())
+    # Home Assistant works the variables out in order, so one can use those before it.
+    for earlier in ("weather", name):
+        rendered = environment.from_string(_template(BLUEPRINTS[0], earlier)).render(known)
+        known[earlier] = " ".join(rendered.split())
+    return str(known[name])
 
 
 def test_both_blueprints_word_the_weather_and_call_back_alike() -> None:
     assert [b.name for b in BLUEPRINTS] == ["stormhook_actions.yaml", "stormhook_phone.yaml"]
     actions, phone = BLUEPRINTS
-    for name in ("title", "message", "callback_topic"):
+    for name in ("weather", "title", "message", "callback_topic"):
         assert _template(actions, name) == _template(phone, name)
     # The one field that says where a callback may go, explained in both.
     fields = {
@@ -126,6 +130,85 @@ def test_an_outlook_lowered_to_no_risk_at_all_has_a_title() -> None:
 
 def test_the_title_says_when_it_is_a_test() -> None:
     assert _say("title", "tornado-warning", is_test=True) == "Test: Tornado Warning"
+
+
+NAME = "Storms likely, get ready!"
+
+
+@pytest.mark.parametrize(
+    ("trigger_id", "message"),
+    [
+        # The NWS's own headline and a discussion's subject say what the weather is already.
+        ("tornado-warning", "Test Tornado Warning from stormhook"),
+        ("md-here", "A test from stormhook, until 8:00 PM"),
+        # Here the message was the trigger's name, and the title said what the weather is.
+        ("severe-tomorrow", "Severe weather: Enhanced Risk, for Monday, December 28"),
+        ("tornado-tomorrow", "Tornado risk: 10%, for Monday, December 28"),
+        ("freeze-24h", "Low of 31°F, for Monday, December 28"),
+    ],
+)
+def test_a_name_of_your_own_is_the_title_and_the_message_says_the_weather(
+    trigger_id: str, message: str
+) -> None:
+    assert _say("title", trigger_id, custom_name=NAME) == NAME
+    assert _say("message", trigger_id, custom_name=NAME) == message
+
+
+@pytest.mark.parametrize(
+    ("changes", "title"),
+    [
+        ({"transition": "updated"}, f"Updated: {NAME}"),
+        ({"transition": "ended", "item": {"end_reason": "expired"}}, f"Over: {NAME}"),
+        (
+            {"transition": "ended", "item": {"end_reason": "forecast_changed", "value": 38}},
+            f"No longer expected: {NAME}",
+        ),
+        (
+            {"transition": "ended", "item": {"end_reason": "trigger_changed"}},
+            f"No longer followed: {NAME}",
+        ),
+        ({"is_test": True}, f"Test: {NAME}"),
+    ],
+)
+def test_a_name_of_your_own_still_says_what_changed(changes: dict[str, Any], title: str) -> None:
+    assert _say("title", "freeze-24h", custom_name=NAME, **changes) == title
+
+
+def test_a_later_value_is_not_given_as_the_weather_that_is_over() -> None:
+    # The item is then the forecast that came after, 38 in place of the 31 that set it
+    # off, so the message keeps to the trigger's name, as it does with no name typed.
+    changes = {"transition": "ended", "item": {"end_reason": "forecast_changed", "value": 38}}
+    said = _say("message", "freeze-24h", custom_name=NAME, **changes)
+    assert said == "Freeze in the next 24 hours, for Monday, December 28"
+
+
+def test_a_name_of_spaces_alone_is_no_name() -> None:
+    assert _say("title", "tornado-tomorrow", custom_name="  ") == "Tornado risk: 10%"
+    said = _say("message", "tornado-tomorrow", custom_name="  ")
+    assert said == "Ten percent tornado risk tomorrow, for Monday, December 28"
+
+
+def test_a_name_has_the_space_around_it_taken_off() -> None:
+    assert _say("title", "tornado-warning", custom_name=f" {NAME} ") == NAME
+
+
+def test_an_outlook_lowered_to_no_risk_at_all_can_have_a_name() -> None:
+    item = {"end_reason": "forecast_changed", "category": None}
+    title = _say("title", "severe-tomorrow", transition="ended", item=item, custom_name=NAME)
+    assert title == f"No longer expected: {NAME}"
+
+
+def test_both_blueprints_ask_for_the_name_in_the_same_words_and_need_none() -> None:
+    fields = set()
+    for blueprint in BLUEPRINTS:
+        text = blueprint.read_text(encoding="utf-8")
+        field = re.search(r"^    custom_name:\n((?:      .*\n|\n)+)", text, re.MULTILINE)
+        assert field, blueprint.name
+        fields.add(field[1])
+        # An automation made before the field was there has nothing in it.
+        assert '      default: ""\n      selector:\n        text:\n' in field[1]
+        assert "  custom_name: !input custom_name\n" in text
+    assert len(fields) == 1
 
 
 @pytest.mark.parametrize(
