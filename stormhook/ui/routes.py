@@ -1034,6 +1034,12 @@ def _edit_context(
         "levels": forms.LEVELS,
         "hazards": forms.HAZARDS,
         "transitions": forms.TRANSITIONS,
+        # What each other condition's fields are named with, where the kind has any.
+        "others": [
+            forms.other_prefix(number)
+            for number in range(1, config.OTHER_CONDITIONS_MAX + 1)
+            if kind in forms.OTHERS
+        ],
         "events": events.choices(str(values.get("events") or "")),
         "base_url_set": settings.config.callbacks.base_url is not None,
         "mqtt_set": settings.config.mqtt is not None,
@@ -1042,17 +1048,29 @@ def _edit_context(
     }
 
 
+def _threshold(condition: Any) -> dict[str, str]:
+    """Return a forecast condition's threshold as its two form fields hold it."""
+    threshold = condition.below if condition.below is not None else condition.above
+    return {
+        "direction": "below" if condition.below is not None else "above",
+        # Exact, so saving the form again keeps the threshold as it was.
+        "threshold": str(int(threshold)) if threshold.is_integer() else repr(threshold),
+    }
+
+
 def _values(trigger: Any) -> dict[str, Any]:
-    values: dict[str, Any] = trigger.model_dump()
+    values: dict[str, Any] = trigger.model_dump(exclude={"or_"})
     for transition in forms.TRANSITIONS:
         values[f"report_{transition}"] = transition in trigger.report
     if "events" in values:
         values["events"] = "\n".join(trigger.events)
-    if values.get("source") == "nws.forecast":
-        values["direction"] = "below" if trigger.below is not None else "above"
-        threshold = trigger.below if trigger.below is not None else trigger.above
-        # Exact, so saving the form again keeps the threshold as it was.
-        values["threshold"] = str(int(threshold)) if threshold.is_integer() else repr(threshold)
+    forecast = values.get("source") == "nws.forecast"
+    if forecast:
+        values |= _threshold(trigger)
+    # Each other condition's fields, named as the form names them.
+    for number, other in enumerate(getattr(trigger, "or_", ()), start=1):
+        fields = other.model_dump() | (_threshold(other) if forecast else {})
+        values |= {forms.other_prefix(number) + name: value for name, value in fields.items()}
     return values
 
 

@@ -229,9 +229,10 @@ class ForecastPoller(PolledSource):
         taken as a good fetch it would look exactly like mild weather.
         """
         read = {
-            t.metric
+            condition.metric
             for t in self._settings.config.triggers
             if isinstance(t, NwsForecastTrigger) and t.enabled
+            for condition in t.conditions
         }
         missing = sorted(read - {i.metric for i in current.values()})
         if missing:
@@ -313,8 +314,10 @@ class ForecastPoller(PolledSource):
         return fetched.served
 
     def doubtful(self, trigger: Trigger, today: date | None) -> bool:
-        """Whether a value of ``trigger``'s metric was left out: it may be the one."""
-        return isinstance(trigger, NwsForecastTrigger) and trigger.metric in self._skipped
+        """Whether a value of a metric ``trigger`` reads was left out: it may be the one."""
+        return isinstance(trigger, NwsForecastTrigger) and any(
+            condition.metric in self._skipped for condition in trigger.conditions
+        )
 
     def compare(self, now: datetime) -> Compared:
         """Compare the forecast just fetched, or none for no news, with what is held."""

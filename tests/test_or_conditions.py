@@ -1,0 +1,493 @@
+"""A trigger with more than one condition: an item that meets any of them starts.
+
+Each condition is of the trigger's own kind, written under ``[[triggers.or]]``. Every
+file and forecast here is invented, in the shape of a live one; no test touches the
+network.
+"""
+
+import tomllib
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+import test_nws_forecast as forecast
+import test_spc_outlook as categorical
+from test_delivery import TARGET_URL, Sleeps, Target, client_for, drain
+from test_spc_outlook import LATITUDE, LONGITUDE, NOW
+from test_spc_probabilities import Spc, chances, every_file, first, hatched, planned, poller_for
+
+from stormhook import config
+from stormhook.service import Service
+from stormhook.sources import nws_forecast, spc_outlook
+from stormhook.sources.spc_outlook import OutlookItem, diff, parse_probability
+from stormhook.spc_poller import SpcOutlookPoller
+from stormhook.ui import forms
+
+TARGETS = """
+[[targets]]
+id = "ha-prep"
+name = "Home Assistant: prep reminders"
+
+[[targets]]
+id = "ha-freeze"
+name = "Home Assistant: freeze"
+"""
+
+SECRETS_TOML = f"""
+[location]
+latitude = {LATITUDE}
+longitude = {LONGITUDE}
+
+[contact]
+email = "someone@example.com"
+
+[targets.ha-prep]
+url = "{TARGET_URL}"
+
+[targets.ha-freeze]
+url = "{TARGET_URL}"
+"""
+
+# The trigger this was asked for: a 2 percent tornado risk tomorrow, or 10 percent hail.
+SEVERE = """
+[[triggers]]
+id = "severe-tomorrow"
+name = "Severe storms tomorrow"
+target = "ha-prep"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"
+day = "tomorrow"
+at_least_percent = 2
+
+[[triggers.or]]
+product = "hail"
+day = "tomorrow"
+at_least_percent = 10
+"""
+
+# One hazard on two days, the nearer day asking for more.
+TORNADO = """
+[[triggers]]
+id = "tornado"
+name = "Tornado risk"
+target = "ha-prep"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"
+day = "today"
+at_least_percent = 10
+
+[[triggers.or]]
+product = "tornado"
+day = "tomorrow"
+at_least_percent = 2
+"""
+
+
+def on(triggers: str, hazard: str, day: str) -> str:
+    """Return ``triggers`` with its condition on ``hazard`` moved from tomorrow to ``day``."""
+    old = f'product = "{hazard}"\nday = "tomorrow"'
+    assert old in triggers
+    return triggers.replace(old, f'product = "{hazard}"\nday = "{day}"')
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def target() -> Target:
+    return Target()
+
+
+def settings_of(directory: Path, triggers: str) -> config.Settings:
+    (directory / config.CONFIG_FILE).write_text(TARGETS + triggers, encoding="utf-8")
+    (directory / config.SECRETS_FILE).write_text(SECRETS_TOML, encoding="utf-8")
+    return config.load(directory)
+
+
+def today(
+    *percents: int, hazard: spc_outlook.Hazard = "tornado", issue: str = "202612051630"
+) -> OutlookItem:
+    """Return the Day 1 period, 12Z on the 5th to 12Z on the 6th, for one hazard."""
+    expire = "202612061200"
+    return parse_probability(
+        chances(*percents, issue=issue, expire=expire),
+        hatched(None, issue=issue, expire=expire),
+        hazard,
+        1,
+        latitude=LATITUDE,
+        longitude=LONGITUDE,
+    )
+
+
+def tomorrow(
+    *percents: int, hazard: spc_outlook.Hazard = "tornado", issue: str = "202612051730"
+) -> OutlookItem:
+    """Return the Day 2 period, 12Z on the 6th to 12Z on the 7th, for one hazard."""
+    return parse_probability(
+        chances(*percents, issue=issue),
+        hatched(None, issue=issue),
+        hazard,
+        2,
+        latitude=LATITUDE,
+        longitude=LONGITUDE,
+    )
+
+
+# The configuration
+
+
+def test_the_conditions_are_the_triggers_own_and_then_each_under_or(tmp_path: Path) -> None:
+    (trigger,) = settings_of(tmp_path, SEVERE).config.triggers
+    assert isinstance(trigger, config.SpcProbabilityTrigger)
+    assert [(c.product, c.day, c.at_least_percent) for c in trigger.conditions] == [
+        ("tornado", "tomorrow", 2),
+        ("hail", "tomorrow", 10),
+    ]
+
+
+def test_a_trigger_with_one_condition_is_saved_as_it_always_was(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, SEVERE.partition("[[triggers.or]]")[0])
+    config.save(tmp_path, settings)
+    (saved,) = tomllib.loads((tmp_path / config.CONFIG_FILE).read_text(encoding="utf-8"))[
+        "triggers"
+    ]
+    assert "or" not in saved
+    assert config.load(tmp_path) == settings
+
+
+def test_the_other_conditions_are_saved_and_read_back(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, SEVERE)
+    config.save(tmp_path, settings)
+    (saved,) = tomllib.loads((tmp_path / config.CONFIG_FILE).read_text(encoding="utf-8"))[
+        "triggers"
+    ]
+    assert saved["or"] == [
+        {
+            "product": "hail",
+            "day": "tomorrow",
+            "at_least_percent": 10,
+            "require_conditional_intensity": False,
+        }
+    ]
+    assert config.load(tmp_path) == settings
+
+
+@pytest.mark.parametrize(
+    ("triggers", "where"),
+    [
+        # SPC has no single-hazard probability for Day 3, under or as anywhere.
+        (
+            on(SEVERE, "hail", "day_after_tomorrow"),
+            "or.0.day: Value error, SPC publishes no single-hazard probability for Day 3",
+        ),
+        (SEVERE.replace("at_least_percent = 10", "at_least_percent = 0"), "or.0.at_least_percent"),
+        # A condition of another kind: the categorical outlook is a trigger of its own.
+        (SEVERE.replace('product = "hail"', 'product = "categorical"'), "or.0.product"),
+        (SEVERE + "at_least = 5\n", "or.0.at_least"),
+        (SEVERE + '\n[[triggers.or]]\nproduct = "wind"\nday = "today"\n' * 5, "or"),
+    ],
+)
+def test_a_condition_under_or_is_checked_as_the_triggers_own_is(
+    tmp_path: Path, triggers: str, where: str
+) -> None:
+    with pytest.raises(config.ConfigError) as refused:
+        settings_of(tmp_path, triggers)
+    assert any(where in problem for problem in refused.value.problems), refused.value.problems
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        'source = "nws.alerts"\nevents = ["Tornado Warning"]\n\n[[triggers.or]]\nevents = ["x"]\n',
+        'source = "spc.md"\n\n[[triggers.or]]\nmin_watch_probability_percent = 40\n',
+    ],
+)
+def test_alerts_and_discussions_take_no_other_conditions(tmp_path: Path, trigger: str) -> None:
+    # An alert trigger's events are any of several already, and of two watch
+    # probabilities the lower one is the whole condition.
+    head = '\n[[triggers]]\nid = "t"\nname = "T"\ntarget = "ha-prep"\nreport = ["started"]\n'
+    with pytest.raises(config.ConfigError) as refused:
+        settings_of(tmp_path, head + trigger)
+    assert any("or" in problem for problem in refused.value.problems)
+
+
+def test_a_forecast_condition_under_or_needs_one_threshold_too(tmp_path: Path) -> None:
+    both = FREEZE_OR_HEAT.replace("above = 55", "above = 55\nbelow = 10")
+    with pytest.raises(config.ConfigError, match="needs exactly one of below or above"):
+        settings_of(tmp_path, both)
+
+
+# SPC probabilities
+
+
+def test_an_item_that_meets_either_condition_starts(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, SEVERE)
+    # Hail is short of its 10 percent, and nothing asks about wind.
+    quiet = first(tomorrow(2), tomorrow(5, hazard="hail"), tomorrow(30, hazard="wind"))
+    out, _ = planned(settings, quiet)
+    assert out == [("started", "tornado/2026-12-06T12:00Z", None, 2)]
+    # A tornado risk short of 2 percent, with hail at 15.
+    out, _ = planned(settings, first(tomorrow(), tomorrow(15, hazard="hail")))
+    assert out == [("started", "hail/2026-12-06T12:00Z", None, 15)]
+
+
+def test_each_item_that_meets_a_condition_is_reported_on_its_own(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, SEVERE)
+    both = first(tomorrow(5), tomorrow(15, hazard="hail"))
+    out, memory = planned(settings, both)
+    # In no order that matters: each item's deliveries keep their own.
+    assert sorted(out) == [
+        ("started", "hail/2026-12-06T12:00Z", None, 15),
+        ("started", "tornado/2026-12-06T12:00Z", None, 5),
+    ]
+    # Hail falls back under its level: it ends, and the tornado risk goes on.
+    lower = tomorrow(5, hazard="hail", issue="202612051930")
+    held = dict(both.tracked) | {lower.id: lower}
+    out, memory = planned(settings, diff(both.tracked, held, now=NOW), memory)
+    assert out == [("ended", lower.id, "forecast_changed", 5)]
+    assert list(memory["severe-tomorrow"].items) == ["tornado/2026-12-06T12:00Z"]
+
+
+def test_a_condition_is_met_only_by_its_own_day(tmp_path: Path) -> None:
+    # Five percent is enough for tomorrow and not for today.
+    out, memory = planned(settings_of(tmp_path, TORNADO), first(today(5), tomorrow(5)))
+    assert out == [("started", "tornado/2026-12-06T12:00Z", None, 5)]
+    assert memory["tornado"].items["tornado/2026-12-06T12:00Z"].day == "tomorrow"
+
+
+def test_an_item_is_held_to_the_condition_it_started_under(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, TORNADO)
+    one = first(today(10))
+    out, memory = planned(settings, one)
+    assert out == [("started", "tornado/2026-12-05T12:00Z", None, 10)]
+    # Down to 5 percent, which tomorrow's condition would take: this is today's.
+    lower = today(5, issue="202612051930")
+    two = diff(one.tracked, {lower.id: lower}, now=NOW)
+    out, memory = planned(settings, two, memory)
+    assert out == [("ended", lower.id, "forecast_changed", 5)]
+    # And it does not start again at the next poll.
+    out, memory = planned(settings, diff(two.tracked, {}, now=NOW, ended=two.ended), memory)
+    assert out == [] and memory == {}
+
+
+def test_tomorrows_risk_is_kept_past_midnight_under_the_condition_that_started_it(
+    tmp_path: Path,
+) -> None:
+    settings = settings_of(tmp_path, TORNADO)
+    started = first(tomorrow(5))
+    _, memory = planned(settings, started)
+    # Half past midnight at the point: the 6th is today, where 10 percent is asked.
+    after_midnight = datetime(2026, 12, 6, 6, 30, tzinfo=UTC)
+    held = diff(started.tracked, {}, now=after_midnight, ended=started.ended)
+    out, memory = planned(settings, held, memory, now=after_midnight, today=date(2026, 12, 6))
+    assert out == []
+    assert list(memory["tornado"].items) == ["tornado/2026-12-06T12:00Z"]
+
+
+def test_taking_a_condition_away_ends_what_it_started(tmp_path: Path) -> None:
+    both = first(tomorrow(5), tomorrow(15, hazard="hail"))
+    _, memory = planned(settings_of(tmp_path, SEVERE), both)
+    alone = settings_of(tmp_path, SEVERE.partition("[[triggers.or]]")[0])
+    out, memory = planned(alone, diff(both.tracked, {}, now=NOW, ended=both.ended), memory)
+    assert out == [("ended", "hail/2026-12-06T12:00Z", "trigger_changed", 15)]
+    assert list(memory["severe-tomorrow"].items) == ["tornado/2026-12-06T12:00Z"]
+
+
+def test_a_condition_moved_to_another_day_ends_the_old_day_and_starts_the_new(
+    tmp_path: Path,
+) -> None:
+    hail = first(today(15, hazard="hail"), tomorrow(15, hazard="hail"), tomorrow(5))
+    out, memory = planned(settings_of(tmp_path, SEVERE), hail)
+    assert sorted(o[1] for o in out) == ["hail/2026-12-06T12:00Z", "tornado/2026-12-06T12:00Z"]
+    moved = settings_of(tmp_path, on(SEVERE, "hail", "today"))
+    out, memory = planned(moved, diff(hail.tracked, {}, now=NOW, ended=hail.ended), memory)
+    assert sorted(out) == [
+        ("ended", "hail/2026-12-06T12:00Z", "trigger_changed", 15),
+        ("started", "hail/2026-12-05T12:00Z", None, 15),
+    ]
+    # The tornado condition was not touched, so its item is neither ended nor started again.
+    assert memory["severe-tomorrow"].items["hail/2026-12-05T12:00Z"].day == "today"
+    assert memory["severe-tomorrow"].items["tornado/2026-12-06T12:00Z"].day == "tomorrow"
+
+
+# The categorical outlook
+
+ENHANCED = """
+[[triggers]]
+id = "severe"
+name = "Severe weather"
+target = "ha-prep"
+report = ["started", "ended"]
+source = "spc.outlook"
+product = "categorical"
+day = "tomorrow"
+at_least = "ENH"
+
+[[triggers.or]]
+day = "today"
+at_least = "SLGT"
+"""
+
+
+def test_a_categorical_trigger_can_ask_less_of_one_day_than_another(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, ENHANCED)
+    slight_today = categorical.read(
+        categorical.cake("SLGT", issue="202612051630", expire="202612061200"), 1
+    )
+    slight_tomorrow = categorical.read(categorical.cake("SLGT"))
+    result = categorical.tracked_of(slight_today, slight_tomorrow)
+    out, _ = categorical.planned(settings, result.changes, result.tracked)
+    assert out == [("started", slight_today.id, None, "SLGT")]
+
+
+# The forecast
+
+FREEZE_OR_HEAT = """
+[[triggers]]
+id = "extremes"
+name = "Freeze or warmth"
+target = "ha-freeze"
+report = ["started", "ended"]
+source = "nws.forecast"
+metric = "min_temperature"
+below = 32
+within_hours = 24
+
+[[triggers.or]]
+metric = "max_temperature"
+above = 55
+within_hours = 48
+"""
+
+
+def test_a_forecast_trigger_can_watch_a_low_and_a_high(tmp_path: Path) -> None:
+    settings = settings_of(tmp_path, FREEZE_OR_HEAT)
+    tracked = nws_forecast.diff({}, forecast.items(), now=forecast.NOW)
+    out, memory = forecast.planned(settings, tracked.changes, tracked.tracked, now=forecast.NOW)
+    # The low of 29 on the 6th, and that day's high of 57; the 5th's high is 52.
+    assert sorted(out) == [
+        ("extremes", "started", "max_temperature/2026-12-06", None, 57),
+        ("extremes", "started", "min_temperature/2026-12-06", None, 29),
+    ]
+    # Each window is its condition's own: the low of the 7th is 37, and a high within 48
+    # hours is not a low within 24.
+    assert set(memory["extremes"].items) == {
+        "min_temperature/2026-12-06",
+        "max_temperature/2026-12-06",
+    }
+
+
+@pytest.mark.anyio
+async def test_a_forecast_with_no_high_fails_where_only_another_condition_reads_highs(
+    tmp_path: Path, target: Target
+) -> None:
+    settings_of(tmp_path, FREEZE_OR_HEAT)
+    poller = forecast.poller_for(
+        tmp_path, forecast.Api(forecast.ok(forecast.grid_body(highs=[]))), target
+    )
+    with pytest.raises(nws_forecast.FetchError, match="max_temperature"):
+        await poller.poll_once()
+    await poller.aclose()
+
+
+# The pollers
+
+
+@pytest.mark.anyio
+async def test_the_hazards_of_every_condition_are_fetched(tmp_path: Path, target: Target) -> None:
+    settings_of(tmp_path, SEVERE)
+    spc = Spc(every_file())
+    poller = poller_for(tmp_path, spc, target)
+    await poller.poll_once()
+    await drain(poller.sender)
+    await poller.aclose()
+    hazards = {name.split("_")[1] for name in spc.names} - {"cat"}
+    assert hazards == {"torn", "cigtorn", "hail", "cighail"}
+    # Tomorrow is at 10 percent for each hazard in these files.
+    assert sorted(b["item"]["id"] for b in target.bodies) == [
+        "hail/2026-12-06T12:00Z",
+        "tornado/2026-12-06T12:00Z",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_saved_start_for_a_condition_that_is_gone_is_dropped(
+    tmp_path: Path, target: Target
+) -> None:
+    only_starts = SEVERE.replace('["started", "updated", "ended"]', '["started"]')
+    settings_of(tmp_path, only_starts)
+    before = poller_for(tmp_path, Spc(every_file()), target)
+    await before.poll_once()
+    # Saved, not yet sent, when stormhook stops.
+    assert sorted(d.item.id for d in before.sender.pending) == [
+        "hail/2026-12-06T12:00Z",
+        "tornado/2026-12-06T12:00Z",
+    ]
+    await before.aclose()
+    settings_of(tmp_path, on(only_starts, "hail", "today"))
+    again = poller_for(tmp_path, Spc(every_file()), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    # Today's hail is at 2 percent, and tomorrow's is no longer watched.
+    assert [b["item"]["id"] for b in target.bodies] == ["tornado/2026-12-06T12:00Z"]
+
+
+@pytest.mark.anyio
+async def test_a_trigger_is_not_current_while_no_file_covers_one_conditions_day(
+    tmp_path: Path, target: Target
+) -> None:
+    # Its own condition is on today, which a file always covers.
+    (trigger,) = settings_of(tmp_path, on(SEVERE, "tornado", "today")).config.triggers
+    periods = ((1, "202612061200", "202612051630"), (2, "202612071200", "202612051730"))
+    calm = every_file(
+        **{
+            f"day{day}otlk_{hazard}": chances(expire=expire, issue=issue)
+            for day, expire, issue in periods
+            for hazard in ("torn", "hail")
+        }
+    )
+    seen = []
+    # Half past midnight at the point, before Day 2 moves on to the new tomorrow.
+    for now in (NOW, datetime(2026, 12, 6, 6, 30, tzinfo=UTC)):
+        poller = _poller_at(tmp_path, calm, target, now)
+        await poller.poll_once()
+        seen.append(poller.current(trigger))
+        await poller.aclose()
+    assert seen == [True, False]
+
+
+def _poller_at(
+    directory: Path, files: dict[str, Any], target: Target, now: datetime
+) -> SpcOutlookPoller:
+    settings = config.load(directory)
+    service = Service(settings, directory, clock=lambda: now, callback_key=b"k" * 32)
+    return SpcOutlookPoller(
+        settings,
+        directory,
+        service=service,
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(Spc(files))),
+        delivery_client=client_for(target),
+        sleep=Sleeps(),
+    )
+
+
+# What the pages say
+
+
+def test_a_triggers_description_names_every_condition(tmp_path: Path) -> None:
+    said = {
+        t.id: forms.describe(t)
+        for t in settings_of(tmp_path, SEVERE + ENHANCED + FREEZE_OR_HEAT).config.triggers
+    }
+    assert said == {
+        "severe-tomorrow": "Tornado 2% or higher, tomorrow; or hail 10% or higher, tomorrow",
+        "severe": "Enhanced or higher, tomorrow; or slight or higher, today",
+        "extremes": "Low below 32° within 24 h; or high above 55° within 48 h",
+    }

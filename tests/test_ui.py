@@ -1207,6 +1207,209 @@ async def test_a_trigger_the_loader_would_refuse_is_shown_again_with_why(
     assert saved(data_dir) == before
 
 
+HAIL_TOO = {
+    "product": "tornado",
+    "day": "tomorrow",
+    "at_least_percent": "2",
+    "or_1_product": "hail",
+    "or_1_day": "tomorrow",
+    "or_1_at_least_percent": "10",
+    # Left empty, as the page sends one that is not used.
+    "or_2_product": "tornado",
+    "or_2_day": "today",
+    "or_2_at_least_percent": "",
+    "or_3_product": "wind",
+    "or_3_day": "today",
+    "or_3_at_least_percent": "15",
+    "or_3_require_conditional_intensity": "1",
+}
+
+
+def filled(page: str, name: str) -> str | None:
+    """Return what one of a page's text boxes holds."""
+    found = re.search(rf'<input name="{name}"[^>]* value="([^"]*)"', page)
+    return found[1] if found else None
+
+
+@pytest.mark.anyio
+async def test_a_triggers_other_conditions_are_saved_with_it_and_shown_again(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = trigger_form(token, "spc.probability", "severe", **HAIL_TOO)
+    response = await client.post("/triggers", data=form)
+    assert response.status_code == 200, problems_in(response)
+    trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "severe")
+    assert trigger["or"] == [
+        {
+            "product": "hail",
+            "day": "tomorrow",
+            "at_least_percent": 10,
+            "require_conditional_intensity": False,
+        },
+        {
+            "product": "wind",
+            "day": "today",
+            "at_least_percent": 15,
+            "require_conditional_intensity": True,
+        },
+    ]
+    config.load(data_dir)
+    page = (await client.get("/triggers/severe/edit")).text
+    # Each is there to change, with the empty ones after them.
+    assert filled(page, "at_least_percent") == "2"
+    assert [filled(page, f"or_{i}_at_least_percent") for i in range(1, 6)] == [
+        "10",
+        "15",
+        "",
+        "",
+        "",
+    ]
+    assert filled(page, "or_6_at_least_percent") is None
+    assert re.search(r'name="or_2_product">.*?<option value="wind" selected>', page, re.S)
+    assert re.search(r'name="or_2_require_conditional_intensity" value="1" checked', page)
+    assert not re.search(r'name="or_1_require_conditional_intensity" value="1" checked', page)
+    assert '<script src="/static/others.js" defer></script>' in page
+    listed = (await client.get("/triggers")).text
+    assert "Tornado 2% or higher, tomorrow; or hail 10% or higher, tomorrow; or wind 15%" in listed
+
+
+@pytest.mark.anyio
+async def test_emptying_a_triggers_other_conditions_takes_them_away(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    form = trigger_form(token, "spc.probability", "severe", **HAIL_TOO)
+    assert (await client.post("/triggers", data=form)).status_code == 200
+    emptied = {k: "" if re.fullmatch(r"or_\d_at_least_percent", k) else v for k, v in form.items()}
+    response = await client.post("/triggers", data=emptied | {"id": "severe", "existing": "1"})
+    assert response.status_code == 200, problems_in(response)
+    trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "severe")
+    assert "or" not in trigger
+    assert trigger["product"] == "tornado" and trigger["at_least_percent"] == 2
+
+
+@pytest.mark.anyio
+async def test_a_mistake_in_another_condition_is_named_and_saves_nothing(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    client, token, _ = session
+    before = saved(data_dir)
+    form = trigger_form(token, "spc.probability", "severe", **HAIL_TOO)
+    response = await client.post("/triggers", data=form | {"or_3_at_least_percent": "lots"})
+    assert response.status_code == 400
+    assert any(p.startswith("or.at_least_percent:") for p in problems_in(response))
+    assert saved(data_dir) == before
+    # What was typed is still there to put right, each where it was.
+    assert filled(response.text, "or_1_at_least_percent") == "10"
+    assert filled(response.text, "or_3_at_least_percent") == "lots"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "fields", "others"),
+    [
+        (
+            "spc.categorical",
+            {"day": "tomorrow", "at_least": "ENH", "or_1_day": "today", "or_1_at_least": "SLGT"}
+            # One the page left at "Not used".
+            | {"or_2_day": "today", "or_2_at_least": ""},
+            [{"day": "today", "at_least": "SLGT"}],
+        ),
+        (
+            "nws.forecast",
+            {
+                "metric": "min_temperature",
+                "direction": "below",
+                "threshold": "32",
+                "unit": "F",
+                "within_hours": "24",
+                "or_1_metric": "max_temperature",
+                "or_1_direction": "above",
+                "or_1_threshold": "95.5",
+                "or_1_within_hours": "48",
+                "or_2_metric": "min_temperature",
+                "or_2_direction": "below",
+                "or_2_threshold": "",
+                "or_2_within_hours": "",
+            },
+            [{"metric": "max_temperature", "above": 95.5, "within_hours": 48}],
+        ),
+    ],
+)
+async def test_the_forecast_and_the_categorical_outlook_take_other_conditions_too(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+    data_dir: Path,
+    kind: str,
+    fields: dict[str, str],
+    others: list[dict[str, Any]],
+) -> None:
+    client, token, _ = session
+    response = await client.post("/triggers", data=trigger_form(token, kind, "more", **fields))
+    assert response.status_code == 200, problems_in(response)
+    trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "more")
+    assert trigger["or"] == others
+    config.load(data_dir)
+    page = (await client.get("/triggers/more/edit")).text
+    assert page.count("data-other") == 5
+    if kind == "nws.forecast":
+        assert filled(page, "or_1_threshold") == "95.5"
+        assert filled(page, "or_1_within_hours") == "48"
+        assert re.search(r'name="or_1_direction">.*?<option value="above" selected>', page, re.S)
+        assert filled(page, "or_2_threshold") == ""
+    else:
+        assert re.search(r'name="or_1_at_least">.*?<option value="SLGT" selected>', page, re.S)
+        assert re.search(r'name="or_2_at_least">\s*<option value="" selected>', page)
+
+
+@pytest.mark.anyio
+async def test_a_forecast_condition_with_degrees_and_no_hours_is_refused(
+    session: tuple[httpx2.AsyncClient, str, UiContext], data_dir: Path
+) -> None:
+    # Half filled in is a mistake, not one to leave out.
+    client, token, _ = session
+    form = trigger_form(
+        token,
+        "nws.forecast",
+        "more",
+        metric="min_temperature",
+        direction="below",
+        threshold="32",
+        within_hours="24",
+        or_1_metric="max_temperature",
+        or_1_direction="above",
+        or_1_threshold="95",
+        or_1_within_hours="",
+    )
+    response = await client.post("/triggers", data=form)
+    assert response.status_code == 400
+    assert any(p.startswith("or.within_hours:") for p in problems_in(response))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["nws.alerts", "spc.md"])
+async def test_alerts_and_discussions_offer_no_other_conditions(
+    session: tuple[httpx2.AsyncClient, str, UiContext], kind: str
+) -> None:
+    client, _, _ = session
+    page = (await client.get(f"/triggers/new?kind={kind}")).text
+    assert "data-other" not in page and "others.js" not in page
+
+
+@pytest.mark.anyio
+async def test_a_new_trigger_has_every_other_condition_empty(
+    session: tuple[httpx2.AsyncClient, str, UiContext],
+) -> None:
+    client, _, _ = session
+    for kind, box in (("spc.probability", "at_least_percent"), ("nws.forecast", "threshold")):
+        page = (await client.get(f"/triggers/new?kind={kind}")).text
+        assert [filled(page, f"or_{i}_{box}") for i in range(1, 6)] == [""] * 5, kind
+        # Only the trigger's own has to be filled in.
+        assert len(re.findall(rf'<input name="(?:or_\d_)?{box}"[^>]* required', page)) == 1
+    page = (await client.get("/triggers/new?kind=spc.categorical")).text
+    assert len(re.findall(r'<option value="" selected>Not used</option>', page)) == 5
+
+
 @pytest.mark.anyio
 async def test_a_triggers_id_is_neither_shown_nor_typed(
     session: tuple[httpx2.AsyncClient, str, UiContext],
