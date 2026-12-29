@@ -24,7 +24,8 @@ it does not load in 0.3.0 or earlier.
   The ids are `stormhook.nws.alerts.problem`, `stormhook.nws.forecast.problem`,
   `stormhook.spc.outlook.problem`, `stormhook.spc.md.problem` and
   `stormhook.callback.<trigger id>.problem`. The status page says when Home Assistant does
-  not take a notification, and `/health` has `home_assistant_reached`.
+  not take a notification, or gave the app nothing to make one with, and `/health` has
+  `home_assistant_reached`.
 - A trigger can have more than one condition of its own kind, and reports whatever meets
   any one of them: a tornado risk of 2 percent tomorrow or a hail risk of 10 percent, in
   one trigger with one name, one target and one sensor. It is for triggers on the NWS
@@ -44,6 +45,10 @@ it does not load in 0.3.0 or earlier.
 
 ### Changed
 
+- Every line in the app's log starts with when it was written, as in
+  `2026-12-29 09:24:25-0600 WARNING:  Could not read the SPC tornado outlook`. The time is
+  the app's own clock with its offset from UTC written out, so it reads the same whichever
+  time zone the app was given. Home Assistant's log viewer adds no time of its own.
 - The app now asks for access to Home Assistant's own API, which it uses only to make and
   dismiss those notifications.
 - The documents describe the Home Assistant app only. The app's documentation still says

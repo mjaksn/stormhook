@@ -16,6 +16,7 @@ from stormhook import (
     __version__,
     config,
     forecast_poller,
+    logs,
     mail,
     md_poller,
     mqtt,
@@ -132,7 +133,7 @@ def main(argv: list[str] | None = None) -> None:
     server start.
     """
     args = build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    logs.set_up()
     try:
         settings = load_settings(args.data_dir)
     except config.ConfigError as e:
@@ -222,6 +223,8 @@ def serve(
             # The pages answer by the address a request comes from, which no header
             # may change.
             proxy_headers=False,
+            # The time before each of the server's own lines, as before stormhook's.
+            log_config=logs.for_uvicorn(),
         )
     )
     # After the Config, which sets up uvicorn's loggers.

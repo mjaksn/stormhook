@@ -606,6 +606,11 @@ too: log their type, never their text.
 - Python 3.14 or later. The image runs 3.15 (`python:3.15.2-slim`, pinned by digest); CI
   tests 3.14 and 3.15 on Ubuntu and Windows.
 - The service listens on port 5002, which the app's `ingress_port` names.
+- Every log line starts with its time and that time's offset from UTC, stormhook's own
+  lines and uvicorn's alike (`stormhook/logs.py`). Home Assistant's log viewer shows the
+  lines as they are and adds no time. That module loads uvicorn only inside the function
+  that needs it, because the step that gets `/data` ready runs as root and must load none
+  of the server.
 - Every subpackage must be named in `packages` under `[tool.setuptools]` in
   `pyproject.toml`. The editable install the tests use finds one that is missing, so
   every test passes; only the image, built from a real wheel, fails to start.
