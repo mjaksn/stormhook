@@ -277,7 +277,8 @@ class SpcCategoricalTrigger(_Trigger):
     """Fires when the SPC categorical outlook for a day reaches ``at_least``.
 
     Each condition under ``or`` is another day and level. A day's period starts for the
-    trigger when it meets a condition on that day, and is then held to that day's.
+    trigger when it meets a condition on that day, and is then held to that day's. Once
+    it meets none of those, a condition for the day it has become keeps it.
     """
 
     source: Literal["spc.outlook"]
@@ -322,8 +323,9 @@ class SpcProbabilityTrigger(_Trigger):
 
     Each condition under ``or`` is another hazard, day and percent. A hazard's period
     starts for the trigger when it meets a condition on that hazard and day, and is then
-    held to that hazard's and day's. Each period is an item of its own, so a tornado risk
-    and a hail risk that both hold are reported separately.
+    held to that hazard's and day's. Once it meets none of those, a condition on the
+    hazard for the day it has become keeps it. Each period is an item of its own, so a
+    tornado risk and a hail risk that both hold are reported separately.
     """
 
     source: Literal["spc.outlook"]

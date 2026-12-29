@@ -980,6 +980,14 @@ condition asks for less. A trigger that no longer has a condition for a period's
 the day it started under ends the period with `trigger_changed`, as a trigger moved to
 another day does.
 
+One case moves a period to another day's conditions. Take "an Enhanced risk tomorrow, or a
+Slight risk today". Tomorrow's period starts at Enhanced and becomes today's at midnight.
+A later issue then lowers it to Slight, which is below what it started under and is what
+today asks. The period goes on, with an `updated` where the trigger reports those, and is
+held to today's condition from then. An `ended` there would be a false all-clear, since
+the next poll would start the same period again. Lowered before midnight, it ends: it is
+still tomorrow's period, and today's condition is asked of another one.
+
 NWS alerts and mesoscale discussion triggers take no `or`. `events` lists several event
 names already, and of two watch probabilities the lower would be the whole condition.
 
@@ -1062,7 +1070,7 @@ Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19, 2026-12
 27. **A trigger can have several conditions of its own kind**, any one of which an item
     can meet, for the forecast and both kinds of outlook trigger. It stays one shape:
     each item starts and ends on its own, and an outlook period is held to the conditions
-    of the day it started under.
+    of the day it started under, or once it meets none of those, of the day it is by then.
 28. **stormhook is a Home Assistant app, with no other use intended**, decided on
     2026-12-29. The documents describe the app only, and the code serves nothing else:
     the pages' own password and setup code are gone, since Home Assistant signs people

@@ -157,12 +157,16 @@ Two collisions to keep straight:
   judged alone and each item on its own, so a tornado risk and a hail risk that both hold
   are two `started`s. The payload does not say which condition was met, since the item
   says what the weather is. An outlook period is held to the conditions of the day it
-  started under: a lower level asked of another day neither starts it nor keeps it, and a
-  trigger left with no condition for that day ends it there, as one moved to another day
-  does. A forecast trigger's `unit` stays the trigger's one. An alerts trigger's `events`
-  are any of several already, and of two watch probabilities the lower is the whole
-  condition, so neither takes an `or`. A trigger with one condition is saved as it was
-  before there were more. A test from the UI is made up for the trigger's own condition.
+  started under: a lower level asked of a day other than the period's neither starts it
+  nor keeps it, and a trigger left with no condition for that day ends it there, as one
+  moved to another day does. A period that stops meeting those conditions after it has
+  become another day, but meets a condition for the day it is by then, goes on with an
+  `updated` and is held to that day from there: an `ended` would be a false all-clear,
+  with a `started` at the next poll. A forecast trigger's `unit` stays the trigger's one.
+  An alerts trigger's `events` are any of several already, and of two watch probabilities
+  the lower is the whole condition, so neither takes an `or`. A trigger with one condition
+  is saved as it was before there were more. A test from the UI is made up for the
+  trigger's own condition.
 - **A trigger has exactly one target.** One delivery, one callback to track; a Home
   Assistant automation can fan out to several actions itself.
 - **Watches are handled as well as warnings.**

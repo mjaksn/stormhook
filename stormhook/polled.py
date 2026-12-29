@@ -456,7 +456,13 @@ class PolledSource(ABC):
                 self._save_warned = True
 
     def _settle(self, listed: set[str]) -> None:
-        dropped = self.sender.settle(self.items, listed)
+        days = {
+            (trigger, item): opened.day
+            for trigger, memo in self.sent.items()
+            for item, opened in memo.items.items()
+            if opened.day is not None
+        }
+        dropped = self.sender.settle(self.items, listed, days)
         if dropped:
             self._unsaved = True
         for trigger, item, target in sorted({d.lane for d in dropped}):

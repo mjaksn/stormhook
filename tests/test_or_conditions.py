@@ -346,6 +346,116 @@ def test_a_categorical_trigger_can_ask_less_of_one_day_than_another(tmp_path: Pa
     assert out == [("started", slight_today.id, None, "SLGT")]
 
 
+AFTER_MIDNIGHT = datetime(2026, 12, 6, 6, 30, tzinfo=UTC)
+THE_6TH = date(2026, 12, 6)
+PERIOD = "categorical/2026-12-06T12:00Z"
+
+
+def enhanced_tomorrow(settings: config.Settings) -> tuple[spc_outlook.Diff, Any]:
+    """Start the period of the 6th under tomorrow's condition, on the 5th."""
+    started = categorical.tracked_of(categorical.read(categorical.cake("ENH")))
+    out, memory = categorical.planned(settings, started.changes, started.tracked)
+    assert out == [("started", PERIOD, None, "ENH")]
+    assert memory["severe"].items[PERIOD].day == "tomorrow"
+    return started, memory
+
+
+def test_a_period_lowered_after_midnight_goes_on_under_the_condition_for_today(
+    tmp_path: Path,
+) -> None:
+    # An end here would be a false all-clear: the next poll would start it again.
+    quiet = settings_of(tmp_path, ENHANCED)
+    settings = settings_of(tmp_path, ENHANCED.replace('"started", ', '"started", "updated", '))
+    started, memory = enhanced_tomorrow(settings)
+    slight = categorical.read(categorical.cake("SLGT", issue="202612060600"), 1)
+    lowered = diff(started.tracked, {slight.id: slight}, now=AFTER_MIDNIGHT)
+    out, memory = categorical.planned(
+        settings, lowered.changes, lowered.tracked, memory, now=AFTER_MIDNIGHT, today=THE_6TH
+    )
+    assert out == [("updated", PERIOD, None, "SLGT")]
+    assert memory["severe"].items[PERIOD].day == "today"
+    # A trigger that reports no updates hears nothing, and above all no end.
+    unheard, kept = categorical.planned(
+        quiet,
+        lowered.changes,
+        lowered.tracked,
+        enhanced_tomorrow(quiet)[1],
+        now=AFTER_MIDNIGHT,
+        today=THE_6TH,
+    )
+    assert unheard == [] and kept["severe"].items[PERIOD].day == "today"
+    out, memory = categorical.planned(
+        settings, [], lowered.tracked, memory, now=AFTER_MIDNIGHT, today=THE_6TH
+    )
+    assert out == [] and list(memory["severe"].items) == [PERIOD]
+    # Below what today asks as well, it ends.
+    marginal = categorical.read(categorical.cake("MRGL", issue="202612060900"), 1)
+    lower = diff(lowered.tracked, {marginal.id: marginal}, now=AFTER_MIDNIGHT)
+    out, memory = categorical.planned(
+        settings, lower.changes, lower.tracked, memory, now=AFTER_MIDNIGHT, today=THE_6TH
+    )
+    assert out == [("ended", PERIOD, "forecast_changed", "MRGL")]
+    assert memory == {}
+
+
+def test_a_period_lowered_before_midnight_ends_though_today_asks_less(tmp_path: Path) -> None:
+    # It is still tomorrow's period, and what today asks is asked of another one.
+    settings = settings_of(tmp_path, ENHANCED)
+    started, memory = enhanced_tomorrow(settings)
+    slight = categorical.read(categorical.cake("SLGT", issue="202612052000"))
+    lowered = diff(started.tracked, {slight.id: slight}, now=NOW)
+    out, memory = categorical.planned(settings, lowered.changes, lowered.tracked, memory)
+    assert out == [("ended", PERIOD, "forecast_changed", "SLGT")]
+    out, memory = categorical.planned(settings, [], lowered.tracked, memory)
+    assert out == [] and memory == {}
+
+
+def test_asking_more_of_tomorrow_after_midnight_keeps_a_period_today_still_takes(
+    tmp_path: Path,
+) -> None:
+    started, memory = enhanced_tomorrow(settings_of(tmp_path, ENHANCED))
+    higher = settings_of(tmp_path, ENHANCED.replace('at_least = "ENH"', 'at_least = "MDT"'))
+    out, memory = categorical.planned(
+        higher, [], started.tracked, memory, now=AFTER_MIDNIGHT, today=THE_6TH
+    )
+    # Nothing to say: the trigger watched the period before the edit and does after it.
+    assert out == []
+    assert memory["severe"].items[PERIOD].day == "today"
+    # On the 5th the same edit ends it, since today's condition is for another period.
+    started, memory = enhanced_tomorrow(settings_of(tmp_path, ENHANCED))
+    out, memory = categorical.planned(higher, [], started.tracked, memory)
+    assert out == [("ended", PERIOD, "trigger_changed", "ENH")]
+
+
+@pytest.mark.anyio
+async def test_a_start_still_queued_goes_when_its_period_is_kept_under_today(
+    tmp_path: Path, target: Target
+) -> None:
+    settings_of(tmp_path, ENHANCED)
+    before = categorical.poller_for(tmp_path, categorical.Spc(categorical.files()), target)
+    await before.poll_once()
+    # Saved, not yet sent, when stormhook stops.
+    assert [(d.transition, d.item.id, d.day) for d in before.sender.pending] == [
+        ("started", PERIOD, "tomorrow")
+    ]
+    await before.aclose()
+    # After midnight the period is today's, and a new outlook has it at Slight.
+    later = {
+        1: categorical.cake("SLGT", issue="202612060600"),
+        2: categorical.cake("TSTM", issue="202612060600", expire="202612081200"),
+        3: categorical.cake("TSTM", issue="202612060600", expire="202612091200"),
+    }
+    again = categorical.poller_for(
+        tmp_path, categorical.Spc(later), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await again.poll_once()
+    assert again.sent["severe"].items[PERIOD].day == "today"
+    await drain(again.sender)
+    await again.aclose()
+    # The trigger watches it still, so the target must hear that it started.
+    assert [(b["transition"], b["item"]["id"]) for b in target.bodies] == [("started", PERIOD)]
+
+
 # The forecast
 
 FREEZE_OR_HEAT = """

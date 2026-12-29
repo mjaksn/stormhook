@@ -154,7 +154,8 @@ class Delivery(BaseModel):
     # As it was when planned, for a trigger removed before the delivery is made.
     trigger_name: str = ""
     # For an outlook, the day of the condition the period started under, so a start
-    # saved before the trigger lost its last condition for that day is not sent. Left
+    # saved before the trigger lost its last condition for that day is not sent. The
+    # sender goes by the day the period is held under now, where that has moved. Left
     # out for other sources, and absent from deliveries saved before it was kept.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
@@ -411,9 +412,11 @@ def plan(
 
     A forecast or outlook trigger with several conditions starts for an item that
     meets any one of them, each item on its own. An outlook period remembers the day
-    of the condition it started under, and only that day's conditions keep it: a
-    lower level asked of another day does not. A trigger left with no condition for
-    that day ends the period, and starts it again only under a day it has now.
+    of the condition it started under, and that day's conditions keep it: a lower
+    level asked of another day does not. Once it meets none of them, a condition for
+    the day the period is by now keeps it, and that becomes the day it is held to. A
+    trigger left with no condition for the day ends the period, and starts it again
+    only under a day it has now.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -448,7 +451,7 @@ def plan(
             )
 
     def matches(trigger: Trigger, item: Item, opened: Opened | None = None) -> bool:
-        # To start, or for an item the trigger has started, by the day it started under.
+        # To start, or for an item the trigger has started, by the day it is held under.
         return _matches(
             trigger,
             item,
@@ -570,6 +573,17 @@ def plan(
             return True
         return isinstance(item, ForecastItem) and opened.unit != _unit(trigger, temperature_unit)
 
+    def carried(trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened]) -> bool:
+        # A period that no longer meets the conditions of the day it started under, but
+        # meets one for the day it is by now: the trigger watches it still, from here on
+        # under that day. Ending it would be a false all-clear, since the next poll
+        # would start it again. Not at another target, where it has to start anew.
+        day = day_of(trigger, item)
+        if day is None or opened.target != trigger.target:
+            return False
+        mine[item.id] = opened.model_copy(update={"day": day})
+        return True
+
     def restart(trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened]) -> None:
         # It starts again where it is pointed now, if it still watches the item there:
         # a period of the day an outlook trigger has left must meet a day it has now.
@@ -596,6 +610,9 @@ def plan(
                 if matches(trigger, item):
                     start(trigger, item, mine, day_of(trigger, item))
             elif not matches(trigger, item, opened):
+                if carried(trigger, item, opened, mine):
+                    say(trigger, "updated", item, opened.target, day=mine[item.id].day)
+                    continue
                 del mine[item.id]
                 prior = getattr(change, "before", None)
                 if (
@@ -631,8 +648,9 @@ def plan(
                 if matches(trigger, item):
                     start(trigger, item, mine, day_of(trigger, item))
             elif not matches(trigger, item, opened):
-                del mine[item.id]
-                stop(trigger, item, opened)
+                if not carried(trigger, item, opened, mine):
+                    del mine[item.id]
+                    stop(trigger, item, opened)
             elif moved(trigger, item, opened):
                 restart(trigger, item, opened, mine)
         # Anything it remembers that is no longer tracked has ended without an
@@ -694,6 +712,8 @@ class Sender:
         # The items in force as of the last good poll, by id, or None before the
         # first: see settle.
         self._tracked: dict[str, Item] | None = None
+        # The day each outlook period is held under now, by trigger and item: see settle.
+        self._days: dict[tuple[str, str], str] = {}
         self._busy: set[tuple[str, str, str]] = set()
         self._lanes: set[asyncio.Task[None]] = set()
         self._wake = asyncio.Event()
@@ -718,7 +738,12 @@ class Sender:
         """Queue deliveries. They go out only after the next :meth:`wake`."""
         self._staged.extend(deliveries)
 
-    def settle(self, tracked: Mapping[str, Item], listed: Iterable[str]) -> list[Delivery]:
+    def settle(
+        self,
+        tracked: Mapping[str, Item],
+        listed: Iterable[str],
+        days: Mapping[tuple[str, str], str] | None = None,
+    ) -> list[Delivery]:
         """Decide what is queued for an item the feed has not just shown in force.
 
         Called at each good poll, before :meth:`wake`. ``tracked`` holds the items in
@@ -731,8 +756,13 @@ class Sender:
         is no longer tracked, it is dropped with everything queued after it in the
         lane, rather than sent late, followed at once by its end: an alarm for weather
         that is over. Return what was dropped.
+
+        ``days`` says, by trigger id and item id, which day's conditions each outlook
+        period is held to now. A delivery queued under another day is judged by it: the
+        period may have gone on under the condition for the day it has become.
         """
         self._tracked = now = dict(tracked)
+        self._days = dict(days or {})
         listed = set(listed)
         lanes: dict[tuple[str, str, str], list[Delivery]] = {}
         for d in self._staged:
@@ -1023,6 +1053,9 @@ class Sender:
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
+        day = delivery.day
+        if day is not None:
+            day = self._days.get((delivery.trigger, item.id), day)
         now: datetime | None = self._clock()
         if trigger is not None and "ended" in trigger.report:
             now = _moment(item, now)
@@ -1040,8 +1073,8 @@ class Sender:
             else f"now sends to target {trigger.target}"
             if trigger.target != delivery.target
             else f"no longer watches the {getattr(item, 'product', '')} outlook for "
-            f"{_DAY_WORDS.get(delivery.day, delivery.day)}"
-            if delivery.day is not None and not watches_day(trigger, item, delivery.day)
+            f"{_DAY_WORDS.get(day, day)}"
+            if day is not None and not watches_day(trigger, item, day)
             else f"does not watch {getattr(item, 'event', None) or item.describe()}"
             if not _matches(
                 trigger,
@@ -1049,7 +1082,7 @@ class Sender:
                 now,
                 self._settings.config.units.temperature,
                 opened=True,
-                day=delivery.day,
+                day=day,
             )
             else None
         )

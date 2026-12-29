@@ -355,11 +355,12 @@ flowchart TD
     K17 -->|"yes, same level"| K20["replaced silently, keeping previous_category"]
     K15 -->|"not tracked, not remembered, not over"| K21["started, previous_category null"]
     K16 & K19 & K20 & K21 --> KT[["delivery.plan: chart 7"]]
-    KT --> KM{"categorical trigger matches? By any one of its conditions:<br/>level at or above its at_least;<br/>to start, local_date is today, tomorrow or the day<br/>after by its day; once started, only the conditions<br/>of the day it started under decide"}
+    KT --> KM{"categorical trigger matches? By any one of its conditions:<br/>level at or above its at_least;<br/>to start, local_date is today, tomorrow or the day<br/>after by its day; once started, the conditions<br/>of the day it started under decide, and once it meets<br/>none of them, those of the day it is by then"}
     KM -->|"first matches"| KS["started"]
     KM -->|"level changed, still at or above"| KU["updated"]
     KM -->|"period over at 12Z"| KE1["ended, expired"]
     KM -->|"a later issue lowers it below at_least"| KE2["ended, forecast_changed"]
+    KM -->|"lowered below the day it started under,<br/>still at or above the day it is now"| KU2["updated, and held to that day from then"]
     KM -->|"no condition left for the day<br/>it started under"| KE3["ended, trigger_changed; a period of a day<br/>the trigger has now starts if it matches"]
     KM -->|"pointed at another target"| KE4["ended, trigger_changed at the old one,<br/>started at the new one, even after midnight"]
 ```
@@ -406,7 +407,7 @@ flowchart TD
     QM -->|"first matches"| QS["started"]
     QM -->|"percent or group changed, still matches"| QU["updated"]
     QM -->|"a later issue drops it below"| QE["ended, forecast_changed"]
-    QM -->|"period over, no condition left for the hazard<br/>and day it started under, or pointed at another target"| QO["as for a categorical trigger in chart 4"]
+    QM -->|"period over, no condition left for the hazard<br/>and day it started under, lowered but still meeting<br/>the day it is now, or pointed at another target"| QO["as for a categorical trigger in chart 4"]
     QM -->|"tomorrow is only in the Day 3 file,<br/>about an hour after local midnight"| QW["no hazard item for tomorrow yet:<br/>nothing starts or ends until Day 2 is issued"]
     QH --> QST{"hazard unread for over<br/>spc_outlook_minutes (120 by default)?"}
     QST -->|yes| QSE["source stale: the log line and email<br/>name the hazards' probabilities as unread,<br/>and are said again when more goes unread;<br/>the all-clear says no hazard's probabilities are overdue any more"]
@@ -538,10 +539,11 @@ flowchart TD
     P10 -->|"started or updated,<br/>not started by this trigger"| P14{"matches? (per source:<br/>event name ignoring case; charts 3b, 4, 5, 6b;<br/>by any one condition, where there are several)"}
     P14 -->|yes| START[["start: remember target, whether it reports<br/>both started and ended, a forecast's unit,<br/>the day of the outlook condition it met;<br/>send started if it reports it"]]
     P14 -->|no| P13
-    P10 -->|"started or updated,<br/>started by this trigger"| P15{"still matches, judged as started<br/>(an outlook by the conditions of the day<br/>it started under, whichever day it is by now)?"}
+    P10 -->|"started or updated,<br/>started by this trigger"| P15{"still matches, judged as started<br/>(an outlook by the conditions of the day<br/>it is held under, whichever day it is by now)?"}
     P15 -->|"yes, same target, day and unit"| P16["updated, if it reports updated<br/>(a forecast only when its whole degree changed)"]
     P15 -->|"yes, but moved: another target, no condition left<br/>for an outlook's day, a forecast's unit"| RESTART["ended, trigger_changed at the old target,<br/>then start again if it matches there<br/>(the day is checked again only for a new day)"]
-    P15 -->|"no"| P17{"a forecast, outlook or discussion, trigger not moved,<br/>and the trigger as it is matched the version before?"}
+    P15 -->|"no, but an outlook period that meets a condition<br/>for the day it is now, at the same target"| P15K["held to that day from now:<br/>updated, if it changed and the trigger reports updated"]
+    P15 -->|"no, and no such condition"| P17{"a forecast, outlook or discussion, trigger not moved,<br/>and the trigger as it is matched the version before?"}
     P17 -->|yes| P18["ended, forecast_changed:<br/>the item's own end for this trigger"]
     P17 -->|"no: its events, a threshold or its conditions were edited,<br/>or an alert was updated into another event"| P19["ended, trigger_changed"]
     P9 --> P20(["then each tracked item with no change this poll"])
