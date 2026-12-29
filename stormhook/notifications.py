@@ -1,0 +1,215 @@
+"""Notifications in Home Assistant: stormhook saying there that it is failing.
+
+The third exception to "the only thing stormhook does is send a webhook", and as narrow
+as the failure email, whose events it shows as persistent notifications. A source gone
+stale has one until it is read whole again, and stormhook then dismisses it. A trigger
+that expects a callback has one when a delivery to its target failed, or its callback
+was missed or reported a failure: that one stays until a person dismisses it. It never
+reports the weather for its own sake, and no trigger can choose it.
+
+It asks through the Supervisor, with the token Home Assistant gives the app, so it
+works only in the Home Assistant app. What Home Assistant does not take is tried again,
+and no poll or delivery waits for it.
+
+The token is never logged, and an error only by its type, since its text can quote the
+request. A notification carries what the failure email would: no location, no target
+URL, no callback token, no contact address.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING
+
+import httpx2
+
+from stormhook import mail
+
+if TYPE_CHECKING:
+    from stormhook.service import Source
+
+# Home Assistant's own API, as the Supervisor passes it on to an app whose config.yaml
+# has homeassistant_api. https://developers.home-assistant.io/docs/apps/communication
+URL = "http://supervisor/core/api/services/persistent_notification/"
+TITLE = "Stormhook Issue"
+# Every source there can be a notification for, polled now or not.
+SOURCES = ("nws.alerts", "nws.forecast", "spc.md", "spc.outlook")
+# How often what is wrong is looked at, and how long to wait after Home Assistant did not
+# take a notification.
+LOOK_SECONDS = 5.0
+RETRY_SECONDS = 30.0
+# A stale source's notification is made again this often, since Home Assistant may not
+# keep one across its own restart.
+REPEAT_SECONDS = 600.0
+TIMEOUT_SECONDS = 10.0
+
+log = logging.getLogger("stormhook.notifications")
+
+# Home Assistant shows a message as Markdown, and one can quote a receiver's own words.
+_MARKDOWN = re.compile(r"([\\`*_\[\]<>#|&~])")
+
+
+def source_id(source: str) -> str:
+    """Return the id of the notification for ``source``, such as ``nws.alerts``."""
+    return f"stormhook.{source}.problem"
+
+
+def callback_id(trigger: str) -> str:
+    """Return the id of the notification for the trigger with the id ``trigger``."""
+    return f"stormhook.callback.{trigger}.problem"
+
+
+def plain(text: str) -> str:
+    """Return ``text`` so that Markdown shows it as it is written."""
+    return _MARKDOWN.sub(r"\\\1", text)
+
+
+_SOURCE_IDS = frozenset(source_id(source) for source in SOURCES)
+
+
+class Notifier:
+    """Keeps Home Assistant's notifications about stormhook as what is wrong now."""
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        monotonic: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> None:
+        """Ask with ``token``, the app's own. The rest is for tests."""
+        # A client of its own, so the token can go nowhere else.
+        self._client = httpx2.AsyncClient(
+            transport=transport,
+            timeout=TIMEOUT_SECONDS,
+            trust_env=False,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self._monotonic = monotonic or time.monotonic
+        self._sleep = sleep or asyncio.sleep
+        # The sources polled now; the service says which.
+        self.sources: Callable[[], Iterable[Source]] = tuple
+        # By notification id: the message there should be, or None for none, and what
+        # Home Assistant last took. An id in neither has not been judged yet.
+        self._want: dict[str, str | None] = {}
+        self._said: dict[str, str | None] = {}
+        self._said_at: dict[str, float] = {}
+        # Whether Home Assistant took the last one, or None before the first.
+        self.working: bool | None = None
+
+    def report(self, event: mail.Event) -> None:
+        """Take one of the failure email's events, and note it if it is for here.
+
+        Only one that says an automation is not confirmed to have run. A source's
+        notification is made from what the source says now, not from its events, so
+        that one from before a restart is dismissed too.
+        """
+        if event.unconfirmed is None:
+            return
+        notification = callback_id(event.unconfirmed)
+        self._want[notification] = event.detail
+        # Even in the same words as the last: the person may have dismissed that one.
+        self._said.pop(notification, None)
+
+    def _look(self) -> None:
+        polled = {source.source: source for source in self.sources()}
+        for name in SOURCES:
+            notification, source = source_id(name), polled.get(name)
+            if source is None:
+                # Nothing reads it, so one left from when something did is over.
+                self._want[notification] = None
+            elif source.trouble is not None:
+                self._want[notification] = source.trouble
+            elif source.sound:
+                self._want[notification] = None
+            # Otherwise it is not known yet: not read since the start, and not stale.
+
+    def _due(self) -> list[tuple[str, str | None]]:
+        now = self._monotonic()
+        due = []
+        for notification, message in sorted(self._want.items()):
+            changed = notification not in self._said or self._said[notification] != message
+            again = (
+                not changed
+                and message is not None
+                and notification in _SOURCE_IDS
+                and now - self._said_at[notification] >= REPEAT_SECONDS
+            )
+            if changed or again:
+                due.append((notification, message))
+        return due
+
+    async def _tell(self, notification: str, message: str | None) -> str | None:
+        """Make or dismiss one; return why Home Assistant did not take it, or None."""
+        if message is None:
+            action, data = "dismiss", {"notification_id": notification}
+        else:
+            action = "create"
+            data = {"message": plain(message), "title": TITLE, "notification_id": notification}
+        try:
+            answer = await self._client.post(URL + action, json=data)
+        except httpx2.HTTPError as e:
+            return type(e).__name__
+        return None if answer.is_success else str(answer.status_code)
+
+    async def tick(self) -> bool:
+        """Make Home Assistant's notifications match what is wrong now.
+
+        Return whether it took every one that was due. The first it does not take ends
+        the round, and everything still due is tried in the next.
+        """
+        self._look()
+        for notification, message in self._due():
+            refused = await self._tell(notification, message)
+            if refused is not None:
+                if self.working is not False:
+                    log.warning(
+                        "Home Assistant did not take a notification (%s); trying again", refused
+                    )
+                self.working = False
+                return False
+            self._said[notification] = message
+            self._said_at[notification] = self._monotonic()
+            if self.working is False:
+                log.info("Home Assistant takes notifications again")
+            self.working = True
+        return True
+
+    async def run(self) -> None:
+        """Keep the notifications as what is wrong, until cancelled.
+
+        Nothing ends it but that: the service stops everything when one of its tasks
+        ends, and a notification is not worth the polling.
+        """
+        while True:
+            try:
+                done = await self.tick()
+            except Exception as e:
+                # The type only: the text could quote anything.
+                log.error("Notifications for Home Assistant failed (%s)", type(e).__name__)
+                done = False
+            await self._sleep(LOOK_SECONDS if done else RETRY_SECONDS)
+
+    async def aclose(self) -> None:
+        """Release the client, and say what was never made.
+
+        Only those about an automation: a stale source's is made again by the next
+        start, from what is stale then.
+        """
+        unmade = sum(
+            1
+            for notification, message in self._due()
+            if message is not None and notification not in _SOURCE_IDS
+        )
+        if unmade:
+            log.warning(
+                "Stopping with %d notification%s about an automation not made in Home Assistant",
+                unmade,
+                "" if unmade == 1 else "s",
+            )
+        await self._client.aclose()

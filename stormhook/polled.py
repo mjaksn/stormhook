@@ -204,6 +204,8 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
+        # What to tell the owner while the source is stale: see Source.trouble.
+        self.trouble: str | None = None
         # What was unread at the last check while the source was stale, and how the
         # all-clear opens if a named part has been reported: see _check_staleness.
         self._stale_parts: frozenset[str] = frozenset()
@@ -338,6 +340,11 @@ class PolledSource(ABC):
         if self.retired:
             return False
         return self._monotonic() - self._fresh_at > 60.0 * self.staleness_minutes
+
+    @property
+    def sound(self) -> bool:
+        """Whether the source is known to be fine: read whole, not stale, or read by nothing."""
+        return self.retired or (self.last_good() is not None and not self.stale)
 
     def current(self, trigger: Trigger) -> bool:
         """Whether what ``trigger`` has started, or that it has nothing, is known now.
@@ -501,6 +508,7 @@ class PolledSource(ABC):
         if self.retired:
             # Nothing reads it, so neither its going stale nor its coming back is news.
             self._stale = False
+            self.trouble = None
             return
         stale = self.stale
         minutes = self.staleness_minutes
@@ -531,7 +539,9 @@ class PolledSource(ABC):
                     minutes,
                 )
                 event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=clause)
+                self.trouble = event.detail
         elif self._stale:
+            self.trouble = None
             self.log.info("%s are current again", self.name)
             event = mail.current(
                 self.name,

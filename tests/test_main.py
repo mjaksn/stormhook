@@ -10,6 +10,7 @@ import uvicorn
 
 from stormhook import config, mqtt
 from stormhook.__main__ import load_settings, make_service
+from stormhook.home_assistant import HomeAssistant
 from stormhook.home_assistant import main as prepare
 from stormhook.poller import AlertsPoller
 from stormhook.ui import UiContext
@@ -395,6 +396,25 @@ def test_the_app_calls_its_own_the_address_its_first_run_filled_in(
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None
     assert filled == ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
+
+
+def test_only_the_home_assistant_app_makes_notifications_there(tmp_path: Path) -> None:
+    (tmp_path / config.SECRETS_FILE).write_text(
+        "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
+        '[contact]\nemail = "someone@example.com"\n',
+        encoding="utf-8",
+    )
+    settings = load_settings(tmp_path)
+    address = "http://a1b2c3d4-stormhook:5002"
+    inside = make_service(
+        settings, tmp_path, HomeAssistant("made-up-supervisor-token", address=address)
+    )
+    assert inside is not None and inside.notifier is not None
+    # Home Assistant means to stop giving the token. The weather does not depend on it.
+    without = make_service(settings, tmp_path, HomeAssistant(None, address=address))
+    assert without is not None and without.notifier is None
+    outside = make_service(settings, tmp_path)
+    assert outside is not None and outside.notifier is None
 
 
 def test_anywhere_else_there_is_a_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

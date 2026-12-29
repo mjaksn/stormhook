@@ -230,7 +230,9 @@ def create_app(
         (after their retries, or at once for an error a retry cannot fix), the
         callbacks that did not come within the timeout, and, if email is set up, the
         failure emails that could not be sent after their retries. With an MQTT broker
-        set, ``mqtt_connected`` says whether the sensors are being published to it.
+        set, ``mqtt_connected`` says whether the sensors are being published to it. In
+        the Home Assistant app, ``home_assistant_reached`` says whether Home Assistant
+        took the last notification stormhook had for it.
         None of them changes the status: the service itself is still working.
         """
         if service is None and needs_polling:
@@ -257,6 +259,8 @@ def create_app(
             body["failed_emails"] = service.mailer.failed
         if service.publisher is not None:
             body["mqtt_connected"] = service.publisher.connected
+        if service.notifier is not None:
+            body["home_assistant_reached"] = service.notifier.working is True
         return body
 
     @app.post(

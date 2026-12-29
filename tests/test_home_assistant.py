@@ -748,10 +748,16 @@ def test_home_assistant_looks_where_the_app_listens() -> None:
     assert f"('127.0.0.1', {DEFAULT_PORT})" in check[0]
     # Nothing for the network at large, and nothing for people who are not administrators.
     text = (FOLDER / "config.yaml").read_text(encoding="utf-8")
-    assert not re.search(
-        r"^(ports|host_network|homeassistant_api|hassio_api|privileged):", text, re.M
-    )
+    assert not re.search(r"^(ports|host_network|hassio_api|privileged):", text, re.M)
     assert listed("panel_admin") == "true"
+    # Home Assistant's own API, for the notifications about stormhook's own failures.
+    assert listed("homeassistant_api") == "true"
+
+
+def test_the_app_makes_notifications_only_with_its_token() -> None:
+    address = "http://a1b2c3d4-stormhook:5002"
+    assert HomeAssistant(None, address=address).notifier() is None
+    assert HomeAssistant("made-up-supervisor-token", address=address).notifier() is not None
 
 
 def test_home_assistant_lists_the_app_from_this_repository() -> None:

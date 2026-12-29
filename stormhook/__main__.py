@@ -201,7 +201,7 @@ def serve(
         for t in settings.config.triggers
     )
     try:
-        service = make_service(settings, args.data_dir)
+        service = make_service(settings, args.data_dir, home_assistant)
     except CallbackKeyError as e:
         # The message names the file, never a key.
         sys.exit(f"stormhook: {e}")
@@ -254,20 +254,29 @@ def serve(
     return again
 
 
-def make_service(settings: config.Settings, directory: Path) -> Service | None:
+def make_service(
+    settings: config.Settings, directory: Path, home_assistant: HomeAssistant | None = None
+) -> Service | None:
     """Build the service with its pollers, or say why there is none.
 
     NWS alerts are always polled, and the NWS forecast, SPC outlooks and SPC mesoscale
     discussions while an enabled trigger reads them, or while their saved state holds
     something to finish for a trigger that no longer does. No source is polled without
     both a location and a contact address. The service sends the failure email if email
-    is set up, and publishes the sensors if an MQTT broker is. A ``callback.key`` that
-    cannot be used raises :class:`stormhook.callbacks.CallbackKeyError`.
+    is set up, publishes the sensors if an MQTT broker is, and in ``home_assistant``, the
+    one the app runs in, shows a notification while stormhook is failing. A
+    ``callback.key`` that cannot be used raises
+    :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling any source until a location and a contact address are set")
         return None
-    service = Service(settings, directory, mailer=make_mailer(settings))
+    service = Service(
+        settings,
+        directory,
+        mailer=make_mailer(settings),
+        notifier=home_assistant.notifier() if home_assistant is not None else None,
+    )
     AlertsPoller(settings, directory, service=service)
     triggers = settings.config.triggers
     if forecast_poller.has_unfinished(directory, settings) or any(

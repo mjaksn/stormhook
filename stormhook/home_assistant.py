@@ -7,8 +7,10 @@ wherever a request says it is from, and only for an administrator
 (:class:`OnlyHomeAssistant`). The health check and the callbacks answer everyone on
 Home Assistant's internal network, as they do everyone who can reach the container.
 
-The app asks Home Assistant for one thing, its MQTT broker and that broker's login, and
-only when somebody presses the button for it (:class:`HomeAssistant`).
+The app asks the Supervisor for its MQTT broker and that broker's login, and only when
+somebody presses the button for it. It also has Home Assistant show a notification while
+stormhook itself is failing (:mod:`stormhook.notifications`), which is the one thing it
+uses Home Assistant's own API for (:class:`HomeAssistant`).
 
 Run as ``python -m stormhook.home_assistant SHARED DATA`` before stormhook itself, it
 takes in settings copied from another stormhook, and fills in the address callbacks
@@ -31,6 +33,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from stormhook import DEFAULT_PORT, config
 from stormhook.config import Config, Secrets, Settings
+from stormhook.notifications import Notifier
 
 # Where Home Assistant's proxy asks an app from, always.
 PROXY = "172.30.32.2"
@@ -79,11 +82,18 @@ class HomeAssistant:
     ) -> None:
         """Ask with ``token``, the app's own, and be called back at ``address``.
 
-        Without a token stormhook works all the same, and only :meth:`broker` does not.
+        Without a token stormhook works all the same. Only :meth:`broker` does not, and
+        Home Assistant gets no notifications.
         """
         self._token = token
         self.address = address
         self._transport = transport
+
+    def notifier(self) -> Notifier | None:
+        """Return what makes notifications in this Home Assistant, or None without a token."""
+        if self._token is None:
+            return None
+        return Notifier(self._token, transport=self._transport)
 
     async def broker(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """Return the broker Home Assistant shares, as ``[mqtt]`` in each file holds it.

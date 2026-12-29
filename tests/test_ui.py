@@ -32,6 +32,7 @@ from stormhook.delivery import _matches
 from stormhook.history import FILE as HISTORY_FILE
 from stormhook.history import LIMIT, Entry, History
 from stormhook.mqtt import Publisher
+from stormhook.notifications import Notifier
 from stormhook.samples import item_for, sample_payload
 from stormhook.service import Service
 from stormhook.sources.spc_outlook import OutlookItem
@@ -2927,6 +2928,7 @@ def stand_in_service(*sources: Any) -> Any:
         callbacks=SimpleNamespace(missed=0),
         mailer=None,
         publisher=None,
+        notifier=None,
         history=SimpleNamespace(entries=[]),
     )
 
@@ -3436,6 +3438,24 @@ async def test_the_status_page_says_whether_the_sensors_are_published(data_dir: 
         assert "MQTT sensors are not being published" in page
         # The one says nothing of the other.
         assert "Callbacks over MQTT do not arrive" in page
+
+
+@pytest.mark.anyio
+async def test_the_status_page_says_when_home_assistant_takes_no_notifications(
+    data_dir: Path,
+) -> None:
+    service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
+    notifier = SimpleNamespace(working=None)
+    said = "Home Assistant is not taking stormhook's notifications"
+    async for client, _ in signed_in(ui_for(data_dir, service=service)):
+        assert said not in (await client.get("/")).text
+        service.notifier = cast(Notifier, notifier)
+        # Nothing has been tried yet, so nothing is known to be wrong.
+        assert said not in (await client.get("/")).text
+        notifier.working = False
+        assert said in (await client.get("/")).text
+        notifier.working = True
+        assert said not in (await client.get("/")).text
 
 
 @pytest.mark.anyio

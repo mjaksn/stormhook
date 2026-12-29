@@ -30,3 +30,6 @@ map:
 # The MQTT broker's address and login, if there is a broker app.
 services:
   - mqtt:want
+# For one thing: a notification in Home Assistant while stormhook itself is failing, made
+# and dismissed through the Supervisor. stormhook reads nothing there.
+homeassistant_api: true

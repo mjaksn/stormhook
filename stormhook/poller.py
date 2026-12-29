@@ -142,6 +142,8 @@ class AlertsPoller:
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
+        # What to tell the owner while the alerts are stale: see Source.trouble.
+        self.trouble: str | None = None
         self._unsaved = False
         self._save_warned = False
         self._skipped: list[str] = []
@@ -329,6 +331,11 @@ class AlertsPoller:
         limit = 60.0 * self._settings.config.staleness.nws_alerts_minutes
         return self._monotonic() - self._fresh_at > limit
 
+    @property
+    def sound(self) -> bool:
+        """Whether the alerts have been read since the start and are not stale."""
+        return self.last_success is not None and not self.stale
+
     def current(self, trigger: Trigger) -> bool:
         """Whether the alerts have been read since the start and are not stale.
 
@@ -488,9 +495,11 @@ class AlertsPoller:
             log.warning("NWS alerts are stale: no successful fetch for over %d minutes", minutes)
             event = mail.stale("NWS alerts", minutes, at=self.trusted_now())
             self._stale_after = self.last_success
+            self.trouble = event.detail
         elif self._stale and not stale:
             log.info("NWS alerts are current again")
             event = mail.current("NWS alerts", at=self.trusted_now(), last=self._stale_after)
+            self.trouble = None
         self._stale = stale
         if event is not None and self.mailer is not None:
             self.mailer.report(event)

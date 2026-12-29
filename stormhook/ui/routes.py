@@ -517,6 +517,10 @@ async def status_page(request: Request) -> Response:
             "hears_callbacks": (
                 service is None or service.publisher is None or service.publisher.hears_callbacks
             ),
+            # False only once Home Assistant has not taken a notification.
+            "notifying": (
+                service is None or service.notifier is None or service.notifier.working is not False
+            ),
             "missing": [p for p in settings.problems() if p not in settings.polling_problems()],
             "steps": _first_steps(settings, ui.history),
             "triggers": len(settings.config.triggers),

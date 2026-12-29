@@ -3,8 +3,9 @@
 A :class:`Service` holds the parts no one source owns: the time stormhook trusts
 (:class:`stormhook.clock.TrustedClock`), the callbacks
 (:class:`stormhook.callbacks.Callbacks`), which take any source's deliveries at one
-endpoint or over MQTT, the failure email (:class:`stormhook.mail.Mailer`), if email is set up, and
-the sensors (:class:`stormhook.mqtt.Publisher`), if an MQTT broker is.
+endpoint or over MQTT, the failure email (:class:`stormhook.mail.Mailer`), if email is set up,
+the sensors (:class:`stormhook.mqtt.Publisher`), if an MQTT broker is, and the notifications
+in Home Assistant (:class:`stormhook.notifications.Notifier`), in the Home Assistant app.
 Each source's poller registers with it and keeps its own state file, outbox and sender.
 NWS alerts are always polled, and every other source while an enabled trigger reads it
 or its state file holds something left to finish.
@@ -30,6 +31,7 @@ from stormhook.history import History
 
 if TYPE_CHECKING:
     from stormhook.mqtt import Publisher
+    from stormhook.notifications import Notifier
 
 log = logging.getLogger("stormhook.callbacks")
 
@@ -79,6 +81,19 @@ class Source(Protocol):
         ...
 
     @property
+    def trouble(self) -> str | None:
+        """What to tell the owner while the source is stale, and None while it is not.
+
+        In the failure email's words, as of the last time staleness was checked.
+        """
+        ...
+
+    @property
+    def sound(self) -> bool:
+        """Whether the source is known to be fine: read whole since the start, not stale."""
+        ...
+
+    @property
     def items(self) -> Mapping[str, Item]:
         """The items in force at the last good poll, by id."""
         ...
@@ -113,11 +128,13 @@ class Service:
         monotonic: Callable[[], float] | None = None,
         mailer: mail.Mailer | None = None,
         callback_key: bytes | None = None,
+        notifier: Notifier | None = None,
     ) -> None:
         """Set up the shared parts, with no source yet.
 
         ``clock`` is the wall clock, and ``monotonic`` the clock deadlines run on; by
         default the system's. ``mailer`` sends the failure email, if email is set up.
+        ``notifier`` makes the notifications in Home Assistant, in its app.
         ``callback_key`` is the key callback tokens are made with; without one it is
         read from ``data_dir``, or made there, and
         :class:`stormhook.callbacks.CallbackKeyError` says it cannot be.
@@ -128,6 +145,9 @@ class Service:
         self.mailer = mailer
         if mailer is not None:
             mailer.clock = self.clock.now
+        self.notifier = notifier
+        if notifier is not None:
+            notifier.sources = lambda: self.sources
         self.callbacks = Callbacks(
             data_dir,
             callback_key if callback_key is not None else load_key(data_dir),
@@ -135,7 +155,7 @@ class Service:
             mqtt_topic=settings.config.mqtt.callbacks if settings.config.mqtt else None,
             mqtt_heard=self._mqtt_heard,
             timeout=settings.config.callbacks.timeout_seconds,
-            report=mailer.report if mailer is not None else None,
+            report=self._report if mailer is not None or notifier is not None else None,
             # Deadlines are stamped and read by the time sources are judged by, since a
             # Pi's clock can be far off until NTP syncs.
             clock=self.clock.now,
@@ -149,6 +169,13 @@ class Service:
         # Publishes the triggers as Home Assistant sensors, if an MQTT broker is set.
         self.publisher: Publisher | None = None
         self._unpolled_started = False
+
+    def _report(self, event: mail.Event) -> None:
+        """Pass ``event`` to the failure email and to Home Assistant's notifications."""
+        if self.mailer is not None:
+            self.mailer.report(event)
+        if self.notifier is not None:
+            self.notifier.report(event)
 
     def _mqtt_heard(self) -> bool:
         """Whether a callback published to the broker would be taken before long."""
@@ -237,7 +264,7 @@ class Service:
                 )
 
     async def run(self) -> None:
-        """Run every source, and the failure email and sensors if set up, until cancelled.
+        """Run every source, and the email, sensors and notifications set up, until cancelled.
 
         Any one ending stops them all, and raises what it ended with.
         """
@@ -246,6 +273,8 @@ class Service:
             tasks.add(asyncio.create_task(self.mailer.run(), name="email"))
         if self.publisher is not None:
             tasks.add(asyncio.create_task(self.publisher.run(), name="sensors"))
+        if self.notifier is not None:
+            tasks.add(asyncio.create_task(self.notifier.run(), name="notifications"))
         await run_together(tasks, self.callbacks.stop)
 
     async def aclose(self) -> None:
@@ -264,6 +293,10 @@ class Service:
             try:
                 await self.callbacks.aclose()
             finally:
-                await self.history.aclose()
+                try:
+                    await self.history.aclose()
+                finally:
+                    if self.notifier is not None:
+                        await self.notifier.aclose()
         if errors:
             raise errors[0]

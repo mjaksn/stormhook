@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from stormhook import config
 from stormhook.app import create_app
 from stormhook.mqtt import Publisher
+from stormhook.notifications import Notifier
 from stormhook.service import Service
 
 
@@ -83,3 +84,19 @@ def test_health_says_whether_the_sensors_reach_the_broker_without_failing_over_i
     assert (body.status_code, body.json()["mqtt_connected"]) == (200, False)
     service.publisher = cast(Publisher, SimpleNamespace(connected=True))
     assert client.get("/health").json()["mqtt_connected"] is True
+
+
+def test_health_says_whether_home_assistant_takes_notifications_without_failing_over_it(
+    tmp_path: Path,
+) -> None:
+    service = service_with(tmp_path, Stub("nws.alerts", stale=False))
+    client = TestClient(create_app(service))
+    assert "home_assistant_reached" not in client.get("/health").json()
+    service.notifier = cast(Notifier, SimpleNamespace(working=False))
+    body = client.get("/health")
+    # The weather is still watched, so this does not make stormhook unhealthy.
+    assert (body.status_code, body.json()["home_assistant_reached"]) == (200, False)
+    service.notifier = cast(Notifier, SimpleNamespace(working=None))
+    assert client.get("/health").json()["home_assistant_reached"] is False
+    service.notifier = cast(Notifier, SimpleNamespace(working=True))
+    assert client.get("/health").json()["home_assistant_reached"] is True

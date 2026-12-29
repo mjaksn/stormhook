@@ -2046,3 +2046,35 @@ async def test_the_first_poll_waits_for_the_callbacks_the_broker_kept(
         await poller._poll()
     assert asked == [("nws.forecast", 0)]
     await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_stale_forecast_says_what_is_wrong_until_it_is_read_again(
+    data_dir: Path, target: Target
+) -> None:
+    ticks = [0.0]
+    service = Service(
+        config.load(data_dir),
+        data_dir,
+        clock=lambda: NOW,
+        monotonic=lambda: ticks[0],
+        callback_key=b"k" * 32,
+    )
+    poller = poller_for(data_dir, Api(ok(grid_body())), target, service=service)
+    assert poller.trouble is None and not poller.sound
+    ticks[0] = 181 * 60.0
+    poller._check_staleness()
+    assert poller.trouble == (
+        "No successful fetch of NWS forecasts for over 180 minutes. Until they are current"
+        " again, weather they cover may go unreported."
+    )
+    assert not poller.sound
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.trouble is None and poller.sound
+    # A source nothing reads any more has nothing wrong with it either.
+    ticks[0] += 181 * 60.0
+    poller.retired = True
+    poller._check_staleness()
+    assert poller.trouble is None and poller.sound
+    await poller.aclose()

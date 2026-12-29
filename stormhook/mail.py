@@ -59,11 +59,17 @@ def _stamp(value: datetime) -> str:
 
 @dataclass(frozen=True)
 class Event:
-    """One thing to tell the owner: when it happened, a short title and the detail."""
+    """One thing to tell the owner: when it happened, a short title and the detail.
+
+    ``unconfirmed`` is the id of the trigger whose automation the event says is not
+    confirmed to have run, and None for every other event. Home Assistant gets a
+    notification for such a one (:mod:`stormhook.notifications`).
+    """
 
     at: datetime
     title: str
     detail: str
+    unconfirmed: str | None = None
 
 
 def stale(source: str, minutes: int, *, at: datetime, unread: str | None = None) -> Event:
@@ -151,6 +157,7 @@ def delivery_failed(sent: About, outcome: str, *, at: datetime) -> Event:
         # proxy's error status can come after it was passed on.
         f"{sent.describe()} The delivery failed ({outcome}), so it is not known whether"
         " the automation ran.",
+        unconfirmed=sent.trigger,
     )
 
 
@@ -172,6 +179,7 @@ def callback_missed(sent: About, *, at: datetime, answered: bool = True) -> Even
         # The callback itself may be what was lost.
         f"{sent.describe()} {heard}, but no callback came in time, so it is not"
         " confirmed that the automation finished successfully.",
+        unconfirmed=sent.trigger,
     )
 
 
@@ -183,6 +191,7 @@ def callback_failed(sent: About, reason: str | None, *, at: datetime, late: bool
         f"trigger {sent.named}'s automation failed",
         f"{sent.describe()} The automation called back{' late' if late else ''} to say"
         f" it failed.{said}",
+        unconfirmed=sent.trigger,
     )
 
 
