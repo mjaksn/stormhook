@@ -1204,7 +1204,7 @@ def test_copies_that_are_not_valid_stop_the_start_and_stay(shared: Path, empty: 
 
 
 def test_settings_that_cannot_be_saved_stop_the_start(
-    shared: Path, empty: Path, monkeypatch: pytest.MonkeyPatch
+    shared: Path, empty: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     def fails(*args: object) -> None:
         raise PermissionError("made-up detail")
@@ -1213,8 +1213,9 @@ def test_settings_that_cannot_be_saved_stop_the_start(
     monkeypatch.setattr("sys.argv", ["stormhook", str(shared), str(empty)])
     with pytest.raises(SystemExit) as caught:
         prepare()
-    assert "PermissionError" in str(caught.value.code)
-    assert "made-up detail" not in str(caught.value.code)
+    assert caught.value.code == 1
+    assert "could not be taken in (PermissionError)" in caplog.text
+    assert "made-up detail" not in caplog.text
     assert len(list(shared.iterdir())) == 2
 
 

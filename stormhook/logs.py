@@ -1,6 +1,7 @@
 """How every line in the container's log is written.
 
-Each says when, then how bad, then what: ``2026-12-05 17:00:07-0600 WARNING:  ...``. Home
+Each says when, then how bad, then what: ``2026-12-05 17:00:07-0600 WARNING:  ...``. So
+does the line stormhook ends with an error on (:func:`stop`). Home
 Assistant's log viewer shows the lines as they are and adds no time of its own, so one
 without a time cannot be set beside the weather or beside Home Assistant's own log.
 
@@ -11,7 +12,7 @@ the offset says ``+0000``, so the time is never taken for another zone's.
 
 import copy
 import logging
-from typing import Any
+from typing import Any, NoReturn
 
 DATE = "%Y-%m-%d %H:%M:%S%z"
 FORMAT = "%(asctime)s %(levelprefix)s %(message)s"
@@ -39,6 +40,16 @@ def set_up() -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(formatter())
     logging.basicConfig(level=logging.INFO, handlers=[handler])
+
+
+def stop(message: str) -> NoReturn:
+    """End the process with an error, saying why in a line with its time.
+
+    Text given to ``sys.exit`` goes to standard error as it is, with no time, and the
+    line that says why the app is down is the one most worth setting a time to.
+    """
+    logging.getLogger("stormhook").critical(message)
+    raise SystemExit(1)
 
 
 def for_uvicorn() -> dict[str, Any]:

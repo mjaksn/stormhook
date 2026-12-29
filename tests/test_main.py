@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -38,7 +39,10 @@ def test_a_bad_configuration_stops_with_one_line_and_no_secret(tmp_path: Path) -
     )
     result = run("--data-dir", str(tmp_path))
     assert result.returncode == 1
-    assert result.stderr.strip().startswith("stormhook: secrets.toml: targets.ha.url")
+    # One line, with its time like every other, since it says why the app is down.
+    (line,) = result.stderr.strip().splitlines()
+    when = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[+-]\d{4}"
+    assert re.match(when + " CRITICAL: stormhook: secrets.toml: targets.ha.url", line)
     assert "Traceback" not in result.stderr
     assert WEBHOOK_ID not in result.stderr
 
@@ -121,7 +125,7 @@ def test_the_sensors_are_published_only_with_a_broker_set(
 
 
 def test_stopped_polling_ends_the_process_with_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A failing health check restarts nothing; an error exit is what Home Assistant's
     # watchdog acts on.
@@ -149,7 +153,8 @@ def test_stopped_polling_ends_the_process_with_an_error(
     monkeypatch.setattr("uvicorn.Server", Server)
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path)])
-    assert "polling stopped" in str(caught.value.code)
+    assert caught.value.code == 1
+    assert "stormhook: polling stopped; exiting so it can be restarted" in caplog.text
 
 
 def test_ctrl_c_ends_without_a_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -295,7 +300,7 @@ def test_nothing_needs_polling_without_a_trigger(
 
 
 def test_a_server_that_never_started_exits_with_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     import stormhook.__main__ as entry
 
@@ -310,7 +315,8 @@ def test_a_server_that_never_started_exits_with_an_error(
     monkeypatch.setattr("uvicorn.Server", Server)
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path)])
-    assert "did not start" in str(caught.value.code)
+    assert caught.value.code == 1
+    assert "stormhook: the server did not start" in caplog.text
 
 
 def test_a_start_that_fails_inside_uvicorn_exits_with_an_error(

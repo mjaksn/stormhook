@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> None:
         settings = load_settings(args.data_dir)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
-        sys.exit(f"stormhook: {e}")
+        logs.stop(f"stormhook: {e}")
     if args.test_email:
         sys.exit(send_test_email(settings))
     # After the test email's exit: that runs beside a stormhook that is serving, whose
@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> None:
         load_key(args.data_dir)
     except CallbackKeyError as e:
         # The message names the file, never a key.
-        sys.exit(f"stormhook: {e}")
+        logs.stop(f"stormhook: {e}")
     home_assistant = HomeAssistant(
         os.environ.get("SUPERVISOR_TOKEN"), address=own_address(args.port)
     )
@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             settings = load_settings(args.data_dir)
         except config.ConfigError as e:
-            sys.exit(f"stormhook: {e}")
+            logs.stop(f"stormhook: {e}")
 
 
 def serve(
@@ -203,7 +203,7 @@ def serve(
         service = make_service(settings, args.data_dir, home_assistant)
     except CallbackKeyError as e:
         # The message names the file, never a key.
-        sys.exit(f"stormhook: {e}")
+        logs.stop(f"stormhook: {e}")
     # With nothing polled there is no service to run a notifier, and what Home Assistant
     # still shows about a source from before is over.
     idle = home_assistant.notifier() if service is None else None
@@ -235,11 +235,11 @@ def serve(
         server.run()
     if stopped:
         # An error exit, so Home Assistant's watchdog, where it is on, starts it again.
-        sys.exit("stormhook: polling stopped; exiting so it can be restarted")
+        logs.stop("stormhook: polling stopped; exiting so it can be restarted")
     if not server.started:
         # As uvicorn.run checks: a server that never served must not end as if it had.
         # uvicorn exits on its own for the failures known; this is the backstop.
-        sys.exit("stormhook: the server did not start")
+        logs.stop("stormhook: the server did not start")
     return again
 
 

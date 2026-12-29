@@ -294,9 +294,9 @@ def main() -> None:
         fill_address(directory, address)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
-        sys.exit(f"stormhook: {e}")
+        logs.stop(f"stormhook: {e}")
     except OSError as e:
-        sys.exit(
+        logs.stop(
             "stormhook: the settings in the app's shared folder could not be taken in"
             f" ({type(e).__name__})"
         )

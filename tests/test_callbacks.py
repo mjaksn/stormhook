@@ -213,11 +213,15 @@ async def test_the_key_and_the_callbacks_are_readable_by_their_owner_only(
         assert stat.S_IMODE(os.stat(data_dir / name).st_mode) == 0o600
 
 
-def test_a_key_file_without_a_key_stops_stormhook_by_name(data_dir: Path) -> None:
+def test_a_key_file_without_a_key_stops_stormhook_by_name(
+    data_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     (data_dir / KEY_FILE).write_text("not-a-key-at-all\n", encoding="ascii")
     with pytest.raises(SystemExit) as stopped:
         cli.main(["--data-dir", str(data_dir)])
-    assert stopped.value.code == "stormhook: callback.key does not hold a 32-byte key in hex"
+    assert stopped.value.code == 1
+    assert "stormhook: callback.key does not hold a 32-byte key in hex" in caplog.text
+    assert "not-a-key-at-all" not in caplog.text
 
 
 def test_a_key_that_cannot_be_saved_lasts_the_run(
