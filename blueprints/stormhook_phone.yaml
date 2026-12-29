@@ -8,9 +8,9 @@ blueprint:
 
 
     The callback goes over MQTT if stormhook's settings page has your MQTT broker. Without
-    one, it goes over the network, as it does while stormhook cannot use the broker and has
-    an address to call back to, which the Home Assistant app always has. That needs this in
-    configuration.yaml, once and exactly as it stands, and a restart after adding it:
+    one, it goes over the network, as it does while stormhook cannot use the broker. That
+    needs this in configuration.yaml, once and exactly as it stands, and a restart after
+    adding it:
 
 
     ```yaml
@@ -152,10 +152,8 @@ blueprint:
             Filled in, Home Assistant calls back to this address and no other.
 
 
-            To use it, copy **Address receivers call back to** from stormhook's Settings page.
-            Where stormhook runs inside Home Assistant, it is filled in there already. Where it
-            runs in Docker, it is the address and port of that computer, such as
-            `http://192.0.2.10:5002`. If the two differ, stormhook gets no callback.
+            To use it, copy **Address receivers call back to** from stormhook's Settings page,
+            where stormhook has filled it in. If the two differ, stormhook gets no callback.
           default: ""
           selector:
             text:

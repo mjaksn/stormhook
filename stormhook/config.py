@@ -576,16 +576,17 @@ class Settings:
                 found.append(f"Target {target.name} has no URL.")
         if self.config.triggers and (self.config.email is None or self.secrets.email is None):
             found.append(
-                "Email is not set up, so stormhook could not report its own failures: "
+                "Email is not set up, so stormhook cannot email you about its own failures: "
                 "a stale source, a missed callback or a failed delivery for a trigger "
-                "that expects one."
+                "that expects one. A notification in Home Assistant is the only report of them."
             )
             for trigger in self.config.triggers:
                 if trigger.enabled and getattr(trigger, "expect_callback", False):
                     found.append(
                         f"Trigger {trigger.name} expects a callback, but without email a "
-                        "missed one shows only in the log, the delivery history and the missed "
-                        "callbacks count on the status page and in /health."
+                        "missed one shows only as a notification in Home Assistant, in the log, "
+                        "in the delivery history and in the missed callbacks count on the "
+                        "status page and in /health."
                     )
         server, account = self.config.email, self.secrets.email
         if (

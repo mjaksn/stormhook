@@ -2975,8 +2975,9 @@ async def test_the_box_for_a_callback_says_what_it_does(
     page = (await client.get("/triggers/tornado/edit")).text
     assert re.search(rf'name="expect_callback" value="1" checked> {label}</label>', page)
     assert "Expect a callback" not in page
-    # With no email set up there is nothing to tell them with, so the page says that.
-    assert "shows only in the history" in page
+    # With no email set up, Home Assistant's notification is what tells them.
+    assert "Home Assistant shows a notification. Set up the" in page
+    assert "stormhook emails you" not in page
     assert 'href="/settings?open=email#email"' in page
     listed = (await client.get("/triggers")).text
     assert "Tells you if the automation does not confirm that it ran." in listed
@@ -2984,7 +2985,7 @@ async def test_the_box_for_a_callback_says_what_it_does(
     save_email(data_dir)
     page = (await client.get("/triggers/tornado/edit")).text
     assert "stormhook emails you" in page
-    assert "shows only in the history" not in page
+    assert "Home Assistant shows a notification" not in page
 
 
 # The MQTT sensors

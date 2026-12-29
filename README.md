@@ -24,7 +24,7 @@ payload.
 
 ## How it works
 
-![stormhook polls four public weather sources, tracks what applies to your location, matches the changes against your triggers, and sends a JSON request to Home Assistant, which can call back. Its settings UI sets it up, and it emails you only when stormhook itself is failing.](https://raw.githubusercontent.com/mjaksn/stormhook/main/docs/overview.svg)
+![stormhook polls four public weather sources, tracks what applies to your location, matches the changes against your triggers, and sends a JSON request to Home Assistant, which can call back. Its settings UI sets it up. Only when stormhook itself is failing, it emails you and shows a notification in Home Assistant.](https://raw.githubusercontent.com/mjaksn/stormhook/main/docs/overview.svg)
 
 1. **Poll.** stormhook fetches the NWS alerts for your location, and each other source
    while a trigger reads it. A source that stops updating looks just like calm weather,

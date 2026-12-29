@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
   <title id="t">How stormhook operates</title>
-  <desc id="d">stormhook polls four public weather sources: NWS alerts, the NWS forecast, SPC outlooks and SPC mesoscale discussions. It tracks what each says about your location, matches the changes against your triggers, and sends a JSON request to a receiver, usually a Home Assistant automation, which can call back to confirm it ran. You set it up in its settings UI, and it emails you only when stormhook itself is failing.</desc>
+  <desc id="d">stormhook polls four public weather sources: NWS alerts, the NWS forecast, SPC outlooks and SPC mesoscale discussions. It tracks what each says about your location, matches the changes against your triggers, and sends a JSON request to a receiver, usually a Home Assistant automation, which can call back to confirm it ran. You set it up in its settings UI. Only when stormhook itself is failing, it emails you and shows a notification in Home Assistant.</desc>
   <style>
     .page { fill: #ffffff; stroke: #d0d7de }
     .core { fill: #eef4fc; stroke: #2357a5; stroke-width: 2 }
@@ -91,7 +91,7 @@
   <text class="note" x="140" y="504">send tests and see the history</text>
   <path class="line" d="M360 438V394" marker-end="url(#a)"/>
   <rect class="box" x="490" y="438" width="326" height="78" rx="8"/>
-  <text class="name" x="506" y="465">Failure email</text>
+  <text class="name" x="506" y="465">Failure email and notification</text>
   <text class="note" x="506" y="486">Only about stormhook itself: a stale source,</text>
   <text class="note" x="506" y="504">a failed delivery or a missing callback</text>
   <path class="line" d="M560 392V436" marker-end="url(#a)"/>
