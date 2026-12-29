@@ -4,12 +4,8 @@ name: Release
 # always a deliberate act with a version number attached to it: merge the change
 # that bumps the version, then tag the commit that landed on main and push the tag.
 #
-# PyPI is published through a trusted publisher: a GitHub publisher on PyPI naming
-# this repository, this workflow file and the `pypi` environment below. It exchanges
-# a short-lived OIDC token at publish time, so no API token lives in the repository
-# secrets to leak or to rotate. Until the first upload creates the project, it is a
-# *pending* publisher, added from the publishing page of the PyPI account; that
-# upload turns it into an ordinary one.
+# What goes out is two images on GHCR: stormhook's own, and the Home Assistant app
+# built on it. Nothing goes to PyPI or to Docker Hub.
 on:
   push:
     tags: ["v*"]
@@ -22,8 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: build the distributions
+  check:
+    name: check the tag and take the release notes
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -74,8 +70,8 @@ jobs:
       - name: the notes come from the changelog
         # One account of each release, in CHANGELOG.md, which the release page
         # quotes. Lifted out here, before anything is published, so a tag the
-        # changelog says nothing about fails before PyPI or a registry has been
-        # touched rather than after, leaving half a release.
+        # changelog says nothing about fails before a registry has been touched
+        # rather than after, leaving half a release.
         run: |
           python3 - <<'PY' > notes.md
           import os, pathlib, re, sys
@@ -90,51 +86,16 @@ jobs:
           sys.stdout.write(found.group(1).strip() + "\n")
           PY
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-
-      - name: build the sdist, then the wheel from it
-        # Through setuptools' own build hooks, with the setuptools in
-        # requirements-build.lock, so nothing unpinned is fetched to build what is
-        # published. PyPI's publishing step checks the metadata before it uploads.
-        run: |
-          pip install --require-hashes --only-binary :all: -r requirements-build.lock
-          python scripts/build_dists.py
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: distributions
-          path: dist/
-
-      # Apart from the distributions, because the publish job uploads everything
-      # in dist/ to PyPI.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: notes.md
 
-  publish:
-    name: publish to PyPI
-    needs: [build]
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write        # the OIDC token trusted publishing exchanges
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: distributions
-          path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-
   docker:
     name: build and push the image
-    # Behind `build` for its version check rather than behind `publish`: the image
-    # does not contain the distributions, so it goes out alongside the upload. It
-    # is built for amd64, arm64 and arm/v7 and tagged as the version, as
-    # MAJOR.MINOR and as latest.
-    needs: [build]
+    # Behind `check` for its version check. It is built for amd64, arm64 and arm/v7
+    # and tagged as the version, as MAJOR.MINOR and as latest.
+    needs: [check]
     permissions:
       contents: read
       packages: write        # GHCR, through the token this job already has
@@ -176,10 +137,10 @@ jobs:
   app:
     name: build and push the Home Assistant app
     # Behind the check of the image it is built on, whose tag it names. For the two
-    # platforms in home-assistant/config.yaml. The release page does not wait for it, as
-    # for Docker Hub: Home Assistant offers the app only once that file names this
-    # version, which is a pull request of its own after the image is out.
-    needs: [build, image-check]
+    # platforms in home-assistant/config.yaml. The release page does not wait for it:
+    # Home Assistant offers the app only once that file names this version, which is a
+    # pull request of its own after the image is out.
+    needs: [check, image-check]
     permissions:
       contents: read
       packages: write
@@ -188,13 +149,13 @@ jobs:
       image: ${{ github.repository }}-home-assistant
       context: home-assistant
       platforms: linux/amd64,linux/arm64
-      build-args: BUILD_VERSION=${{ needs.build.outputs.version }}
+      build-args: BUILD_VERSION=${{ needs.check.outputs.version }}
 
   app-check:
     name: the published app has the version and both platforms
     # How it runs under Home Assistant is what ci.yml checks. This asks whether what
     # went out is what Home Assistant will pull.
-    needs: [build, app]
+    needs: [check, app]
     runs-on: ubuntu-latest
     permissions:
       packages: read         # the package stays private until it is made public
@@ -203,8 +164,8 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
-          APP: ghcr.io/${{ github.repository }}-home-assistant:${{ needs.build.outputs.version }}
-          VERSION: ${{ needs.build.outputs.version }}
+          APP: ghcr.io/${{ github.repository }}-home-assistant:${{ needs.check.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
           for platform in linux/amd64 linux/arm64; do
@@ -225,24 +186,13 @@ jobs:
             exit 1
           }
 
-  docker-hub:
-    name: mirror the image to Docker Hub
-    # Called separately from `docker`, so a Docker Hub outage or a rotated token
-    # costs Docker Hub and nothing else: the release page waits on GHCR only. It
-    # needs the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets.
-    needs: [build]
-    uses: mjaksn/workflows/.github/workflows/mirror-dockerhub.yml@a288c890733c9950b6cb2eca644bc68e1a0c7ab6
-    secrets: inherit
-
   release:
     name: create the GitHub release
-    # Behind the upload and the checked image, so the page never announces a
-    # release that cannot be installed or pulled.
-    needs: [publish, image-check]
+    # Behind the checked image, so the page never announces a release that cannot
+    # be pulled.
+    needs: [image-check]
     runs-on: ubuntu-latest
-    # The only job that writes back to the repository, and it has no use for the
-    # OIDC token the publish job exchanges. Kept apart so that neither holds the
-    # permission the other needs.
+    # The only job that writes back to the repository.
     permissions:
       contents: write
     steps:

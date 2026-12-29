@@ -16,9 +16,9 @@ LABEL io.hass.type="app" \
 
 COPY --chmod=0755 start.sh /start.sh
 
-# The image's own check fails while a weather source is stale, and with its Watchdog on
-# Home Assistant would restart the app for that. This one asks only whether the port
-# answers. It cannot be NONE: Home Assistant takes that for a check that has yet to
+# This asks only whether the port answers. A check of /health would fail while a weather
+# source is stale, and with its Watchdog on Home Assistant would restart the app for
+# that. It cannot be NONE: Home Assistant takes that for a check that has yet to
 # pass, and does not open the pages until it does. The short interval is for the start,
 # since the pages wait for it.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 \

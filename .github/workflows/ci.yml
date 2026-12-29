@@ -165,46 +165,6 @@ jobs:
           [ "$who" = "10001" ] || { echo "::error::stormhook runs as uid $who"; exit 1; }
           [ "$code" = "0" ] || { echo "::error::it ended with $code when stopped"; exit 1; }
 
-  build:
-    name: build and install
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      - name: build the distributions, as release.yml does
-        run: |
-          pip install --require-hashes --only-binary :all: -r requirements-build.lock
-          python scripts/build_dists.py
-      - name: install the wheel somewhere else and run it
-        # From another directory on purpose: run from the checkout, Python would
-        # import the source tree and prove nothing about the wheel, which is what
-        # PyPI receives. The templates and static files are read at run time, so
-        # a wheel missing them would still import; this looks for them.
-        run: |
-          python -m venv /tmp/probe
-          /tmp/probe/bin/python -m pip install --quiet --require-hashes --only-binary :all: -r requirements.lock
-          /tmp/probe/bin/python -m pip install --quiet --no-deps dist/*.whl
-          /tmp/probe/bin/python -m pip check
-          cd /tmp
-          /tmp/probe/bin/stormhook --version
-          /tmp/probe/bin/python - <<'PY'
-          import pathlib
-          import stormhook
-          import stormhook.ui
-          here = pathlib.Path(stormhook.__file__).parent
-          assert str(here).startswith("/tmp/probe/"), f"imported {here}, not the wheel"
-          assert (here / "py.typed").exists(), "py.typed missing from the wheel"
-          ui = pathlib.Path(stormhook.ui.__file__).parent
-          for name in ("templates/base.html", "templates/settings.html", "static/htmx.min.js",
-                       "static/htmx.LICENSE", "static/style.css"):
-              assert (ui / name).exists(), f"{name} missing from the wheel"
-          print("ran", stormhook.__version__, "from", here)
-          PY
-
   rehearsal:
     name: the image publishing path still works
     # release.yml builds and pushes the image through a workflow that lives in
@@ -236,7 +196,7 @@ jobs:
     # others did, so a failure upstream is reported here rather than leaving
     # the gate skipped and the requirement satisfied by default.
     if: always()
-    needs: [lint, test, docker, build, rehearsal, app-rehearsal]
+    needs: [lint, test, docker, rehearsal, app-rehearsal]
     runs-on: ubuntu-latest
     steps:
       - name: every job must have succeeded
@@ -244,12 +204,10 @@ jobs:
           echo "lint      ${{ needs.lint.result }}"
           echo "test      ${{ needs.test.result }}"
           echo "docker    ${{ needs.docker.result }}"
-          echo "build     ${{ needs.build.result }}"
           echo "rehearsal ${{ needs.rehearsal.result }}"
           echo "app       ${{ needs.app-rehearsal.result }}"
           [ "${{ needs.lint.result }}"      = "success" ] || exit 1
           [ "${{ needs.test.result }}"      = "success" ] || exit 1
           [ "${{ needs.docker.result }}"    = "success" ] || exit 1
-          [ "${{ needs.build.result }}"     = "success" ] || exit 1
           [ "${{ needs.rehearsal.result }}" = "success" ] || exit 1
           [ "${{ needs.app-rehearsal.result }}" = "success" ] || exit 1
