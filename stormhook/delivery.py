@@ -107,9 +107,10 @@ class Opened(BaseModel):
     # its end is in the same unit even if the trigger is removed. Left out of the
     # state file for an alert, whose memory is saved as it was before forecasts.
     unit: Unit | None = Field(default=None, exclude_if=lambda value: value is None)
-    # For an outlook, the day of the condition the trigger started the period under.
-    # Only that day's conditions keep it from then on, and a trigger left with none
-    # for that day ends it. Left out for other sources, likewise.
+    # For an outlook, the day whose conditions the period is held to: the day of the
+    # condition it started under, or the day it has become, once it met none of those
+    # but met one for that day. A trigger left with no condition for the day ends it.
+    # Left out for other sources, likewise.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -573,15 +574,25 @@ def plan(
             return True
         return isinstance(item, ForecastItem) and opened.unit != _unit(trigger, temperature_unit)
 
-    def carried(trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened]) -> bool:
+    def carried(
+        trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened], *, changed: bool
+    ) -> bool:
         # A period that no longer meets the conditions of the day it started under, but
         # meets one for the day it is by now: the trigger watches it still, from here on
         # under that day. Ending it would be a false all-clear, since the next poll
-        # would start it again. Not at another target, where it has to start anew.
+        # would start it again. ``changed`` says the item itself is news, for an update.
         day = day_of(trigger, item)
-        if day is None or opened.target != trigger.target:
+        if day is None:
             return False
+        if opened.target != trigger.target:
+            # Pointed elsewhere as well: it ends where it was and starts anew there, in
+            # this poll, as any period does whose trigger is pointed at another target.
+            stop(trigger, item, opened)
+            start(trigger, item, mine, day)
+            return True
         mine[item.id] = opened.model_copy(update={"day": day})
+        if changed:
+            say(trigger, "updated", item, opened.target, day=day)
         return True
 
     def restart(trigger: Trigger, item: Item, opened: Opened, mine: dict[str, Opened]) -> None:
@@ -610,8 +621,7 @@ def plan(
                 if matches(trigger, item):
                     start(trigger, item, mine, day_of(trigger, item))
             elif not matches(trigger, item, opened):
-                if carried(trigger, item, opened, mine):
-                    say(trigger, "updated", item, opened.target, day=mine[item.id].day)
+                if carried(trigger, item, opened, mine, changed=True):
                     continue
                 del mine[item.id]
                 prior = getattr(change, "before", None)
@@ -648,7 +658,7 @@ def plan(
                 if matches(trigger, item):
                     start(trigger, item, mine, day_of(trigger, item))
             elif not matches(trigger, item, opened):
-                if not carried(trigger, item, opened, mine):
+                if not carried(trigger, item, opened, mine, changed=False):
                     del mine[item.id]
                     stop(trigger, item, opened)
             elif moved(trigger, item, opened):
@@ -1054,7 +1064,14 @@ class Sender:
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
         day = delivery.day
-        if day is not None:
+        ends = any(
+            d.transition == "ended" and d.lane == delivery.lane
+            for d in self._pending + self._staged
+        )
+        if day is not None and not ends:
+            # A period kept on under the day it has become is judged by that day. With
+            # its end queued behind, the period held now is another start's, and this
+            # delivery is of the day it was planned under.
             day = self._days.get((delivery.trigger, item.id), day)
         now: datetime | None = self._clock()
         if trigger is not None and "ended" in trigger.report:

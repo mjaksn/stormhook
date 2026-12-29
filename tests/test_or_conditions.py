@@ -5,6 +5,7 @@ file and forecast here is invented, in the shape of a live one; no test touches 
 network.
 """
 
+import json
 import tomllib
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -31,6 +32,7 @@ from test_spc_probabilities import (
 )
 
 from stormhook import config
+from stormhook.delivery import plan
 from stormhook.service import Service
 from stormhook.sources import nws_forecast, spc_outlook
 from stormhook.sources.spc_outlook import OutlookItem, diff, parse_probability
@@ -445,6 +447,83 @@ def test_asking_more_of_tomorrow_after_midnight_keeps_a_period_today_still_takes
     started, memory = enhanced_tomorrow(settings_of(tmp_path, ENHANCED))
     out, memory = categorical.planned(higher, [], started.tracked, memory)
     assert out == [("ended", PERIOD, "trigger_changed", "ENH")]
+
+
+@pytest.mark.parametrize("lowered", [True, False])
+def test_a_period_moved_to_another_target_and_another_day_starts_there_at_once(
+    tmp_path: Path, lowered: bool
+) -> None:
+    # Pointed elsewhere after midnight. In the same poll the period stops meeting what
+    # tomorrow asked: a later issue lowers it, or the same save asks more of tomorrow.
+    reporting = ENHANCED.replace('"started", ', '"started", "updated", ')
+    started, memory = enhanced_tomorrow(settings_of(tmp_path, reporting))
+    moved = reporting.replace('target = "ha-prep"', 'target = "ha-freeze"')
+    if lowered:
+        slight = categorical.read(categorical.cake("SLGT", issue="202612060600"), 1)
+        now = diff(started.tracked, {slight.id: slight}, now=AFTER_MIDNIGHT)
+        changes, tracked = now.changes, now.tracked
+    else:
+        moved = moved.replace('at_least = "ENH"', 'at_least = "MDT"')
+        changes, tracked = [], started.tracked
+    triggers = settings_of(tmp_path, moved).config.triggers
+    deliveries, there = plan(
+        changes,
+        tracked,
+        memory,
+        triggers,
+        source=spc_outlook.SOURCE,
+        now=AFTER_MIDNIGHT,
+        today=THE_6TH,
+    )
+    # Both in the one poll, as for any trigger pointed elsewhere: no poll in between
+    # in which the trigger holds nothing and its sensor says off.
+    assert [(d.transition, d.target, d.end_reason, d.day) for d in deliveries] == [
+        ("ended", "ha-prep", "trigger_changed", None),
+        ("started", "ha-freeze", None, "today"),
+    ]
+    held = there["severe"].items[PERIOD]
+    assert (held.target, held.day) == ("ha-freeze", "today")
+    quiet, kept = plan(
+        [], tracked, there, triggers, source=spc_outlook.SOURCE, now=AFTER_MIDNIGHT, today=THE_6TH
+    )
+    assert quiet == [] and kept == there
+
+
+@pytest.mark.anyio
+async def test_a_saved_start_for_a_day_the_trigger_lost_is_not_sent_again_with_its_end(
+    tmp_path: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings_of(tmp_path, ENHANCED)
+    before = categorical.poller_for(tmp_path, categorical.Spc(categorical.files()), target)
+    await before.poll_once()
+    await before.aclose()
+    # As saved when a try was under way: the start may have reached the receiver.
+    state = tmp_path / before.state_file
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    (queued,) = saved["outbox"]
+    assert (queued["transition"], queued["day"]) == ("started", "tomorrow")
+    queued["in_flight"], queued["attempts"] = True, 1
+    state.write_text(json.dumps(saved), encoding="utf-8")
+    # While stormhook is stopped, the trigger loses its condition for tomorrow.
+    settings_of(tmp_path, ENHANCED.partition("[[triggers.or]]")[0].replace("tomorrow", "today"))
+    later = {
+        1: categorical.cake("ENH", issue="202612060600"),
+        2: categorical.cake("TSTM", issue="202612060600", expire="202612081200"),
+        3: categorical.cake("TSTM", issue="202612060600", expire="202612091200"),
+    }
+    again = categorical.poller_for(
+        tmp_path, categorical.Spc(later), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    # The period ended for the trigger and started anew under today. The old start is
+    # of the day the trigger left, so it is not sent a second time before that end.
+    assert [(b["transition"], b["item"].get("end_reason")) for b in target.bodies] == [
+        ("ended", "trigger_changed"),
+        ("started", None),
+    ]
+    assert "no longer watches the categorical outlook for tomorrow" in caplog.text
 
 
 @pytest.mark.anyio

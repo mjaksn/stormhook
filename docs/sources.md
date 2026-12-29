@@ -371,9 +371,12 @@ trigger added or enabled after midnight does not start a period that is no longe
 day.
 
 A trigger with more conditions under `or` can ask for one level tomorrow and another
-today. A period starts under a condition on its day, and from then on only that day's
+today. A period starts under a condition on its day, and from then on that day's
 conditions decide. So a period that started as today's, at the level asked of today, ends
-when it is lowered below that level, though less is asked of tomorrow.
+when it is lowered below that level, though less is asked of tomorrow. One case moves a
+period to another day's conditions: started as tomorrow's, it becomes today's at
+midnight, and if it is then lowered below what tomorrow asked but still meets what today
+asks, it goes on with an `updated` and is held to today's condition from then.
 
 ## 5. SPC probabilities
 
@@ -403,7 +406,7 @@ flowchart TD
     QH --> Q11
     Q11 --> Q12["listed for Sender.settle: every period not over,<br/>except a hazard unread this poll, so a start saved<br/>before a restart waits until its files are read again"]
     Q12 --> QT[["delivery.plan: chart 7"]]
-    QT --> QM{"probability trigger matches? By any one of its conditions:<br/>its hazard; percent at or above at_least_percent;<br/>with require_conditional_intensity, CIG1 or higher;<br/>day today or tomorrow, checked only to start;<br/>once started, only the hazard's conditions<br/>of the day it started under decide"}
+    QT --> QM{"probability trigger matches? By any one of its conditions:<br/>its hazard; percent at or above at_least_percent;<br/>with require_conditional_intensity, CIG1 or higher;<br/>day today or tomorrow, checked only to start;<br/>once started, the hazard's conditions<br/>of the day it started under decide, and once it meets<br/>none of them, those of the day it is by then"}
     QM -->|"first matches"| QS["started"]
     QM -->|"percent or group changed, still matches"| QU["updated"]
     QM -->|"a later issue drops it below"| QE["ended, forecast_changed"]
