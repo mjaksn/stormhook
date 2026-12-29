@@ -545,7 +545,7 @@ flowchart TD
     P10 -->|"started or updated,<br/>started by this trigger"| P15{"still matches, judged as started<br/>(an outlook by the conditions of the day<br/>it is held under, whichever day it is by now)?"}
     P15 -->|"yes, same target, day and unit"| P16["updated, if it reports updated<br/>(a forecast only when its whole degree changed)"]
     P15 -->|"yes, but moved: another target, no condition left<br/>for an outlook's day, a forecast's unit"| RESTART["ended, trigger_changed at the old target,<br/>then start again if it matches there<br/>(the day is checked again only for a new day)"]
-    P15 -->|"no, but an outlook period that meets a condition<br/>for the day it is now, at the same target"| P15K["held to that day from now:<br/>updated, if it changed and the trigger reports updated"]
+    P15 -->|"no, but an outlook period that meets a condition<br/>for the day it is now"| P15K["held to that day from now: updated, if it changed<br/>and the trigger reports updated. Pointed at another target<br/>as well: ended, trigger_changed at the old one<br/>and started at the new one, in the same poll"]
     P15 -->|"no, and no such condition"| P17{"a forecast, outlook or discussion, trigger not moved,<br/>and the trigger as it is matched the version before?"}
     P17 -->|yes| P18["ended, forecast_changed:<br/>the item's own end for this trigger"]
     P17 -->|"no: its events, a threshold or its conditions were edited,<br/>or an alert was updated into another event"| P19["ended, trigger_changed"]

@@ -39,7 +39,7 @@ binary sensor (`stormhook/sensors.py` says what, `stormhook/mqtt.py` how), and
 `/health` says whether it is connected.
 In the Home Assistant app, Home Assistant shows a persistent notification while a source
 is stale, and when an automation is not confirmed to have run
-(`stormhook/notifications.py`); `/health` says whether Home Assistant took the last one.
+(`stormhook/notifications.py`); `/health` says whether Home Assistant takes them.
 While an enabled trigger reads the NWS forecast, it also looks the point up in `/points`
 and polls its gridpoint forecast every 15 minutes with `If-Modified-Since`
 (`stormhook/forecast_poller.py`), tracks each daily low and high
@@ -500,11 +500,17 @@ Two collisions to keep straight:
   title is "Stormhook Issue". Home Assistant shows a message as Markdown, so it is
   escaped. What Home Assistant does not take is tried again 30 seconds later, logged once
   by status or error type, and shown on the status page and in `/health` as
-  `home_assistant_reached`, which changes neither the status nor the failure email. No
-  poll or delivery waits for it, and a fault in it never ends polling. The token is
-  never logged. Notifications about automations wait in memory, so a restart drops those
-  not yet made, with a log line. Without the token there are none, and everything else
-  works.
+  `home_assistant_reached`, which changes neither the status nor the failure email. That
+  is null until a notification has been tried, false once Home Assistant has not taken
+  one or while the notifier's own rounds fail, and true once it takes one again. A
+  notification that cannot be made at all is logged, each one, and given up, so it holds
+  up no other; a dismissal that cannot be made is tried again. No poll or delivery waits
+  for any of it, and a fault in it never ends polling. The token is never logged.
+  Notifications about automations wait in memory, so a restart drops those not yet made,
+  with a log line. With no location or contact address nothing is polled, and a notifier
+  of the application's own dismisses what Home Assistant still shows about a source.
+  Without the token there are no notifications: the log says so at each start, the
+  status page says so, no page promises one, and everything else works.
 - **Saved secrets are write-only in the UI, but for a target's Webhook ID.** A target URL
   shows masked (scheme, host, port and the last four characters of the webhook id) and the
   SMTP and MQTT passwords not at all. The owner has to be able to paste a Webhook ID into
@@ -611,9 +617,11 @@ too: log their type, never their text.
 - The service listens on port 5002, which the app's `ingress_port` names.
 - Every log line starts with its time and that time's offset from UTC, stormhook's own
   lines and uvicorn's alike (`stormhook/logs.py`). Home Assistant's log viewer shows the
-  lines as they are and adds no time. That module loads uvicorn only inside the function
-  that needs it, because the step that gets `/data` ready runs as root and must load none
-  of the server.
+  lines as they are and adds no time. The line stormhook ends with an error on goes
+  through the log too (`logs.stop`), not as text to `sys.exit`, which has no time. Only
+  `--test-email` answers a person at a terminal, and does that plainly. That module
+  loads uvicorn only inside the function that needs it, because the step that gets
+  `/data` ready runs as root and must load none of the server.
 - Every subpackage must be named in `packages` under `[tool.setuptools]` in
   `pyproject.toml`. The editable install the tests use finds one that is missing, so
   every test passes; only the image, built from a real wheel, fails to start.

@@ -341,7 +341,7 @@ flowchart TD
   HM -->|yes| HN["also mqtt_connected, true while the sensors are being published"]
   HM -->|no| HH
   HN --> HH{"the Home Assistant app, with its token?"}
-  HH -->|yes| HI(["also home_assistant_reached, false once Home Assistant<br/>has not taken a notification, or one could not be made,<br/>until it takes one again"])
+  HH -->|yes| HI(["also home_assistant_reached: null until a notification was tried,<br/>false once Home Assistant has not taken one or while<br/>the notifier itself fails, true once it takes one again"])
   HH -->|no| HG(["answered"])
   DK["The app's HEALTHCHECK does not call this: it asks only whether the port answers.<br/>So a 503 here restarts nothing. Only the exit after<br/>'polling stopped' can bring a restart (chart 1)"]
 ```
@@ -363,7 +363,8 @@ flowchart TD
   D3 -->|yes| D5
   D4 --> D5
   D1 -->|no| D5{"service?"}
-  D5 -->|"None"| DX
+  D5 -->|"None"| D5N["the application's own notifier, if Home Assistant gave a token:<br/>cancelled, awaited and closed"]
+  D5N --> DX
   D5 -->|yes| D6["shutting_down = true, so the polling task's end is not taken<br/>for a failure; cancel it (already done if polling stopped) and wait"]
   D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer, the publisher<br/>and the notifier cancelled and awaited"]
   D7 --> D8["each source: its staleness timer cancelled; its lanes cancelled<br/>mid-request or mid-wait; its poll cancelled where it is,<br/>mid-fetch or mid-sleep. A state file write already on its thread<br/>runs to the end, and is atomic"]

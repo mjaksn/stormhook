@@ -667,9 +667,10 @@ all; one alone is refused at start, since it would skip the login without saying
   there. Neither changes its status: the service itself is still working. If email is
   set up it also counts, in `failed_emails`, the failure emails that could not be sent
   after their retries, which does not change the status either. Where the app has
-  Home Assistant's token, `home_assistant_reached` is false once Home Assistant has not
-  taken a notification, or one could not be made, until it takes one again. That does
-  not change the status either.
+  Home Assistant's token, `home_assistant_reached` is null until a notification has been
+  tried, false once Home Assistant has not taken one, or while the notifier itself
+  fails, and true once it takes one again. That does not change the status either. It
+  is there with nothing polled as well, for the dismissals made then.
 
 ## The MQTT sensors
 

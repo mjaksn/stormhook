@@ -156,8 +156,9 @@ class Delivery(BaseModel):
     trigger_name: str = ""
     # For an outlook, the day of the condition the period started under, so a start
     # saved before the trigger lost its last condition for that day is not sent. The
-    # sender goes by the day the period is held under now, where that has moved. Left
-    # out for other sources, and absent from deliveries saved before it was kept.
+    # sender goes by the day the period is held under now, where that has moved and no
+    # end of the period is queued behind this delivery. Left out for other sources,
+    # and absent from deliveries saved before it was kept.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
     in_flight: bool = False
