@@ -33,10 +33,8 @@ from stormhook.home_assistant import main as prepare
 from stormhook.mqtt import Publisher
 from stormhook.service import Service
 from stormhook.storage import write_atomic
-from stormhook.ui import SetupState, UiContext, auth
+from stormhook.ui import UiContext, csrf
 
-CODE = "12345-67890"
-PASSWORD = "a long enough password"
 # Made up, in the shape of the path Home Assistant shows an app under.
 PREFIX = "/api/hassio_ingress/made-up_token"
 TOKEN = "made-up-supervisor-token"
@@ -54,7 +52,6 @@ PAGES = (
     "/triggers/new",
     "/triggers/tornado/edit",
     "/history",
-    "/account",
     "/no-such-page",
     "/static/no-such-file.js",
 )
@@ -102,9 +99,8 @@ def data_dir(tmp_path: Path) -> Path:
 def ui_for(data_dir: Path) -> UiContext:
     return UiContext(
         data_dir=data_dir,
-        key=auth.session_key(b"k" * 32),
+        home_assistant=HomeAssistant(None, address=OWN_ADDRESS),
         restart=lambda: None,
-        setup=SetupState(CODE),
         boot="first",
     )
 
@@ -115,16 +111,6 @@ def csrf_of(response: httpx2.Response) -> str:
     return found.group(1)
 
 
-def alone(ui: UiContext) -> httpx2.AsyncClient:
-    """Return a client of the UI as the container serves it, at the root."""
-    return httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=create_app(None, ui=ui)),
-        base_url="http://stormhook.test",
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-
 def addresses(response: httpx2.Response) -> Iterator[str]:
     """Yield each address on the page that is stormhook's own."""
     found = ADDRESS.findall(response.text)
@@ -133,20 +119,6 @@ def addresses(response: httpx2.Response) -> Iterator[str]:
 
 
 # Pages at the root, and under a path
-
-
-@pytest.mark.anyio
-async def test_every_address_on_the_containers_pages_is_at_the_root(data_dir: Path) -> None:
-    async with alone(ui_for(data_dir)) as client:
-        token = csrf_of(await client.get("/setup"))
-        response = await client.post(
-            "/setup", data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD}
-        )
-        assert (response.status_code, response.headers["location"]) == (303, "/")
-        for path in PAGES:
-            for address in addresses(await client.get(path)):
-                assert re.match(r"/(?!static/static|api)", address), (path, address)
-        assert {cookie.path for cookie in client.cookies.jar} == {"/"}
 
 
 def test_no_page_or_script_has_an_address_of_its_own() -> None:
@@ -273,20 +245,18 @@ async def test_a_page_that_is_not_there_leads_back_to_the_app(app_ui: UiContext)
 
 @pytest.mark.anyio
 async def test_the_cookie_is_the_apps_own(app_ui: UiContext) -> None:
-    # Home Assistant and its other apps share one address, and so its cookies, and a
-    # stormhook in Docker on the same machine sends its own for the whole of it.
+    # Home Assistant and its other apps share one address, and so its cookies. The
+    # token's goes only with the path the app is shown under.
     async with through(app_ui) as client:
-        client.cookies.set(auth.CSRF_COOKIE, "the-containers", domain="homeassistant.test")
         token = csrf_of(await client.get("/settings"))
-        assert token != "the-containers"
         paths = {cookie.name: cookie.path for cookie in client.cookies.jar}
-        assert paths == {auth.CSRF_COOKIE: "/", auth.APP_CSRF_COOKIE: PREFIX}
+        assert paths == {csrf.COOKIE: PREFIX}
         response = await client.post("/settings/location", data={"csrf": token})
         assert response.status_code == 200
 
 
 @pytest.mark.anyio
-async def test_the_password_pages_are_gone_inside_home_assistant(app_ui: UiContext) -> None:
+async def test_there_are_no_password_pages(app_ui: UiContext) -> None:
     async with through(app_ui) as client:
         page = await client.get("/")
         assert "Sign out" not in page.text
@@ -376,17 +346,11 @@ async def test_a_path_that_is_not_one_is_ignored(app_ui: UiContext, prefix: str 
 
 
 @pytest.mark.anyio
-async def test_home_assistant_may_show_the_pages_in_its_frame(
-    app_ui: UiContext, data_dir: Path
-) -> None:
+async def test_home_assistant_may_show_the_pages_in_its_frame(app_ui: UiContext) -> None:
     async with through(app_ui) as client:
         headers = (await client.get("/")).headers
         assert "frame-ancestors 'self'" in headers["content-security-policy"]
         assert headers["x-frame-options"] == "SAMEORIGIN"
-    async with alone(ui_for(data_dir)) as client:
-        headers = (await client.get("/setup")).headers
-        assert "frame-ancestors 'none'" in headers["content-security-policy"]
-        assert headers["x-frame-options"] == "DENY"
 
 
 @pytest.mark.anyio
@@ -639,18 +603,6 @@ async def test_the_broker_is_not_asked_for_without_the_forms_token(
         await client.get("/settings")
         assert (await client.post("/settings/mqtt/home-assistant", data={})).status_code == 403
     assert supervisor.requests == []
-
-
-@pytest.mark.anyio
-async def test_the_container_has_no_broker_to_ask_for(data_dir: Path) -> None:
-    async with alone(ui_for(data_dir)) as client:
-        token = csrf_of(await client.get("/setup"))
-        await client.post(
-            "/setup", data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD}
-        )
-        assert "Use Home Assistant's broker" not in (await client.get("/settings")).text
-        response = await client.post("/settings/mqtt/home-assistant", data={"csrf": token})
-        assert response.status_code == 404
 
 
 # The address callbacks come back to

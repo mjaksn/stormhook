@@ -1,11 +1,11 @@
-"""stormhook as a Home Assistant app: what is different there, and only there.
+"""stormhook as a Home Assistant app: what it takes from Home Assistant.
 
 Home Assistant shows an app's pages itself, to people it has signed in, and passes each
 request on through one proxy at a fixed address, saying which groups the person is in.
-So the settings pages have no password in the app. They answer to that proxy alone,
-wherever a request says it is from, and only for an administrator
-(:class:`OnlyHomeAssistant`). The health check and the callbacks answer everyone on
-Home Assistant's internal network, as they do everyone who can reach the container.
+So the settings pages have no password. They answer to that proxy alone, wherever a
+request says it is from, and only for an administrator (:class:`OnlyHomeAssistant`).
+The health check and the callbacks answer everyone on Home Assistant's internal
+network.
 
 The app asks the Supervisor for its MQTT broker and that broker's login, and only when
 somebody presses the button for it. It also has Home Assistant show a notification while

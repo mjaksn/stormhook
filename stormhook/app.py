@@ -173,7 +173,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
         # That redirect would leave out the path Home Assistant shows the app under.
-        redirect_slashes=ui is None or ui.home_assistant is None,
+        redirect_slashes=ui is None,
     )
     app.state.polling = None
     if ui is not None:

@@ -373,7 +373,6 @@ def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None
     assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
-    assert ui.setup.code is None
     assert "setup code" not in caplog.text
     assert "made-up-supervisor-token" not in caplog.text
     # Which address a request comes from is what keeps the pages private, so uvicorn
@@ -417,13 +416,17 @@ def test_only_the_home_assistant_app_makes_notifications_there(tmp_path: Path) -
     assert outside is not None and outside.notifier is None
 
 
-def test_anywhere_else_there_is_a_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+def test_the_apps_flag_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The app's start script passes --home-assistant. Without it the pages are Home
+    # Assistant's alone all the same, since they have no login of their own.
+    monkeypatch.setattr("socket.gethostname", lambda: "a1b2c3d4-stormhook")
     seen = _serve_once(tmp_path, monkeypatch)
     ui = seen["ui"]
     assert isinstance(ui, UiContext)
-    assert ui.home_assistant is None
-    assert ui.setup.code is not None
+    assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
+    server = seen["server"]
+    assert isinstance(server, uvicorn.Config)
+    assert server.proxy_headers is False
 
 
 def test_the_app_runs_without_its_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

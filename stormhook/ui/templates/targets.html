@@ -2,7 +2,7 @@
 {% block title %}Targets{% endblock %}
 {% from "_url_hint.html" import url_box with context %}
 {% block main %}
-{% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+{% set example = "http://homeassistant:8123/api/webhook/your-webhook-id" %}
 {% set adding = form is defined and form and not form.existing %}
 <h1>Targets</h1>
 <p class="intro">A target is where a trigger sends its news: the webhook of an automation, usually in Home Assistant. Several triggers can share one target.</p>
@@ -64,26 +64,14 @@
   <div class="actions">
     {% for name, label in [("stormhook_phone", "Phone alerts"), ("stormhook_actions", "Your own actions")] %}
     {% set query = "blueprint_url=https%3A%2F%2Fgithub.com%2Fmjaksn%2Fstormhook%2Fblob%2Fmain%2Fblueprints%2F" ~ name ~ ".yaml" %}
-    {% if in_app %}
     <a class="button secondary" target="_top" href="/_my_redirect/blueprint_import?{{ query }}">Import "{{ label }}"</a>
-    {% else %}
-    <a class="button secondary" target="_blank" rel="noreferrer noopener" href="https://my.home-assistant.io/redirect/blueprint_import/?{{ query }}">Import "{{ label }}"</a>
-    {% endif %}
     {% endfor %}
-    {% if in_app %}
     <a class="button secondary" target="_top" href="/_my_redirect/blueprints">Open Blueprints</a>
-    {% else %}
-    <a class="button secondary" target="_blank" rel="noreferrer noopener" href="https://my.home-assistant.io/redirect/blueprints/">Open Blueprints</a>
-    {% endif %}
   </div>
 </section>
 <details>
   <summary>When Home Assistant answers and nothing runs</summary>
-  {% if in_app %}
   <p class="hint">From this app Home Assistant is at <code>http://homeassistant:8123</code>, whatever address you use yourself. If Home Assistant itself serves https on that port, use its usual https address instead. The automation's webhook trigger can keep <code>local_only: true</code>, unless Home Assistant's own log then says that it received a remote request for a local webhook: it answers such a call as if it had worked and runs nothing, until that trigger has <code>local_only: false</code>.</p>
-  {% else %}
-  <p class="hint">If stormhook's requests reach Home Assistant from an address that is not a private one, such as a Tailscale address, the automation's webhook trigger needs <code>local_only: false</code>, or Home Assistant answers every call as if it had worked and runs nothing.</p>
-  {% endif %}
 </details>
 <script src="{{ root }}/static/copy.js" defer></script>
 <script src="{{ root }}/static/dialog.js" defer></script>

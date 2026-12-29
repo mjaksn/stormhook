@@ -1,16 +1,15 @@
 """The UI's pages.
 
-Every page but the first-time setup and the login needs a session, except in the Home
-Assistant app, where Home Assistant has signed people in already. Every form that
-changes anything carries a CSRF token, checked against its cookie, and is refused if
-the browser says it came from another site. The pages read the configuration from
-disk on each request, so what they show is what is saved.
+Home Assistant has signed people in already, and nobody but an administrator of it gets
+this far (:class:`stormhook.home_assistant.OnlyHomeAssistant`). Every form that changes
+anything carries a CSRF token, checked against its cookie, and is refused if the browser
+says it came from another site. The pages read the configuration from disk on each
+request, so what they show is what is saved.
 """
 
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, tzinfo
@@ -29,70 +28,39 @@ from stormhook import __version__, config, mqtt
 from stormhook.config import Settings, Target
 from stormhook.history import History
 from stormhook.home_assistant import SHOWN_UNDER, BrokerUnknownError
-from stormhook.ui import UiContext, auth, events, forms
+from stormhook.ui import UiContext, csrf, events, forms
 from stormhook.ui.latest import latest_line, local_time
 
 log = logging.getLogger("stormhook.ui")
 
 router = APIRouter(include_in_schema=False)
-# The setup page, the login and the password page: everywhere but in the Home Assistant app.
-password_router = APIRouter(include_in_schema=False)
-# What there is only in that app.
-app_router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 # How long after a save's answer the server stops to start again.
 RESTART_DELAY_SECONDS = 1.0
 # The largest form any page posts is a few kilobytes. Anything bigger is refused before
-# it is read, as the callback endpoint does, since the login and setup forms take
-# posts from anyone who can reach the port.
+# it is read, as the callback endpoint does.
 FORM_LIMIT = 64 * 1024
 FORM_FIELDS = 200
 
-# Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser posts
-# every form with Origin: null, even to the page's own site, and _same_origin refuses
-# that. same-origin still keeps the UI's addresses from every other site.
+# Home Assistant shows the pages in a frame of its own, at the same address, so that
+# site may frame them and no other. Referrer-Policy keeps the UI's addresses from every
+# other site.
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
-        "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        "connect-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
-    "X-Frame-Options": "DENY",
-    "Cache-Control": "no-store",
-}
-# Home Assistant shows the pages in a frame of its own, at the same address.
-FRAMED_HEADERS = SECURITY_HEADERS | {
-    "Content-Security-Policy": SECURITY_HEADERS["Content-Security-Policy"].replace(
-        "frame-ancestors 'none'", "frame-ancestors 'self'"
-    ),
     "X-Frame-Options": "SAMEORIGIN",
+    "Cache-Control": "no-store",
 }
 
 
 def _ui(request: Request) -> UiContext:
     ui: UiContext = request.app.state.ui
     return ui
-
-
-def _who(request: Request) -> str:
-    """Name the address a try came from: an IPv6 host by its /64, which it may fill."""
-    host = request.client.host if request.client else "unknown"
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return host
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is None:
-        return str(ipaddress.ip_network(f"{address}/64", strict=False))
-    return host
-
-
-async def _password_matches(ui: UiContext, password: str, stored: str) -> bool:
-    # scrypt takes a tenth of a second and 16 MiB; off the event loop, so polling goes
-    # on, and two at a time, so a burst of tries cannot fill the Pi's memory.
-    async with ui.checking:
-        return await asyncio.to_thread(auth.check_password, password, stored)
 
 
 async def _load(request: Request) -> Settings:
@@ -110,47 +78,21 @@ async def _load(request: Request) -> Settings:
         raise HTTPException(500, f"The configuration cannot be read: {e}") from None
 
 
-def _password_hash(settings: Settings) -> str | None:
-    login = settings.secrets.ui
-    return None if login is None else login.password_hash.get_secret_value()
-
-
-def _signed_in(request: Request, settings: Settings) -> bool:
-    if _ui(request).home_assistant is not None:
-        # Home Assistant did that, and nobody but an administrator of it gets this far.
-        return True
-    stored = _password_hash(settings)
-    value = request.cookies.get(auth.SESSION_COOKIE)
-    return (
-        stored is not None
-        and value is not None
-        and auth.check_session(_ui(request).key, stored, value)
-    )
-
-
 def _secure(request: Request) -> bool:
-    # Never so in the Home Assistant app, whose proxy asks over http. Home Assistant is
+    # Never so behind Home Assistant's proxy, which asks over http. Home Assistant is
     # often opened at one name both ways, and over http a browser would neither send a
     # Secure cookie nor let it be replaced, so no form could be saved there.
     return request.url.scheme == "https"
 
 
-def _headers(request: Request) -> dict[str, str]:
-    return SECURITY_HEADERS if _ui(request).home_assistant is None else FRAMED_HEADERS
-
-
 def _root(request: Request) -> str:
     """Return the path the UI is served under, which starts every address on a page.
 
-    It is empty but in the Home Assistant app. ASGI's own ``root_path`` does not tell: for
-    a file under /static it is that of the static files.
+    Home Assistant's proxy names it. ASGI's own ``root_path`` does not tell: for a file
+    under /static it is that of the static files.
     """
     root: str = request.scope.get(SHOWN_UNDER, "")
     return root
-
-
-def _csrf_cookie(request: Request) -> str:
-    return auth.CSRF_COOKIE if _ui(request).home_assistant is None else auth.APP_CSRF_COOKIE
 
 
 def _page(
@@ -161,42 +103,34 @@ def _page(
     status: int = 200,
 ) -> HTMLResponse:
     """Render a page, with a CSRF token for its forms and the UI's security headers."""
-    csrf = request.cookies.get(_csrf_cookie(request)) or auth.new_csrf_token()
+    token = request.cookies.get(csrf.COOKIE) or csrf.new_token()
     response = templates.TemplateResponse(
         request,
         name,
         {
-            "csrf": csrf,
+            "csrf": token,
             "version": __version__,
             "root": _root(request),
-            "in_app": _ui(request).home_assistant is not None,
             **(context or {}),
         },
         status_code=status,
     )
     response.set_cookie(
-        _csrf_cookie(request),
-        csrf,
+        csrf.COOKIE,
+        token,
         path=_root(request) or "/",
         httponly=True,
         samesite="strict",
         secure=_secure(request),
     )
-    response.headers.update(_headers(request))
+    response.headers.update(SECURITY_HEADERS)
     return response
 
 
 def _redirect(request: Request, to: str) -> RedirectResponse:
     response = RedirectResponse(_root(request) + to, status_code=303)
-    response.headers.update(_headers(request))
+    response.headers.update(SECURITY_HEADERS)
     return response
-
-
-def _gate(request: Request, settings: Settings) -> RedirectResponse | None:
-    """Send someone not signed in to the setup page or the login, or let them through."""
-    if _signed_in(request, settings):
-        return None
-    return _redirect(request, "/setup" if _password_hash(settings) is None else "/login")
 
 
 def _same_origin(request: Request) -> bool:
@@ -206,15 +140,14 @@ def _same_origin(request: Request) -> bool:
     origin = request.headers.get("origin")
     if origin is None:
         return True
-    hosts = [request.headers.get("host")]
-    if _ui(request).home_assistant is not None:
-        # Home Assistant puts no-referrer on every page it passes on, whatever the page
-        # says itself, so a browser there posts each form with Origin: null. Then the
-        # form's token is what tells, as where the browser itself vouches for the form.
-        if origin == "null" or site == "same-origin":
-            return True
-        # The name a proxy in front of Home Assistant was asked by. No form can set it.
-        hosts.append(request.headers.get("x-forwarded-host"))
+    # Home Assistant puts no-referrer on every page it passes on, whatever the page
+    # says itself, so a browser posts each form with Origin: null. Then the form's
+    # token is what tells, as where the browser itself vouches for the form.
+    if origin == "null" or site == "same-origin":
+        return True
+    # The second is the name a proxy in front of Home Assistant was asked by. No form
+    # can set it.
+    hosts = [request.headers.get("host"), request.headers.get("x-forwarded-host")]
     try:
         return urlsplit(origin).netloc in hosts
     except ValueError:
@@ -253,14 +186,9 @@ async def _form(request: Request) -> dict[str, Any]:
     # The one field with several values: a line for each ticked box, then the text box.
     if picked := [v for v in form.getlist("events") if isinstance(v, str)]:
         data["events"] = "\n".join(picked)
-    if not auth.csrf_matches(request.cookies.get(_csrf_cookie(request)), data.get("csrf")):
+    if not csrf.matches(request.cookies.get(csrf.COOKIE), data.get("csrf")):
         raise HTTPException(403, "This form has expired. Go back, reload the page and try again.")
     return data
-
-
-def _signed_in_or_403(request: Request, settings: Settings) -> None:
-    if not _signed_in(request, settings):
-        raise HTTPException(403, "Sign in first.")
 
 
 async def _save(request: Request, settings: Settings, *, restart: bool = True) -> HTMLResponse:
@@ -296,133 +224,13 @@ async def error_page(request: Request, exc: Exception) -> Response:
     return _page(request, "error.html", {"message": message}, status=exc.status_code)
 
 
-# Pages anyone may see
+# Pages
 
 
 @router.get("/ui/boot")
 async def boot(request: Request) -> JSONResponse:
     """Name this start, so a page waiting for a restart can tell it happened."""
     return JSONResponse({"boot": _ui(request).boot}, headers={"Cache-Control": "no-store"})
-
-
-@password_router.get("/setup", response_class=HTMLResponse)
-async def setup_page(request: Request) -> Response:
-    """Set the first password, with the setup code from the log."""
-    settings = await _load(request)
-    if _password_hash(settings) is not None:
-        return _redirect(request, "/login")
-    return _page(request, "setup.html", {"problem": None})
-
-
-@password_router.post("/setup", response_class=HTMLResponse)
-async def setup_submit(request: Request) -> Response:
-    """Check the setup code, set the password and sign in."""
-    form = await _form(request)
-    ui = _ui(request)
-    who = _who(request)
-    async with ui.saving:
-        # Inside the lock, so tries waiting on it are held back once earlier ones fail.
-        if (wait := ui.throttle.wait(who)) > 0:
-            return _page(request, "setup.html", {"problem": _wait_message(wait)}, status=429)
-        settings = await _load(request)
-        if _password_hash(settings) is not None:
-            return _redirect(request, "/login")
-        code = ui.setup.code
-        if code is None or not auth.setup_code_matches(code, form.get("code", "")):
-            ui.throttle.failed(who)
-            log.warning("A wrong UI setup code was entered")
-            return _page(
-                request,
-                "setup.html",
-                {"problem": "That is not the setup code. It is in stormhook's log."},
-                status=400,
-            )
-        password, again = form.get("password", ""), form.get("again", "")
-        if problem := auth.password_problem(password, again):
-            return _page(request, "setup.html", {"problem": problem}, status=400)
-        stored = await asyncio.to_thread(auth.hash_password, password)
-        new = settings.secrets.model_copy(
-            update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]
-        )
-        try:
-            await asyncio.to_thread(config.save, ui.data_dir, Settings(settings.config, new))
-        except OSError as e:
-            log.error("Could not save the UI password (%s)", type(e).__name__)
-            return _page(
-                request,
-                "setup.html",
-                {"problem": f"The password could not be saved ({type(e).__name__})."},
-                status=500,
-            )
-        ui.setup.code = None
-        ui.throttle.succeeded(who)
-    log.info("The UI password was set")
-    return _signed_in_response(request, stored, "/")
-
-
-def _signed_in_response(request: Request, stored: str, to: str) -> RedirectResponse:
-    response = _redirect(request, to)
-    response.set_cookie(
-        auth.SESSION_COOKIE,
-        auth.make_session(_ui(request).key, stored),
-        max_age=auth.SESSION_SECONDS,
-        path=_root(request) or "/",
-        httponly=True,
-        samesite="strict",
-        secure=_secure(request),
-    )
-    return response
-
-
-def _wait_message(seconds: int) -> str:
-    return f"Too many wrong tries. Wait {seconds} second{'s' if seconds != 1 else ''} first."
-
-
-@password_router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request) -> Response:
-    """Sign in."""
-    settings = await _load(request)
-    if _password_hash(settings) is None:
-        return _redirect(request, "/setup")
-    if _signed_in(request, settings):
-        return _redirect(request, "/")
-    return _page(request, "login.html", {"problem": None})
-
-
-@password_router.post("/login", response_class=HTMLResponse)
-async def login_submit(request: Request) -> Response:
-    """Check the password and sign in."""
-    form = await _form(request)
-    ui = _ui(request)
-    who = _who(request)
-    # Read before the wait is looked at: nothing is awaited between that and counting
-    # the try, or tries sent together would all get past the wait before one counted.
-    settings = await _load(request)
-    if (wait := ui.throttle.wait(who)) > 0:
-        return _page(request, "login.html", {"problem": _wait_message(wait)}, status=429)
-    stored = _password_hash(settings)
-    if stored is None:
-        return _redirect(request, "/setup")
-    # Counted before the check, so tries sent together are held back as they come.
-    ui.throttle.failed(who)
-    ok = await _password_matches(ui, form.get("password", ""), stored)
-    if not ok:
-        log.warning("A wrong UI password was entered")
-        return _page(request, "login.html", {"problem": "That password is not right."}, status=400)
-    ui.throttle.succeeded(who)
-    return _signed_in_response(request, stored, "/")
-
-
-@password_router.post("/logout")
-async def logout(request: Request) -> Response:
-    """Sign out."""
-    await _form(request)
-    response = _redirect(request, "/login")
-    response.delete_cookie(auth.SESSION_COOKIE, path=_root(request) or "/")
-    return response
-
-
-# Pages behind the login
 
 
 def _zone(ui: UiContext) -> tzinfo | None:
@@ -491,8 +299,6 @@ def _first_steps(settings: Settings, history: History) -> dict[str, bool]:
 async def status_page(request: Request) -> Response:
     """Whether stormhook is polling, each source's last good read, and what is missing."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     ui = _ui(request)
     service = ui.service
     counts: dict[str, int] = {}
@@ -534,8 +340,6 @@ async def status_page(request: Request) -> Response:
 async def status_sources(request: Request) -> Response:
     """Show the sources table alone, which the status page reloads in place."""
     settings = await _load(request)
-    if not _signed_in(request, settings):
-        return Response(status_code=403)
     return _page(
         request,
         "_sources.html",
@@ -546,8 +350,6 @@ async def status_sources(request: Request) -> Response:
 @router.get("/status/sources/{source}/data", response_class=HTMLResponse)
 async def status_source_data(request: Request, source: str) -> Response:
     """Show the text of one source's last good read, as its poller kept it, for the dialog."""
-    settings = await _load(request)
-    _signed_in_or_403(request, settings)
     ui = _ui(request)
     found = None
     if ui.service is not None:
@@ -586,8 +388,6 @@ def _settings_context(settings: Settings, problems: list[str] | None = None) -> 
 async def settings_page(request: Request, open: str = "") -> Response:
     """Location, contact, failure email, MQTT sensors, callbacks, units and staleness limits."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     context = _settings_context(settings)
     # A link from another page opens the section it is about.
     context["opened"].add(open)
@@ -613,7 +413,6 @@ async def _change(
         form = await _form(request)
     async with _ui(request).saving:
         settings = await _load(request)
-        _signed_in_or_403(request, settings)
         cfg_data = forms.config_data(settings.config)
         sec_data = forms.secrets_data(settings.secrets)
         try:
@@ -800,12 +599,11 @@ async def save_mqtt(request: Request) -> Response:
     return await _change_broker(request, broker, login)
 
 
-@app_router.post("/settings/mqtt/home-assistant", response_class=HTMLResponse)
+@router.post("/settings/mqtt/home-assistant", response_class=HTMLResponse)
 async def use_home_assistants_broker(request: Request) -> Response:
     """Publish the sensors to the broker Home Assistant shares, with the login it gives."""
     form = await _form(request)
     home_assistant = _ui(request).home_assistant
-    assert home_assistant is not None  # these routes are only there with one
     try:
         found, account = await home_assistant.broker()
     except BrokerUnknownError as e:
@@ -833,7 +631,7 @@ async def save_general(request: Request) -> Response:
 
     def change(form: dict[str, Any], data: dict[str, Any]) -> None:
         base = form.get("base_url", "").strip()
-        if not base and home_assistant is not None:
+        if not base:
             base = home_assistant.address
         data["callbacks"] = {
             "timeout_seconds": _number(form.get("timeout_seconds", "")) or 300,
@@ -896,8 +694,6 @@ def _targets_context(settings: Settings, problems: list[str] | None = None) -> d
 async def targets_page(request: Request) -> Response:
     """Show the webhooks triggers can call, with their URLs masked."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     return _page(request, "targets.html", _targets_context(settings))
 
 
@@ -951,7 +747,6 @@ async def show_webhook_id(request: Request, target_id: str) -> Response:
     """
     await _form(request)
     settings = await _load(request)
-    _signed_in_or_403(request, settings)
     url = settings.target_url(target_id)
     found = forms.webhook_id(url) if url else None
     if found is None:
@@ -1006,8 +801,6 @@ def _triggers_context(settings: Settings, problems: list[str] | None = None) -> 
 async def triggers_page(request: Request) -> Response:
     """Every trigger: what it watches, where it reports, and whether it is on."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     return _page(request, "triggers.html", _triggers_context(settings))
 
 
@@ -1096,8 +889,6 @@ DEFAULTS: dict[str, Any] = {
 async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
     """Show a blank trigger of one kind."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     if kind not in forms.KINDS:
         kind = "nws.alerts"
     return _page(request, "trigger.html", _edit_context(settings, kind, DEFAULTS, new=True))
@@ -1107,8 +898,6 @@ async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
 async def edit_trigger(request: Request, trigger_id: str) -> Response:
     """One trigger, to change."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     trigger = next((t for t in settings.config.triggers if t.id == trigger_id), None)
     if trigger is None:
         return _redirect(request, "/triggers")
@@ -1132,7 +921,6 @@ async def save_trigger(request: Request) -> Response:
     new = not form.get("existing")
     async with _ui(request).saving:
         settings = await _load(request)
-        _signed_in_or_403(request, settings)
         data = forms.config_data(settings.config)
         secrets = forms.secrets_data(settings.secrets)
         triggers = data.setdefault("triggers", [])
@@ -1203,69 +991,6 @@ async def delete_trigger(request: Request, trigger_id: str) -> Response:
     return await _change(request, change, page="triggers.html", context=_triggers_context)
 
 
-# Account
-
-
-@password_router.get("/account", response_class=HTMLResponse)
-async def account_page(request: Request) -> Response:
-    """Change the UI password."""
-    settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
-    return _page(request, "account.html", {"nav": "account", "problem": None})
-
-
-@password_router.post("/account", response_class=HTMLResponse)
-async def change_password(request: Request) -> Response:
-    """Check the current password and set a new one, signing every other session out."""
-    form = await _form(request)
-    ui = _ui(request)
-    who = _who(request)
-    async with ui.saving:
-        # Inside the lock, so tries waiting on it are held back once earlier ones fail.
-        # And read before the wait is looked at: a login takes no lock, so a try it
-        # counts during the read must hold this one back too.
-        settings = await _load(request)
-        if (wait := ui.throttle.wait(who)) > 0:
-            return _page(
-                request,
-                "account.html",
-                {"nav": "account", "problem": _wait_message(wait)},
-                status=429,
-            )
-        _signed_in_or_403(request, settings)
-        stored = _password_hash(settings)
-        assert stored is not None  # signed in, so one is set
-        ui.throttle.failed(who)
-        ok = await _password_matches(ui, form.get("current", ""), stored)
-        problem = None
-        if not ok:
-            problem = "The current password is not right."
-        else:
-            ui.throttle.succeeded(who)
-            problem = auth.password_problem(form.get("password", ""), form.get("again", ""))
-        if problem:
-            return _page(
-                request, "account.html", {"nav": "account", "problem": problem}, status=400
-            )
-        stored = await asyncio.to_thread(auth.hash_password, form["password"])
-        new = settings.secrets.model_copy(
-            update={"ui": config.UiLogin(password_hash=stored)}  # type: ignore[arg-type]
-        )
-        try:
-            await asyncio.to_thread(config.save, ui.data_dir, Settings(settings.config, new))
-        except OSError as e:
-            log.error("Could not save the UI password (%s)", type(e).__name__)
-            return _page(
-                request,
-                "account.html",
-                {"nav": "account", "problem": f"Not saved ({type(e).__name__})."},
-                status=500,
-            )
-    log.info("The UI password was changed")
-    return _signed_in_response(request, stored, "/")
-
-
 # Testing a trigger's target
 
 
@@ -1274,7 +999,6 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
     """Send the trigger's payload, made up and flagged as a test, to its target."""
     await _form(request)
     settings = await _load(request)
-    _signed_in_or_403(request, settings)
     trigger = next((t for t in settings.config.triggers if t.id == trigger_id), None)
     if trigger is None:
         raise HTTPException(404, "No such trigger.")
@@ -1294,9 +1018,6 @@ async def test_trigger(request: Request, trigger_id: str) -> Response:
 @router.get("/probes/{probe_id}", response_class=HTMLResponse)
 async def probe_state(request: Request, probe_id: str) -> Response:
     """Where a test stands; the triggers page reloads it in place until it ends."""
-    settings = await _load(request)
-    if not _signed_in(request, settings):
-        return Response(status_code=403)
     probe = _ui(request).probes.get(probe_id)
     if probe is None:
         return _page(request, "_probe.html", {"probe": None})
@@ -1311,7 +1032,6 @@ async def test_email(request: Request) -> Response:
     """Send one test email with the saved settings, as ``stormhook --test-email`` does."""
     await _form(request)
     settings = await _load(request)
-    _signed_in_or_403(request, settings)
     server, account = settings.config.email, settings.secrets.email
     if server is None or account is None:
         return _page(request, "_email_test.html", {"unset": True})
@@ -1326,9 +1046,6 @@ async def test_email(request: Request) -> Response:
 @router.get("/settings/email/test", response_class=HTMLResponse)
 async def email_test_state(request: Request) -> Response:
     """Where the test email stands; the settings page reloads it in place until it ends."""
-    settings = await _load(request)
-    if not _signed_in(request, settings):
-        return Response(status_code=403)
     return _page(request, "_email_test.html", {"test": _ui(request).email_test})
 
 
@@ -1339,8 +1056,6 @@ async def email_test_state(request: Request) -> Response:
 async def history_page(request: Request) -> Response:
     """Show the newest deliveries and tests, and how each went."""
     settings = await _load(request)
-    if (gate := _gate(request, settings)) is not None:
-        return gate
     names = {t.id: t.name for t in settings.config.targets}
     return _page(
         request,

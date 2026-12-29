@@ -149,7 +149,7 @@
     {% endif %}
       <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"{% if not targets %} required{% endif %}></label>
       <p class="hint">Your own words for it, different from every other target's name.</p>
-      {% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+      {% set example = "http://homeassistant:8123/api/webhook/your-webhook-id" %}
       {{ url_box("new-url", "new_target_url", "Target URL", "new-target-url", example, required=not targets, lost=v.new_target_url) }}
     {% if targets %}</details>{% else %}</div>{% endif %}
     <p>Report when it</p>

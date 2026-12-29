@@ -518,7 +518,11 @@ class TargetSecret(_Model):
 
 
 class UiLogin(_Model):
-    """The UI's one login: its password's scrypt hash, as :mod:`stormhook.ui.auth` writes it."""
+    """The password hash of a stormhook that had a login of its own.
+
+    Read so that settings copied from one still load. Nothing uses it, and
+    :func:`stormhook.home_assistant.take_settings` leaves it out.
+    """
 
     password_hash: SecretStr
 

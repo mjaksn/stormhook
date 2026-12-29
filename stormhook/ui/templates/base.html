@@ -19,13 +19,6 @@
       <a href="{{ root }}/targets" {% if nav == "targets" %}aria-current="page"{% endif %}>Targets</a>
       <a href="{{ root }}/history" {% if nav == "history" %}aria-current="page"{% endif %}>History</a>
       <a href="{{ root }}/settings" {% if nav == "settings" %}aria-current="page"{% endif %}>Settings</a>
-      {% if not in_app %}
-      <a href="{{ root }}/account" {% if nav == "account" %}aria-current="page"{% endif %}>Password</a>
-      <form method="post" action="{{ root }}/logout" class="inline">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button type="submit" class="link">Sign out</button>
-      </form>
-      {% endif %}
     </nav>
     {% endif %}
   </header>
