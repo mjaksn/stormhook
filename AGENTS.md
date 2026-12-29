@@ -8,8 +8,14 @@ file. `CLAUDE.md` is a one line pointer to this file and holds nothing of its ow
 
 stormhook watches publicly accessible weather data for one location and, when a
 condition the user has configured is met, sends an HTTP request carrying a JSON payload
-that describes what happened. It is meant to run in Docker on a Raspberry Pi, with Home
-Assistant webhook automations as the usual receiver.
+that describes what happened. It is a Home Assistant app: it runs inside Home Assistant,
+and Home Assistant's webhook automations receive what it sends.
+
+**No other use is intended**, decided on 2026-12-29. The documents describe the app and
+nothing else. The code still serves outside Home Assistant too (the password login and
+its setup code, the image's own entrypoint and health check, the PyPI package), and its
+tests still run. None of that is documented for users, and new work does not have to
+serve it.
 
 **Status: early, released as 0.3.0.** The service runs and answers `GET /health`, with a
 503 while a source it polls is stale (named in `stale_sources`) or while an enabled
@@ -32,6 +38,9 @@ test email** on the settings page (`stormhook/ui/email_test.py`), checks the set
 If an MQTT broker is set, it also publishes each trigger to it as a Home Assistant
 binary sensor (`stormhook/sensors.py` says what, `stormhook/mqtt.py` how), and
 `/health` says whether it is connected.
+In the Home Assistant app, Home Assistant shows a persistent notification while a source
+is stale, and when an automation is not confirmed to have run
+(`stormhook/notifications.py`); `/health` says whether Home Assistant took the last one.
 While an enabled trigger reads the NWS forecast, it also looks the point up in `/points`
 and polls its gridpoint forecast every 15 minutes with `If-Modified-Since`
 (`stormhook/forecast_poller.py`), tracks each daily low and high
@@ -52,11 +61,12 @@ words a Latest line from it and from the items held (`stormhook/ui/latest.py`). 
 keeps the text of that read as `last_bodies`, in memory only. The alerts' and the
 forecast's text is masked as it is taken (`stormhook/masked.py`); the SPC files and
 discussions are national, so they are kept as received. The table's Most Recent Data
-link shows it in a dialog with Copy and Close. No other source is read. `docs/setup.md`
-walks through a Raspberry Pi install with Home Assistant, from the example files in
-`examples/`, which `tests/test_examples.py` keeps loadable, or with the two Home
+link shows it in a dialog with Copy and Close. No other source is read. `home-assistant/DOCS.md`
+is how to install and set up the app. `docs/setup.md` covers what Home Assistant does
+with a request: automations written by hand, callbacks, sensors, and the two Home
 Assistant blueprints in `blueprints/`, whose wording `tests/test_blueprints.py` renders
-from the test payloads. Each blueprint has an optional **Name**: filled in, it is the
+from the test payloads. `examples/` holds an example configuration, which
+`tests/test_examples.py` keeps loadable. Each blueprint has an optional **Name**: filled in, it is the
 title in place of the one made from the weather, and the message says the weather.
 `home-assistant/` makes a Home Assistant app of the published
 image, and `stormhook/home_assistant.py` is what the code does differently there. The
@@ -74,7 +84,7 @@ phone notification, remind anyone of anything or call any other service's API
 directly. Outcomes are decided by whatever receives the request, usually a Home
 Assistant automation, which is where that complexity belongs.
 
-**There are two exceptions, and both are narrow. The first is email about stormhook's
+**There are three exceptions, and each is narrow. The first is email about stormhook's
 own health.** stormhook
 sends email through a user-provided SMTP connection only to report that stormhook
 itself is failing: a callback that did not arrive or reported a failure, a delivery
@@ -95,6 +105,17 @@ sensors have none of. The one message stormhook takes from the broker is a callb
 delivery it is waiting on, which says what the same callback says over HTTP and changes
 nothing else. A request to publish anything else, or to act on any other MQTT message, is
 a request to break this rule; say so.
+
+**The third is a notification in Home Assistant about stormhook's own health**, decided on
+2026-12-29. In the Home Assistant app, stormhook has Home Assistant show a persistent
+notification for what the failure email covers: a source that has gone stale, a delivery
+that could not be made for a trigger that expects a callback, and a callback that did not
+arrive or reported a failure. It dismisses a source's notification once the source is read
+again. It is never a target, no trigger can choose it, and no weather data is ever
+reported by it. These two calls, `persistent_notification.create` and
+`persistent_notification.dismiss`, are the only use stormhook makes of Home Assistant's
+API. A request to call any other action there, or to notify about the weather, is a
+request to break this rule; say so.
 
 A feature that needs stormhook to do anything else is out of scope. Say so rather than
 building it, and suggest how the receiver could do it from the payload instead.
@@ -407,9 +428,10 @@ Two collisions to keep straight:
   of anything a test or an example prints.
 - **Failing quietly is the worst failure.** A source that stops updating looks exactly
   like calm weather, so staleness has to be detected and reported.
-- **It runs on the same Raspberry Pi as readerboard, or one at least as new.** Every
-  runtime dependency must publish wheels for each architecture the image targets; this
-  is the constraint most likely to rule a library out.
+- **It runs as a Home Assistant app, on amd64 and arm64.** The image under it is still
+  built for arm/v7 as well. Every runtime dependency must publish wheels for each
+  architecture the image targets; this is the constraint most likely to rule a library
+  out.
 - **The configuration UI is central to the project, and server-rendered.** FastAPI
   renders Jinja2 pages; htmx adds in-place updates such as a test's live result. htmx
   is one vendored file, checked against the npm registry's integrity value and served
@@ -449,18 +471,38 @@ Two collisions to keep straight:
 - **The app is the published image, started another way.** `home-assistant/Dockerfile`
   adds only a start script, which begins as root because Home Assistant makes `/data` for
   root, hands it to the service's user and gives root up for good. The app asks for
-  no access to Home Assistant's own API, which would be an administrator's: it asks the
-  Supervisor for the MQTT broker, when somebody presses the button for it, and nothing
-  else. Home Assistant means to replace the token it asks with by a socket only root can
-  open, so nothing but that button may ever depend on it. For the same reason the pages do not
-  import a blueprint: a link opens Home Assistant's own page for that, where somebody
-  confirms it. The app's own health check
+  Home Assistant's own API (`homeassistant_api`), which is an administrator's, for one
+  thing: the notifications about its own failures. That was decided on 2026-12-29, and
+  before it the app asked for no such access. It reads nothing there. It also asks the
+  Supervisor for the MQTT broker, when somebody presses the button for it. Home Assistant
+  means to replace the token both use by a socket only root can open, and both would then
+  stop, so nothing else may ever depend on it: no poll, no delivery and no failure email
+  does. The pages still do not import a blueprint: a link opens Home Assistant's own page
+  for that, where somebody confirms it. The app's own health check
   replaces the image's and asks only whether the port answers, since a restart for a stale
   source would lose the failure email that reports it. There has to be one: Home
   Assistant waits for a check to pass before it opens the pages, and takes `HEALTHCHECK
   NONE` for one that never does. Settings copied
   from another stormhook are taken in at a start only while nothing is set, without the
   password, the callback address and the MQTT broker, which belong to the other one.
+- **The notifications in Home Assistant show what is wrong now.** A source's is worked
+  out every five seconds from what the source says, not from its events: one is wanted
+  while the source is stale, in the failure email's words, and none once it is read whole
+  again or nothing reads it. A source not read since the start and not yet stale is left
+  alone, since a notification from before a restart may still be true. Home Assistant may
+  not keep a notification across its own restart, so a stale source's is made again every
+  ten minutes. One about an automation (a failed delivery, a missed callback or one that
+  said failed, for a trigger that expects a callback) is made once per event under the
+  trigger's id and never dismissed by stormhook, a late success included. The ids are
+  `stormhook.<source>.problem` and `stormhook.callback.<trigger id>.problem`, and the
+  title is "Stormhook Issue". Home Assistant shows a message as Markdown, so it is
+  escaped. What Home Assistant does not take is tried again 30 seconds later, logged once
+  by status or error type, and shown on the status page and in `/health` as
+  `home_assistant_reached`, which changes neither the status nor the failure email. No
+  poll or delivery waits for it, and a fault in it never ends polling. The token is
+  never logged. Notifications about automations wait in memory, so a restart drops those
+  not yet made, with a log line. Without the token there are none, and everything else
+  works.
 - **Saved secrets are write-only in the UI, but for a target's Webhook ID.** A target URL
   shows masked (scheme, host, port and the last four characters of the webhook id) and the
   SMTP and MQTT passwords not at all. The owner has to be able to paste a Webhook ID into
@@ -564,8 +606,7 @@ too: log their type, never their text.
 
 - Python 3.14 or later. The image runs 3.15 (`python:3.15.2-slim`, pinned by digest); CI
   tests 3.14 and 3.15 on Ubuntu and Windows.
-- The service listens on port 5002, not readerboard's 5001, because both are meant
-  to run on the same Raspberry Pi.
+- The service listens on port 5002, which the app's `ingress_port` names.
 - Every subpackage must be named in `packages` under `[tool.setuptools]` in
   `pyproject.toml`. The editable install the tests use finds one that is missing, so
   every test passes; only the image, built from a real wheel, fails to start.

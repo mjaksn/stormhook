@@ -728,8 +728,8 @@ broker's address and login are never logged.
 ## Configuration
 
 Three kinds of thing, all written by the UI to two local files a person can still read.
-Both live in the data directory, given by `--data-dir`: `/data` in the image, which is a
-volume, and the current directory otherwise. The directory also holds `nws-alerts.json`,
+Both live in the data directory, which is the app's own data folder in Home Assistant
+(`--data-dir` names it to the program). The directory also holds `nws-alerts.json`,
 the alerts stormhook is tracking, those that ended recently, any later message an ending
 waits on and the deliveries not yet made, which stormhook alone writes, and
 `nws-alerts.point`, the point that state was kept for. Both are owner-only. When the
@@ -1018,8 +1018,7 @@ Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19, 2026-12
 9. **Probability triggers** for tornado, wind and hail, at a minimum percent, with an
    optional yes or no requirement for a conditional intensity group (the hatched
    area), and none on Day 3's combined probability.
-10. **The data directory** is `--data-dir`: a `/data` volume in the image, the current
-    directory otherwise.
+10. **The data directory** is `--data-dir`: the app's data folder, `/data` inside it.
 11. **No previous probability in the payload**, unlike the categorical outlook's
     `previous_category`.
 12. **A probability trigger on tomorrow holds its state** while tomorrow is only in the
@@ -1068,3 +1067,9 @@ Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19, 2026-12
     can meet, for the forecast and both kinds of outlook trigger. It stays one shape:
     each item starts and ends on its own, and an outlook period is held to the conditions
     of the day it started under.
+28. **stormhook is a Home Assistant app, with no other use intended**, decided on
+    2026-12-29. The documents describe the app only.
+29. **Home Assistant shows a notification while stormhook itself is failing**, as a third
+    exception to the one action: for a stale source until it is read again, and for an
+    automation not confirmed to have run. The app asks for Home Assistant's API for that
+    alone.

@@ -1,11 +1,13 @@
-# A starting config.toml for stormhook. Nothing here is secret: the location, the
-# webhook URLs and the email login go in secrets.toml. Edit a copy, then put it in the
-# data directory as docs/setup.md step 3 shows; stormhook reads it at start.
+# An example config.toml for stormhook, with one trigger of each kind. stormhook's own
+# pages write this file, so nobody has to. Nothing here is secret: the location, the
+# webhook URLs and the email login go in secrets.toml. To start from a copy, put it in
+# the app's shared folder together with secrets.toml before anything is set up, as
+# home-assistant/DOCS.md says under "Moving from stormhook in Docker": stormhook takes
+# both in at its next start.
 
 [callbacks]
-# How Home Assistant reaches stormhook to say an automation ran. Use the address of
-# the machine stormhook runs on, as Home Assistant sees it. With an MQTT broker set, an
-# automation can call back through that instead, and this can be left out.
+# How Home Assistant reaches stormhook to say an automation ran. The app puts its own
+# address here when it takes the file in, whatever this says.
 base_url = "http://192.0.2.10:5002"
 # How long an automation has to call back, from when stormhook sent the request.
 timeout_seconds = 300

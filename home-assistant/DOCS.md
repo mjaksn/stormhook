@@ -63,23 +63,32 @@ local webhook: turn off **Accept local requests only** in the automation, under
 The [setup guide](https://github.com/mjaksn/stormhook/blob/main/docs/setup.md) says more
 about the blueprints, and has examples for writing an automation by hand.
 
-## Failure email
+## When stormhook itself fails
 
-Weather data that stops arriving looks just like calm weather. Under **Failure email** on
-the settings page, give stormhook a mail server to tell you when that happens. It works
-while Home Assistant restarts, but not while the machine they share is off.
+Weather data that stops arriving looks just like calm weather, so stormhook tells you when
+that happens, in two ways.
+
+**A notification in Home Assistant**, titled **Stormhook Issue**, with nothing to set up.
+There is one while a weather source has gone too long without a good read, and stormhook
+takes it away once the source is read again. There is also one when an automation did not
+confirm that it ran, for a trigger where you asked for that (see Callbacks): that one stays
+until you dismiss it.
+
+**The failure email.** Under **Failure email** on the settings page, give stormhook a mail
+server. The email says the same and reaches you while Home Assistant restarts, which a
+notification cannot. Neither works while the machine is off.
 
 ## Callbacks
 
-Tick **Tell me if the automation does not confirm that it ran** on a trigger to get an
-email when it did not, once the failure email is set up: the automation then confirms
-each alert to stormhook as its last step. You have no address to find or fill in, since
-stormhook sends one along with each alert.
+Tick **Tell me if the automation does not confirm that it ran** on a trigger to get a
+notification when it did not, and an email once the failure email is set up: the
+automation then confirms each alert to stormhook as its last step. You have no address to
+find or fill in, since stormhook sends one along with each alert.
 
 - **With Home Assistant's broker on**, the blueprints confirm through it, and that works
   with nothing else set up. While stormhook has not been able to use the broker for two
   minutes, they confirm over the network instead, which needs the lines below. Without
-  them you get an email about each alert in that time, though its automation ran.
+  them you get a notification about each alert in that time, though its automation ran.
 - **Without a broker**, or to cover the time it is away, Home Assistant needs a few lines in
   its `configuration.yaml`, which the setup guide has under
   [Calling back without MQTT](https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt).

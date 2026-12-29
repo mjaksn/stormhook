@@ -16,18 +16,18 @@ exit code 3 is as those versions do it. A change made since is drawn with the co
 that made it: a change to the lifecycle should change the chart that draws it in the
 same commit.
 
-The charts draw the container. The Home Assistant app runs the same program as
-`stormhook --home-assistant` (`home-assistant/start.sh`), with these differences. Before
+stormhook runs as a Home Assistant app, which is built on stormhook's own image. The
+charts draw the program as that image starts it, Docker's part included. The app runs the
+same program as `stormhook --home-assistant` (`home-assistant/start.sh`), with these
+differences. Before
 it, as root, `python -m stormhook.home_assistant` takes in settings copied from another
 stormhook and saves the app's callback address if none is set; a copied file that is not
 valid ends the start with exit 1. In chart 1, stormhook is not PID 1, so a SIGTERM ends
 it by that signal, and `start.sh`, which waits for it, then exits 0: Home Assistant shows
-any other code as a failure. In chart 2 there is no setup code. The HEALTHCHECK asks
+any other code as a failure. In chart 2 there is no setup code, and the service has a
+notifier if Home Assistant gave the app its token. The HEALTHCHECK asks
 only whether the port answers. Home Assistant opens the pages once it has passed, and
 restarts the app for a failing one, or for an exit, only if its **Watchdog** is on.
-
-The image in chart 1 is either the one published for each release on the GitHub
-Container Registry or one built locally with `docker build`; both run the same way.
 
 ## 1. From process start to exit
 
@@ -150,8 +150,8 @@ flowchart TD
 
 The lifespan starts one task, `polling`, and everything stormhook does on its own runs
 under it: each source's polls and deliveries, the staleness timers, the failure email,
-the MQTT sensors and the callback deadlines. Any one of them ending stops them all, and the process
-then exits so that Docker starts it again. The history's delayed save is not under it:
+the MQTT sensors, the notifications in Home Assistant and the callback deadlines. Any one
+of them ending stops them all, and the process then exits so that it is started again. The history's delayed save is not under it:
 it runs beside the tasks on the event loop, so its ending stops nothing, and
 `history.aclose()` writes whatever is left at shutdown (chart 8).
 
@@ -160,10 +160,11 @@ flowchart TD
   LS(["lifespan startup"]) --> Q{"service?"}
   Q -->|"None"| QN(["nothing polls; /health and the settings pages still answer (chart 7)"])
   Q -->|yes| PT["create the task 'polling': service.run(),<br/>with ended() as its done callback"]
-  PT --> SR["Service.run(): run_together() over one task per source,<br/>plus mailer.run() if email is set up<br/>and publisher.run() if an MQTT broker is"]
+  PT --> SR["Service.run(): run_together() over one task per source,<br/>plus mailer.run() if email is set up,<br/>publisher.run() if an MQTT broker is,<br/>and notifier.run() in the Home Assistant app"]
   SR --> R1
   SR --> E1
   SR --> Q1
+  SR --> N1
   subgraph SRC["Each source's run(): NWS alerts, and the forecast, SPC outlook and discussions if built"]
     R1["run_together() over sender.run() and _poll(),<br/>and the staleness timer set"]
     R1 --> POLL["_poll(): first, with an MQTT broker and a callback of this source's still due,<br/>up to 5 s for the callbacks the broker kept; then<br/>poll_once() (chart 4), then the staleness check (chart 5)"]
@@ -191,6 +192,12 @@ flowchart TD
     Q3 -->|"connection lost, or something not answered for in 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
     Q4 --> Q1
   end
+  subgraph NT["notifier.run(), in the Home Assistant app with its token"]
+    N1["every 5 s: for each source, a notification wanted while it is stale,<br/>none once it is read whole again or read by nothing;<br/>and one for each trigger whose automation an event said is not confirmed"] --> N2["ask Home Assistant, through the Supervisor, to make or dismiss<br/>each one that differs from what it last took, 10 s at most;<br/>a stale source's is made again every 10 minutes"]
+    N2 -->|"taken"| N1
+    N2 -->|"not taken"| N3["log it if that is new; wait 30 s"]
+    N3 --> N1
+  end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]
     C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email.<br/>A late callback is still taken for 24 h after the deadline"]
     C2["callbacks.json saved at each change, some before the step goes on;<br/>history.json saved 1 s after an outcome,<br/>so a burst of outcomes is one write"]
@@ -198,10 +205,11 @@ flowchart TD
   SRC --> X
   EM --> X
   MQ --> X
+  NT --> X
   X["any one task ends, by an error or by returning"] --> X1["run_together(): callbacks.stop() cancels the deadline timers,<br/>the rest are cancelled and awaited, then the error is raised"]
   X1 --> X2["the polling task is done; ended(): unless shutting down,<br/>log 'Polling stopped (ErrorType)' and call on_stop()"]
   X2 --> X3(["serve()'s stop(): /health answers 'polling stopped' (503),<br/>uvicorn shuts down (chart 8), exit 1 (chart 1)"])
-  NOTE["_poll() catches every Exception, each lane, the mailer and the publisher catch their own,<br/>and a retired source waits rather than returning,<br/>so only a fault outside those ends a task"]
+  NOTE["_poll() catches every Exception, each lane, the mailer, the publisher and the notifier catch their own,<br/>and a retired source waits rather than returning,<br/>so only a fault outside those ends a task"]
 ```
 
 ## 4. One poll of a source
@@ -333,8 +341,11 @@ flowchart TD
   HE -->|yes| HF["also failed_emails"]
   HE -->|no| HM
   HF --> HM{"an MQTT broker set?"}
-  HM -->|yes| HN(["also mqtt_connected, true while the sensors are being published"])
-  HM -->|no| HG(["answered"])
+  HM -->|yes| HN["also mqtt_connected, true while the sensors are being published"]
+  HM -->|no| HH
+  HN --> HH{"the Home Assistant app, with its token?"}
+  HH -->|yes| HI(["also home_assistant_reached, true once Home Assistant<br/>took the last notification stormhook had for it"])
+  HH -->|no| HG(["answered"])
   DK["Docker's HEALTHCHECK calls this every 30 s; three failures in a row<br/>mark the container unhealthy, which restarts nothing.<br/>Only the exit after 'polling stopped' brings a restart (chart 1)"]
 ```
 

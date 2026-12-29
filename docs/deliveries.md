@@ -295,7 +295,7 @@ flowchart TD
         CL["A late callback said succeeded"]
     end
     ST & DF & CM & CF & CL --> SET{"[email] in config.toml<br/>and in secrets.toml?"}
-    SET -->|"no"| NONE(["The log only"])
+    SET -->|"no"| NONE(["No email: the log, and Home Assistant's<br/>notification where one applies (below)"])
     SET -->|"yes"| Q["Mailer.report: queued in memory,<br/>noting when the first was reported"]
     Q --> G["Wait until 60 s after the first event"]
     G --> B["Take everything queued as one batch.<br/>A later event waits for the next email,<br/>60 s after its own first"]
@@ -334,6 +334,36 @@ flowchart TD
     WAS -->|"no"| QUIET3(["Nothing to say"])
     WAS -->|"yes"| CURRENT["The all-clear: fetched successfully again, with the<br/>last good fetch before it went stale and how many<br/>minutes earlier; or, where a part was named, that<br/>nothing is overdue now and when everything was last<br/>read. That matters when the outage also kept<br/>the stale email from going"]
 ```
+
+**The notifications in Home Assistant**
+
+In the Home Assistant app, the same events show as persistent notifications, titled
+"Stormhook Issue" (`stormhook/notifications.py`). They do not depend on the email being
+set up. A source's notification is worked out from what the source says now and not from
+its events, so one left by an earlier start is dismissed too. One about an automation is
+made once and left to the person.
+
+```mermaid
+flowchart TD
+    T(["Every 5 s, with the token Home Assistant<br/>gives the app"]) --> S(["Each of the four sources:<br/>stormhook.nws.alerts.problem and the like"])
+    S --> P{"Polled this run?"}
+    P -->|"no"| D["Wanted: none"]
+    P -->|"yes"| TR{"Stale at its last check?"}
+    TR -->|"yes"| C["Wanted: one, in the failure email's words,<br/>replaced when more goes unread"]
+    TR -->|"no"| RD{"Read whole since the start,<br/>or read by nothing now?"}
+    RD -->|"yes"| D
+    RD -->|"no"| L(["Left as it is: one from before<br/>a restart may still be true"])
+    E(["For a trigger that expects a callback: a delivery failed,<br/>a callback was missed, or one said failed"]) --> W["Wanted: stormhook.callback.TRIGGER.problem,<br/>in the email's words, in place of the one before.<br/>stormhook never dismisses it"]
+    C & D & W --> DIFF{"Differs from what Home Assistant last took,<br/>or a stale source's taken 10 minutes ago?"}
+    DIFF -->|"no"| REST(["Nothing asked"])
+    DIFF -->|"yes"| ASK["POST persistent_notification create or dismiss,<br/>through the Supervisor, 10 s at most.<br/>The message is escaped, so Markdown shows it as written"]
+    ASK -->|"taken"| OK(["Remembered as said"])
+    ASK -->|"an error status, or no answer"| RETRY(["Logged once, by the status or the error's type.<br/>Everything still due is tried again 30 s later;<br/>the status page and /health say so"])
+```
+
+A late callback that says success dismisses nothing: the notification stays for the person
+to read, and the email's all-clear says the rest. A stop drops the notifications about
+automations not yet made, with a log line, as it drops emails not yet sent.
 
 **`stormhook --test-email`**
 

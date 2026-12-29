@@ -6,12 +6,23 @@ says how.
 
 ## Unreleased
 
-Triggers that watch for more than one thing, and a name of your own in the blueprints. An
-existing configuration works as it is. One that has an `or` in it does not load in 0.3.0
-or earlier.
+stormhook is now a Home Assistant app and nothing else. This release adds notifications in
+Home Assistant about stormhook's own failures, triggers that watch for more than one
+thing, and a name of your own in the blueprints. An existing configuration works as it is.
+One that has an `or` in it does not load in 0.3.0 or earlier.
 
 ### Added
 
+- Home Assistant shows a notification, titled "Stormhook Issue", when stormhook itself is
+  failing. There is one while a weather source has gone stale, and stormhook dismisses it
+  once the source is read again. For a trigger that expects a callback there is one when
+  it is not confirmed that the automation ran: the delivery failed after its retries, the
+  callback did not come in time, or it came to say the automation failed. That one stays
+  until you dismiss it. Nothing has to be set up, and the failure email works as before.
+  The ids are `stormhook.nws.alerts.problem`, `stormhook.nws.forecast.problem`,
+  `stormhook.spc.outlook.problem`, `stormhook.spc.md.problem` and
+  `stormhook.callback.<trigger id>.problem`. The status page says when Home Assistant does
+  not take a notification, and `/health` has `home_assistant_reached`.
 - A trigger can have more than one condition of its own kind, and reports whatever meets
   any one of them: a tornado risk of 2 percent tomorrow or a hail risk of 10 percent, in
   one trigger with one name, one target and one sensor. It is for triggers on the NWS
@@ -31,6 +42,11 @@ or earlier.
 
 ### Changed
 
+- The app now asks for access to Home Assistant's own API, which it uses only to make and
+  dismiss those notifications.
+- The documents describe the Home Assistant app only. Running stormhook in a container of
+  your own or from PyPI is no longer documented or intended. The app's documentation still
+  says how to move your settings over from a container.
 - Where a saved delivery is dropped because its trigger no longer watches that day, the
   delivery history and the log say so, as in "no longer watches the tornado outlook for
   tomorrow". They named the day the trigger watches now, which a trigger with several
