@@ -68,7 +68,8 @@ from the test payloads. `examples/` holds an example configuration, which
 `tests/test_examples.py` keeps loadable. Each blueprint has an optional **Name**: filled in, it is the
 title in place of the one made from the weather, and the message says the weather.
 `home-assistant/` makes a Home Assistant app of the published
-image, and `stormhook/home_assistant.py` is what the code does differently there. The
+image, and `stormhook/home_assistant.py` holds what is about Home Assistant: its proxy,
+the app's own address, its broker, and the settings taken in at a first start. The
 research round is recorded in `docs/research/`. The
 decisions below are the design that 0.1.0 was built to. Where one is not built yet, as with the `speed` and `length` units, which are saved
 but not yet used, it still says what is to be built. The Commands section covers what
@@ -200,10 +201,11 @@ Two collisions to keep straight:
   none does not match that minimum. A recent discussion whose text cannot be fetched or
   cannot be read may cover the point, so either makes the source stale once it has
   lasted longer than the limit.
-- **The configuration lives in a data directory**, `--data-dir`: `/data` in the image, a
-  volume owned by the service user, and the current directory when run locally. A
-  directory that does not exist, or a file that is invalid or unreadable, stops
-  stormhook at start rather than letting it run as an empty first run. The same
+- **The configuration lives in a data directory**, `--data-dir`: `/data` in the app,
+  which its start script hands to the service user, and the current directory when run
+  from a checkout. A directory that does not exist, or a file that is invalid or
+  unreadable, stops stormhook at start rather than letting it run as an empty first run.
+  The same
   directory holds `nws-alerts.json`, the alerts already seen and the deliveries not yet
   made, written owner-only because the alerts name the counties around the location, and
   `nws-alerts.point`, the point they were kept for, owner-only like `secrets.toml`. The
@@ -468,8 +470,9 @@ Two collisions to keep straight:
   sends it. Any other `Origin` still has to be Home Assistant's. The pages may be framed
   by the same site and no other.
 - **The app is the published image, started another way.** `home-assistant/Dockerfile`
-  adds only a start script, which begins as root because Home Assistant makes `/data` for
-  root, hands it to the service's user and gives root up for good. The app asks for
+  adds a start script and the health check. The script begins as root because Home
+  Assistant makes `/data` for root, hands it to the service's user and gives root up for
+  good. The app asks for
   Home Assistant's own API (`homeassistant_api`), which is an administrator's, for one
   thing: the notifications about its own failures. That was decided on 2026-12-29, and
   before it the app asked for no such access. It reads nothing there. It also asks the
@@ -641,7 +644,7 @@ both change with ordinary work, and CI shows the current result.
 | Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and saved state in the current directory; `--data-dir` names another. `/health` answers; the pages answer only Home Assistant's proxy, so nothing opens them from a checkout |
 | Test email | `stormhook --test-email`, or `docker run --rm --volume stormhook-data:/data stormhook --test-email` | on 2026-12-18, both with `security = "none"` against a stand-in SMTP server (the image's on a Docker network, with the data directory bound to `/data`): sent, exit 0, no address printed |
 | Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | before its health check was taken out on 2026-12-29, and not built since: amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
-| Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
+| arm/v7 image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 | Home Assistant app | `docker build --build-arg STORMHOOK=stormhook --build-arg BUILD_VERSION=latest -t stormhook-home-assistant home-assistant`, after the image | on 2026-12-27, run as Home Assistant runs it (its network, a `/data` made by root, without the four capabilities it is about to stop giving): stormhook ran as its own user with none, its pages worked through Home Assistant 2026.12.3's own proxy code, and it stopped with exit code 0 |
 
 CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lint, the

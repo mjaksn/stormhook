@@ -123,8 +123,8 @@ def test_the_sensors_are_published_only_with_a_broker_set(
 def test_stopped_polling_ends_the_process_with_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A failing health check restarts nothing; an error exit is what a restart
-    # policy acts on.
+    # A failing health check restarts nothing; an error exit is what Home Assistant's
+    # watchdog acts on.
     import stormhook.__main__ as entry
 
     stops: list[object] = []
@@ -362,7 +362,7 @@ def test_the_sensors_sign_in_with_the_saved_login(
 # The Home Assistant app
 
 
-def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
+def test_the_home_assistant_app_knows_its_own_address(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="stormhook")
@@ -373,7 +373,8 @@ def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None
     assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
-    assert "setup code" not in caplog.text
+    assert ui.home_assistant.has_token
+    assert "gave stormhook no token" not in caplog.text
     assert "made-up-supervisor-token" not in caplog.text
     # Which address a request comes from is what keeps the pages private, so uvicorn
     # must not take another from a header.

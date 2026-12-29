@@ -8,5 +8,5 @@ __all__ = ["DEFAULT_PORT", "__version__"]
 
 __version__ = "0.3.0"
 
-# Not 5001, which readerboard uses and which is likely to be on the same Pi.
+# The port the app's ``ingress_port`` names in home-assistant/config.yaml.
 DEFAULT_PORT = 5002

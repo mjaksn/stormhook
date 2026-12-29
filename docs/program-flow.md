@@ -96,8 +96,8 @@ and the app. It runs again after every settings save.
 flowchart TD
   S0(["serve(args, settings, home_assistant)"]) --> N1["needs_polling: does any enabled trigger read a source?<br/>(NWS alerts, NWS forecast, SPC categorical or probability, SPC discussions)"]
   N1 --> M0{"make_service():<br/>a location and a contact address<br/>both set in secrets.toml?"}
-  M0 -->|no| M1["warn 'Not polling any source until a location<br/>and a contact address are set'; service is None"]
-  M0 -->|yes| M2["make_mailer(): a Mailer only if [email]<br/>is in both config.toml and secrets.toml"]
+  M0 -->|no| M1["warn 'Not polling any source until a location<br/>and a contact address are set'; service is None.<br/>With Home Assistant's token, a notifier of the application's own<br/>dismisses what Home Assistant still shows about a source"]
+  M0 -->|yes| M2["make_mailer(): a Mailer only if [email]<br/>is in both config.toml and secrets.toml;<br/>home_assistant.notifier(): a Notifier only with Home Assistant's token"]
   M2 --> M3["Service(): a TrustedClock that starts from the system clock (chart 6);<br/>Callbacks: load_key (again, after main()'s), read callbacks.json<br/>(unreadable or invalid: warn, start with no callbacks due);<br/>History: read history.json, the newest 200 (unreadable: warn, start it again)"]
   M3 -->|"CallbackKeyError"| MX(["exit 1 (chart 1)"])
   M3 --> P1["AlertsPoller: always, whatever the triggers"]
@@ -192,7 +192,7 @@ flowchart TD
     N3 --> N1
   end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]
-    C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email.<br/>A late callback is still taken for 24 h after the deadline"]
+    C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email<br/>and as a notification in Home Assistant.<br/>A late callback is still taken for 24 h after the deadline"]
     C2["callbacks.json saved at each change, some before the step goes on;<br/>history.json saved 1 s after an outcome,<br/>so a burst of outcomes is one write"]
   end
   SRC --> X
@@ -274,6 +274,10 @@ flowchart TD
   Z9 --> ZM
   ZM -->|yes| ZR(["mailer.report(event): gathered with others<br/>and sent a minute after the first (chart 3)"])
   ZM -->|no| ZL(["the log line, and /health, which works staleness out when asked (chart 7)"])
+  Z5 --> ZT["the source's trouble is what is unread now, worded as the email is,<br/>at every check while it is stale"]
+  Z4 --> ZC["the source's trouble is cleared"]
+  ZT --> ZN(["the notifier reads it within 5 s and makes or replaces<br/>Home Assistant's notification (chart 3)"])
+  ZC --> ZN2(["the notifier dismisses the notification, once every part<br/>the source reads has been read since the start (chart 3)"])
 ```
 
 ## 6. The clock guard
@@ -337,7 +341,7 @@ flowchart TD
   HM -->|yes| HN["also mqtt_connected, true while the sensors are being published"]
   HM -->|no| HH
   HN --> HH{"the Home Assistant app, with its token?"}
-  HH -->|yes| HI(["also home_assistant_reached, true once Home Assistant<br/>took the last notification stormhook had for it"])
+  HH -->|yes| HI(["also home_assistant_reached, false once Home Assistant<br/>has not taken a notification, or one could not be made,<br/>until it takes one again"])
   HH -->|no| HG(["answered"])
   DK["The app's HEALTHCHECK does not call this: it asks only whether the port answers.<br/>So a 503 here restarts nothing. Only the exit after<br/>'polling stopped' can bring a restart (chart 1)"]
 ```
@@ -361,11 +365,13 @@ flowchart TD
   D1 -->|no| D5{"service?"}
   D5 -->|"None"| DX
   D5 -->|yes| D6["shutting_down = true, so the polling task's end is not taken<br/>for a failure; cancel it (already done if polling stopped) and wait"]
-  D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer and the publisher cancelled and awaited"]
+  D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer, the publisher<br/>and the notifier cancelled and awaited"]
   D7 --> D8["each source: its staleness timer cancelled; its lanes cancelled<br/>mid-request or mid-wait; its poll cancelled where it is,<br/>mid-fetch or mid-sleep. A state file write already on its thread<br/>runs to the end, and is atomic"]
   D7 --> D9["the mailer: reports not yet emailed are dropped, with<br/>'Stopping with N report(s) not emailed', or, if a send is on its thread,<br/>which nothing waits for, 'Stopping during a send; N report(s) may not have been emailed'"]
   D7 --> D9M["the publisher, if connected: say 'offline', or clear every sensor if the settings page<br/>turned them off or moved them; at most 2 s for the broker to answer and 2 s to disconnect.<br/>Unanswered, it hangs up instead, so the last will says 'offline'"]
   D9M --> D10
+  D7 --> D9N["the notifier: notifications about an automation not yet made are dropped, with<br/>'Stopping with N notification(s) about an automation not made in Home Assistant';<br/>its client is closed with the service"]
+  D9N --> D10
   D8 --> D10["service.aclose(): each source closes its fetch client,<br/>then its delivery client. Every source is closed even if one fails;<br/>the first failure is raised after"]
   D9 --> D10
   D10 --> D11["callbacks.aclose(): the timers stopped,<br/>the callbacks.json saves under way finished"]

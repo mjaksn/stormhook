@@ -191,7 +191,7 @@ async def _form(request: Request) -> dict[str, Any]:
     return data
 
 
-async def _save(request: Request, settings: Settings, *, restart: bool = True) -> HTMLResponse:
+async def _save(request: Request, settings: Settings) -> HTMLResponse:
     """Write both files, then ask for a restart so polling uses them."""
     ui = _ui(request)
     try:
@@ -207,7 +207,7 @@ async def _save(request: Request, settings: Settings, *, restart: bool = True) -
     log.info("Saved the configuration from the UI")
     # The page the form was on: /settings for /settings/email, /triggers for a trigger.
     back = f"{_root(request)}/{request.url.path.strip('/').split('/')[0]}"
-    if restart and ui.restart is not None:
+    if ui.restart is not None:
         # A moment's grace, so the browser can fetch the script that waits for the
         # restart before the server stops listening.
         asyncio.get_running_loop().call_later(RESTART_DELAY_SECONDS, ui.restart)

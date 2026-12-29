@@ -15,13 +15,14 @@ of these states:
   tried again is not reported as missed.
 - ``waiting``: a try was answered. The timeout counts from when that try was sent, which
   is the ``expires_at`` its payload carried.
-- ``missed``: the timeout passed, and the failure email was raised.
-- ``failed``: every try failed, and the failure email was raised.
+- ``missed``: the timeout passed, and that was reported: to the failure email, and in
+  the app to Home Assistant as a notification.
+- ``failed``: every try failed, and that was reported the same way.
 - ``confirmed``: the callback came while tries were still under way. The sender stops
   trying: sending again could run the automation twice. It is kept until the outbox is
   saved without its delivery, so a restart in between does not send it again.
 
-A callback is late once the failure email for it has been raised, and is accepted as
+A callback is late once its being missed has been reported, and is accepted as
 late for :data:`LATE_WINDOW` after the last try's ``expires_at``. After that its token
 is forgotten, and so is a token whose callback came.
 
@@ -214,7 +215,9 @@ class Callbacks:
         ``mqtt_topic`` is the topic callbacks come under, if an MQTT broker is set, and
         ``mqtt_heard`` says whether one published there would be taken: see
         :attr:`over_mqtt`.
-        ``report`` raises a failure email, if email is set up. ``clock`` is the wall
+        ``report`` takes each event the failure email is about; the service passes it
+        on to the mailer and to Home Assistant's notifications, where there are any.
+        ``clock`` is the wall
         clock the sender stamps its tries with. A restored record's callback is taken
         before :meth:`start`, but is not judged late until then.
         """

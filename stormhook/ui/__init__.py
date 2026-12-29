@@ -5,8 +5,8 @@ reaches the pages, for an administrator (:mod:`stormhook.home_assistant`).
 
 :func:`mount` adds the pages to the application. They read both configuration files
 from disk on every request and write them back whole through
-:func:`stormhook.config.save`; a save that changes what is polled or delivered then
-asks for a restart, which :func:`stormhook.__main__.main` does in the same process.
+:func:`stormhook.config.save`; every save then asks for a restart, which
+:func:`stormhook.__main__.main` does in the same process.
 """
 
 from __future__ import annotations

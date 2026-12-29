@@ -8,7 +8,7 @@ owner when it does not. The settings UI sits beside all of this on the same port
 pages edit both configuration files, send a made-up test to a trigger's target, and list
 the newest outcomes. The first three sections follow a delivery from the poll that
 planned it to its outcome, through a restart and its callback. Then comes the failure
-email, and last the settings UI: signing in, saving, and sending a test.
+email, and last the settings UI: who may open it, saving, and sending a test.
 
 Two things hold throughout. A target URL is a secret, since a Home Assistant webhook id
 is the whole of its key, and so is a callback token: a delivery stores its target's id,
@@ -507,7 +507,7 @@ everything else starts as at a real start, section 2 included.
 ```mermaid
 flowchart TD
     R(["A save succeeded: ui.restart(),<br/>1 s after the saved page is answered"]) --> EX["The server is told to exit: uvicorn stops<br/>taking connections and lets open requests<br/>finish, the saved page among them"]
-    EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed are<br/>dropped with a log line, the MQTT sensors are left<br/>unavailable or cleared, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
+    EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed and<br/>notifications about an automation not yet made are<br/>dropped with a log line each, the MQTT sensors are left<br/>unavailable or cleared, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
     LS --> LOOP{"main(): asked to start again?"}
     LOOP -->|"no: stopped by a signal"| QUIT(["Return"])
     LOOP -->|"polling stopped by itself"| ERR(["Exit with an error, so Home Assistant's<br/>Watchdog, where it is on, starts it again"])

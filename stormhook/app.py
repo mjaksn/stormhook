@@ -288,7 +288,8 @@ def create_app(
         """Take a callback: no body, or ``{"status": "succeeded"}``, or ``"failed"``.
 
         A failure may carry a ``reason``, plain text, which goes into the failure email
-        and never into the log. 204 takes it, in time or late, and uses the token up.
+        and Home Assistant's notification, and never into the log. 204 takes it, in time
+        or late, and uses the token up.
         404 is a token that is unknown, used, or past its late window, whatever the
         body. 422 is a body that cannot be read; the token is not used up, so a
         corrected call still counts. A test from the settings UI waits at the same

@@ -666,7 +666,10 @@ all; one alone is refused at start, since it would skip the login without saying
   in `missed_callbacks`; a callback that reports a failure is emailed but not counted
   there. Neither changes its status: the service itself is still working. If email is
   set up it also counts, in `failed_emails`, the failure emails that could not be sent
-  after their retries, which does not change the status either.
+  after their retries, which does not change the status either. Where the app has
+  Home Assistant's token, `home_assistant_reached` is false once Home Assistant has not
+  taken a notification, or one could not be made, until it takes one again. That does
+  not change the status either.
 
 ## The MQTT sensors
 
@@ -969,8 +972,9 @@ An item that meets any one condition starts for the trigger, and each condition 
 alone. The trigger above starts for tomorrow's tornado period at 2 percent, and for
 tomorrow's hail period at 10 percent. Those are two items, each with a `started`, an
 `updated` and an `ended` of its own. The payload does not say which condition was met:
-`item` says what the weather is. The settings pages write a short `or` on one line, as
-`or = [{ ... }]`, which is the same thing.
+`item` says what the weather is. The settings pages write each condition as a
+`[[triggers.or]]` table of its own. Written by hand on one line, as `or = [{ ... }]`, it
+is the same thing.
 
 An outlook period is held to the conditions of the day it started under. Take "a tornado
 risk of 10 percent today, or of 2 percent tomorrow". Tomorrow's period starts at 5

@@ -1,4 +1,4 @@
-"""The settings UI: the login, the forms, the test button and the delivery history."""
+"""The settings UI: who may open it, the forms, the test button and the delivery history."""
 
 import asyncio
 import html
@@ -182,9 +182,6 @@ def problems_in(response: httpx2.Response) -> list[str]:
     return re.findall(r"<li>([^<]+)</li>", block.group(0)) if block else []
 
 
-# The password, the session and the setup code
-
-
 # Getting in
 
 
@@ -261,7 +258,7 @@ async def test_the_api_documentation_pages_are_gone(data_dir: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_health_and_static_files_need_no_login(data_dir: Path) -> None:
+async def test_health_and_static_files_are_served(data_dir: Path) -> None:
     async with client_for(ui_for(data_dir)) as client:
         assert (await client.get("/health")).status_code == 200
         script = await client.get("/static/htmx.min.js")

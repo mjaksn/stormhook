@@ -1,7 +1,7 @@
 """The failure email: stormhook telling its owner that stormhook itself is failing.
 
-It is the one exception to "the only thing stormhook does is send a webhook", and a
-narrow one: it reports a source gone stale, a delivery to a callback-expecting trigger's
+It is one of the three exceptions to "the only thing stormhook does is send a webhook",
+and a narrow one: it reports a source gone stale, a delivery to a callback-expecting trigger's
 target that could not be made, and a callback that was missed, reported a failure or
 came late. It never reports the weather for its own sake: at most it names the item a
 delivery was about, and never an SPC outlook's risk or a forecast's temperature. No
