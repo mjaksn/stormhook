@@ -68,6 +68,9 @@ day = "tomorrow"
 at_least_percent = 10
 """
 
+# One more condition, valid by itself, to add under SEVERE's own.
+ANOTHER = '\n[[triggers.or]]\nproduct = "wind"\nday = "today"\nat_least_percent = 5\n'
+
 # One hazard on two days, the nearer day asking for more.
 TORNADO = """
 [[triggers]]
@@ -190,7 +193,7 @@ def test_the_other_conditions_are_saved_and_read_back(tmp_path: Path) -> None:
         # A condition of another kind: the categorical outlook is a trigger of its own.
         (SEVERE.replace('product = "hail"', 'product = "categorical"'), "or.0.product"),
         (SEVERE + "at_least = 5\n", "or.0.at_least"),
-        (SEVERE + '\n[[triggers.or]]\nproduct = "wind"\nday = "today"\n' * 5, "or"),
+        (SEVERE + ANOTHER * 5, "or: List should have at most 5 items"),
     ],
 )
 def test_a_condition_under_or_is_checked_as_the_triggers_own_is(
@@ -199,6 +202,11 @@ def test_a_condition_under_or_is_checked_as_the_triggers_own_is(
     with pytest.raises(config.ConfigError) as refused:
         settings_of(tmp_path, triggers)
     assert any(where in problem for problem in refused.value.problems), refused.value.problems
+
+
+def test_a_trigger_takes_five_more_conditions_and_no_sixth(tmp_path: Path) -> None:
+    (trigger,) = settings_of(tmp_path, SEVERE + ANOTHER * 4).config.triggers
+    assert len(getattr(trigger, "or_", [])) == 5
 
 
 @pytest.mark.parametrize(
@@ -491,6 +499,48 @@ def test_a_forecast_trigger_can_watch_a_low_and_a_high(tmp_path: Path) -> None:
         "min_temperature/2026-12-06",
         "max_temperature/2026-12-06",
     }
+
+
+# A high within 4 hours, or a low within 48. From 23:00 UTC on the 5th the high of 57 on
+# the 6th starts in 14 hours, the low of 29 on the 6th in 2 and the low of 37 on the 7th
+# in 26.
+NEAR_HEAT_OR_ANY_CHILL = """
+[[triggers]]
+id = "extremes"
+name = "Warmth soon or a chill"
+target = "ha-freeze"
+report = ["started", "ended"]
+source = "nws.forecast"
+metric = "max_temperature"
+above = 55
+within_hours = 4
+
+[[triggers.or]]
+metric = "min_temperature"
+below = 40
+within_hours = 48
+"""
+
+
+def test_each_forecast_condition_has_a_window_of_its_own(tmp_path: Path) -> None:
+    tracked = nws_forecast.diff({}, forecast.items(), now=forecast.NOW)
+
+    def started(triggers: str) -> list[str]:
+        settings = settings_of(tmp_path, triggers)
+        out, _ = forecast.planned(settings, tracked.changes, tracked.tracked, now=forecast.NOW)
+        return sorted(item for _, _, item, _, _ in out)
+
+    # Both lows are within 48 hours, and the high is not within 4.
+    assert started(NEAR_HEAT_OR_ANY_CHILL) == [
+        "min_temperature/2026-12-06",
+        "min_temperature/2026-12-07",
+    ]
+    # With the windows the other way round: the high is within 48, and one low within 4.
+    swapped = NEAR_HEAT_OR_ANY_CHILL.replace("= 4\n", "= 480\n").replace("= 48\n", "= 4\n")
+    assert started(swapped.replace("= 480\n", "= 48\n")) == [
+        "max_temperature/2026-12-06",
+        "min_temperature/2026-12-06",
+    ]
 
 
 @pytest.mark.anyio

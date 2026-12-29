@@ -1069,6 +1069,17 @@ async def test_a_triggers_other_conditions_are_saved_with_it_and_shown_again(
         },
     ]
     config.load(data_dir)
+    # Saving something else leaves them as they are: every save writes the file whole.
+    held = trigger["or"]
+    for path, sent in (
+        ("/triggers/severe/enabled", {"enabled": "false"}),
+        ("/triggers/severe/enabled", {"enabled": "true"}),
+        ("/triggers/tornado/enabled", {"enabled": "false"}),
+    ):
+        response = await client.post(path, data={"csrf": token, **sent})
+        assert response.status_code == 200, (path, problems_in(response))
+        trigger = next(t for t in saved(data_dir)[0]["triggers"] if t["id"] == "severe")
+        assert trigger["or"] == held, path
     page = (await client.get("/triggers/severe/edit")).text
     # Each is there to change, with the empty ones after them.
     assert filled(page, "at_least_percent") == "2"

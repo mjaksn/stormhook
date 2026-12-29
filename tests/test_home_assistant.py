@@ -17,6 +17,7 @@ from typing import Any, cast
 
 import httpx2
 import pytest
+from fastapi.routing import APIRoute
 from starlette.types import Receive, Scope, Send
 
 from stormhook import DEFAULT_PORT, config
@@ -33,7 +34,7 @@ from stormhook.home_assistant import main as prepare
 from stormhook.mqtt import Publisher
 from stormhook.service import Service
 from stormhook.storage import write_atomic
-from stormhook.ui import UiContext, csrf
+from stormhook.ui import UiContext, csrf, routes
 
 # Made up, in the shape of the path Home Assistant shows an app under.
 PREFIX = "/api/hassio_ingress/made-up_token"
@@ -118,7 +119,7 @@ def addresses(response: httpx2.Response) -> Iterator[str]:
     yield from (a for a in found if not a.startswith(("https://", "/_my_redirect/")))
 
 
-# Pages at the root, and under a path
+# Pages under a path
 
 
 def test_no_page_or_script_has_an_address_of_its_own() -> None:
@@ -224,12 +225,96 @@ def saved(data_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
 @pytest.mark.anyio
 async def test_home_assistant_opens_every_page_without_a_password(app_ui: UiContext) -> None:
     async with through(app_ui) as client:
-        for path in PAGES[:-3]:  # Not the password page, nor what is not there.
+        for path in PAGES[:-2]:  # Not what is not there.
             response = await client.get(path)
             assert response.status_code == 200, path
             for address in addresses(response):
                 assert address.startswith(f"{PREFIX}/"), (path, address)
         assert (await client.get("/static/style.css")).status_code == 200
+
+
+def every_route() -> list[tuple[str, str]]:
+    """Return each method and path the pages answer, with made-up names filled in."""
+    names = {
+        "source": "nws.alerts",
+        "target_id": "ha",
+        "trigger_id": "tornado",
+        "probe_id": "made-up",
+    }
+    return sorted(
+        (method, route.path.format(**names))
+        for route in routes.router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    )
+
+
+@pytest.mark.anyio
+async def test_no_route_answers_anybody_but_an_administrator_through_home_assistant(
+    app_ui: UiContext, data_dir: Path
+) -> None:
+    # Every route there is, so one added later is held to this without a test of its own.
+    walked = every_route()
+    assert len(walked) >= 25 and {"GET", "POST"} == {method for method, _ in walked}
+    before = saved(data_dir)
+    restarts: list[int] = []
+    app_ui.restart = lambda: restarts.append(1)
+    form = {"csrf": "made-up", "confirm": "1", "name": "Made up"}
+    async with (
+        through(app_ui, peer="192.0.2.77") as elsewhere,
+        through(app_ui, groups="system-users") as somebody,
+        through(app_ui, peer="192.0.2.77", x_forwarded_for=PROXY) as claiming,
+        through(app_ui) as administrator,
+    ):
+        for method, path in walked:
+            for client in (elsewhere, somebody, claiming):
+                refused = await client.request(method, path, data=form)
+                assert refused.status_code == 403, (method, path)
+            if method == "POST":
+                # An administrator's own, without the token of a form stormhook made.
+                for sent in ({"confirm": "1"}, form, {"csrf": ""}):
+                    refused = await administrator.post(path, data=sent)
+                    assert refused.status_code == 403, (method, path, sent)
+    assert saved(data_dir) == before
+    assert restarts == []
+
+
+@pytest.mark.anyio
+async def test_a_request_that_says_no_address_is_not_home_assistants(app_ui: UiContext) -> None:
+    app = create_app(None, ui=app_ui)
+
+    async def from_nowhere(scope: Scope, receive: Receive, send: Send) -> None:
+        await app({**scope, "client": None}, receive, send)
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=from_nowhere),
+        base_url="http://homeassistant.test",
+        headers={"x-remote-user-groups": ADMINISTRATORS},
+    ) as client:
+        assert (await client.get("/settings")).status_code == 403
+        assert (await client.get("/health")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("cookie", "form", "same"),
+    [
+        ("made-up-token", "made-up-token", True),
+        ("made-up-token", "another-token", False),
+        ("made-up-token", "made-up-toke", False),
+        # Nothing matches nothing: a request with neither has no token at all.
+        ("", "", False),
+        (None, None, False),
+        (None, "made-up-token", False),
+        ("made-up-token", None, False),
+        ("made-up-token", "", False),
+        # Not ASCII, which a comparison of text would refuse to make.
+        ("tok\u00e9n", "tok\u00e9n", True),
+    ],
+)
+def test_a_forms_token_has_to_be_there_and_be_the_cookies(
+    cookie: str | None, form: str | None, same: bool
+) -> None:
+    assert csrf.matches(cookie, form) is same
 
 
 @pytest.mark.anyio

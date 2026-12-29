@@ -59,6 +59,23 @@ def _say(name: str, trigger_id: str, **changes: Any) -> str:
     return str(known[name])
 
 
+def test_each_variable_is_written_after_those_it_uses() -> None:
+    # Home Assistant works the variables out in the order written, and one used before
+    # it is written is undefined there. _say works them out in an order of its own, so
+    # it would not show a file that has them the wrong way round.
+    order = ["custom_name", "item", "transition", "is_test", "weather", "title", "message"]
+    for blueprint in BLUEPRINTS:
+        variables = blueprint.read_text(encoding="utf-8").partition("\nvariables:\n")[2]
+        places = [variables.index(f"\n  {name}:") for name in order]
+        assert places == sorted(places), blueprint.name
+        for later, earlier in (
+            ("title", "weather"),
+            ("message", "weather"),
+            ("title", "custom_name"),
+        ):
+            assert earlier in _template(blueprint, later), (blueprint.name, later)
+
+
 def test_both_blueprints_word_the_weather_and_call_back_alike() -> None:
     assert [b.name for b in BLUEPRINTS] == ["stormhook_actions.yaml", "stormhook_phone.yaml"]
     actions, phone = BLUEPRINTS
