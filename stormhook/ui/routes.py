@@ -323,10 +323,7 @@ async def status_page(request: Request) -> Response:
             "hears_callbacks": (
                 service is None or service.publisher is None or service.publisher.hears_callbacks
             ),
-            # False once Home Assistant has not taken a notification, and while there is
-            # no token to make one with.
-            "notifying": ui.home_assistant.has_token
-            and (ui.notifier is None or ui.notifier.working is not False),
+            "notifying": _notifying(ui),
             "missing": [p for p in settings.problems() if p not in settings.polling_problems()],
             "steps": _first_steps(settings, ui.history),
             "triggers": len(settings.config.triggers),
@@ -804,12 +801,21 @@ async def triggers_page(request: Request) -> Response:
     return _page(request, "triggers.html", _triggers_context(settings))
 
 
+def _notifying(ui: UiContext) -> bool:
+    """Whether Home Assistant shows a notification when stormhook itself fails.
+
+    Not with no token to make one with, and not once Home Assistant has not taken one.
+    """
+    return ui.home_assistant.has_token and (ui.notifier is None or ui.notifier.working is not False)
+
+
 def _edit_context(
     settings: Settings,
     kind: str,
     values: Mapping[str, Any],
     *,
     new: bool,
+    notifying: bool,
     problems: list[str] | None = None,
 ) -> dict[str, Any]:
     triggers = settings.config.triggers
@@ -841,6 +847,7 @@ def _edit_context(
         "base_url_set": settings.config.callbacks.base_url is not None,
         "mqtt_set": settings.config.mqtt is not None,
         "email_set": settings.config.email is not None and settings.secrets.email is not None,
+        "notifying": notifying,
         "timeout": settings.config.callbacks.timeout_seconds,
     }
 
@@ -891,7 +898,8 @@ async def new_trigger(request: Request, kind: str = "nws.alerts") -> Response:
     settings = await _load(request)
     if kind not in forms.KINDS:
         kind = "nws.alerts"
-    return _page(request, "trigger.html", _edit_context(settings, kind, DEFAULTS, new=True))
+    context = _edit_context(settings, kind, DEFAULTS, new=True, notifying=_notifying(_ui(request)))
+    return _page(request, "trigger.html", context)
 
 
 @router.get("/triggers/{trigger_id}/edit", response_class=HTMLResponse)
@@ -903,7 +911,11 @@ async def edit_trigger(request: Request, trigger_id: str) -> Response:
         return _redirect(request, "/triggers")
     kind = forms.kind_of(trigger)
     return _page(
-        request, "trigger.html", _edit_context(settings, kind, _values(trigger), new=False)
+        request,
+        "trigger.html",
+        _edit_context(
+            settings, kind, _values(trigger), new=False, notifying=_notifying(_ui(request))
+        ),
     )
 
 
@@ -961,7 +973,14 @@ async def save_trigger(request: Request) -> Response:
                 triggers[index] = fields
             checked = Settings(forms.checked_config(data), forms.checked_secrets(secrets))
         except forms.FormError as e:
-            ctx = _edit_context(settings, kind, form, new=new, problems=e.problems)
+            ctx = _edit_context(
+                settings,
+                kind,
+                form,
+                new=new,
+                notifying=_notifying(_ui(request)),
+                problems=e.problems,
+            )
             return _page(request, "trigger.html", ctx, status=400)
         return await _save(request, checked)
 

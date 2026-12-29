@@ -2983,10 +2983,24 @@ async def test_the_box_for_a_callback_says_what_it_does(
     page = (await client.get("/triggers/tornado/edit")).text
     assert re.search(rf'name="expect_callback" value="1" checked> {label}</label>', page)
     assert "Expect a callback" not in page
-    # With no email set up, Home Assistant's notification is what tells them.
-    assert "Home Assistant shows a notification. Set up the" in page
+    # With no email set up and no token to tell Home Assistant with, nothing tells them,
+    # and the page promises nothing.
+    assert "shows only in the history until you set up the" in page
     assert "stormhook emails you" not in page
+    assert "Home Assistant shows a notification" not in page
     assert 'href="/settings?open=email#email"' in page
+    # With the token, Home Assistant's notification is what tells them.
+    with_token = ui_for(
+        data_dir, home_assistant=HomeAssistant("made-up-token", address=OWN_ADDRESS)
+    )
+    async for other, _ in signed_in(with_token):
+        told = (await other.get("/triggers/tornado/edit")).text
+        assert "Home Assistant shows a notification. Set up the" in told
+        assert "shows only in the history" not in told
+        # Unless Home Assistant has stopped taking them.
+        with_token.idle_notifier = cast(Notifier, SimpleNamespace(working=False))
+        told = (await other.get("/triggers/tornado/edit")).text
+        assert "shows only in the history until you set up the" in told
     listed = (await client.get("/triggers")).text
     assert "Tells you if the automation does not confirm that it ran." in listed
     assert listed.count("does not confirm that it ran") == 1

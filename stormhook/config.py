@@ -578,15 +578,16 @@ class Settings:
             found.append(
                 "Email is not set up, so stormhook cannot email you about its own failures: "
                 "a stale source, a missed callback or a failed delivery for a trigger "
-                "that expects one. A notification in Home Assistant is the only report of them."
+                "that expects one."
             )
             for trigger in self.config.triggers:
                 if trigger.enabled and getattr(trigger, "expect_callback", False):
                     found.append(
                         f"Trigger {trigger.name} expects a callback, but without email a "
-                        "missed one shows only as a notification in Home Assistant, in the log, "
-                        "in the delivery history and in the missed callbacks count on the "
-                        "status page and in /health."
+                        "missed one is not emailed. It shows in the log, in the delivery "
+                        "history and in the missed callbacks count on the status page and in "
+                        "/health, and as a notification in Home Assistant where stormhook can "
+                        "make one."
                     )
         server, account = self.config.email, self.secrets.email
         if (

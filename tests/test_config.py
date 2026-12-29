@@ -349,16 +349,18 @@ def test_triggers_without_email_is_a_problem(tmp_path: Path) -> None:
     text = SECRETS_TOML.split("[email]")[0] + "[targets" + SECRETS_TOML.split("[targets", 1)[1]
     settings = load(write(tmp_path, secrets_text=text))
     general, named = settings.problems()
+    # It claims nothing of Home Assistant's notifications: whether stormhook can make
+    # them is not in the files this is worked out from.
     assert general == (
         "Email is not set up, so stormhook cannot email you about its own failures: a stale"
-        " source, a missed callback or a failed delivery for a trigger that expects one. A"
-        " notification in Home Assistant is the only report of them."
+        " source, a missed callback or a failed delivery for a trigger that expects one."
     )
     # And by name, for a trigger whose whole point is to hear about a miss.
     assert named == (
         "Trigger Tornado warning at home expects a callback, but without email a missed one"
-        " shows only as a notification in Home Assistant, in the log, in the delivery history"
-        " and in the missed callbacks count on the status page and in /health."
+        " is not emailed. It shows in the log, in the delivery history and in the missed"
+        " callbacks count on the status page and in /health, and as a notification in Home"
+        " Assistant where stormhook can make one."
     )
 
 

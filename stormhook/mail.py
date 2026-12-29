@@ -206,8 +206,11 @@ def callback_late(sent: About, *, at: datetime) -> Event:
 
 
 def _reason(reason: str) -> str:
-    # Plain text from the receiver: cut, and kept to one line.
-    return " ".join(reason[:REASON_LIMIT].split())
+    # Plain text from the receiver: cut, and kept to one line. It may hold what no
+    # email can, such as half of a character, which goes as a question mark: left in,
+    # it would cost every report gathered with it.
+    sendable = reason[:REASON_LIMIT].encode("utf-8", "replace").decode("utf-8")
+    return " ".join(sendable.split())
 
 
 def compose(
