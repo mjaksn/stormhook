@@ -273,8 +273,10 @@ flowchart TD
 
 `nws_forecast.diff` tracks each low or high over its range, and a trigger matches one
 while its whole-degree value is strictly past the threshold and its range overlaps the
-next `within_hours`. A `started` whose retry comes after its range has ended still goes
-where the trigger reports `ended`, so its `ended` follows.
+next `within_hours`. A trigger with more conditions under `or` matches one that any of
+them does, each with its own metric, threshold and window. A `started` whose retry comes
+after its range has ended still goes where the trigger reports `ended`, so its `ended`
+follows.
 
 ```mermaid
 flowchart TD
@@ -292,14 +294,14 @@ flowchart TD
     D9 -->|yes| D10["ignored: a night that is over<br/>never gives a second alarm"]
     D9 -->|no| D11["started"]
     D4 & D6 & D7 & D11 & D13 --> M0[["delivery.plan: chart 7"]]
-    M0 --> M1{"forecast trigger matches?<br/>its metric; value in its unit, or the [units] default,<br/>rounded as the NWS shows it, halves up;<br/>strictly below or above (below = 32 is 31 or lower);<br/>range ends after now and begins before now plus within_hours"}
+    M0 --> M1{"forecast trigger matches? By any one of its conditions:<br/>its metric; value in the trigger's unit, or the [units] default,<br/>rounded as the NWS shows it, halves up;<br/>strictly below or above (below = 32 is 31 or lower);<br/>range ends after now and begins before now plus within_hours"}
     M1 -->|"first matches, even with no change,<br/>as the window reaches a range"| M2["started"]
     M1 -->|"still matches, item updated"| M3{"whole-degree value in the<br/>unit it started in changed?"}
     M3 -->|yes| M4["updated"]
     M3 -->|no| M5["nothing sent"]
     M1 -->|"item ended"| M6["ended, with the item's reason"]
     M1 -->|"no longer matches after an update,<br/>trigger unchanged, and it matched the version before<br/>(judged at its last moment if that range has passed)"| M7["ended, forecast_changed:<br/>back past the threshold, or out of the window"]
-    M1 -->|"no longer matches because the trigger changed:<br/>threshold, metric or window"| M8["ended, trigger_changed"]
+    M1 -->|"no longer matches because the trigger changed:<br/>a threshold, metric or window, or a condition taken away"| M8["ended, trigger_changed"]
     M1 -->|"another unit"| M9["ended, trigger_changed, in the old unit,<br/>then started again in the new one if it still matches"]
     M2 -.->|"a try failed, and the retry comes<br/>after its range has ended"| M10{"trigger reports ended?"}
     M10 -->|yes| M11["still sent, and the ended<br/>the next poll queues follows it; but once that ended<br/>is queued, a start known not to have arrived<br/>is dropped with it"]
@@ -353,12 +355,12 @@ flowchart TD
     K17 -->|"yes, same level"| K20["replaced silently, keeping previous_category"]
     K15 -->|"not tracked, not remembered, not over"| K21["started, previous_category null"]
     K16 & K19 & K20 & K21 --> KT[["delivery.plan: chart 7"]]
-    KT --> KM{"categorical trigger matches?<br/>level at or above at_least;<br/>to start, local_date is today, tomorrow or the day<br/>after by its day; once started, the category alone decides"}
+    KT --> KM{"categorical trigger matches? By any one of its conditions:<br/>level at or above its at_least;<br/>to start, local_date is today, tomorrow or the day<br/>after by its day; once started, only the conditions<br/>of the day it started under decide"}
     KM -->|"first matches"| KS["started"]
     KM -->|"level changed, still at or above"| KU["updated"]
     KM -->|"period over at 12Z"| KE1["ended, expired"]
     KM -->|"a later issue lowers it below at_least"| KE2["ended, forecast_changed"]
-    KM -->|"moved to another day"| KE3["ended, trigger_changed; the new day's<br/>period starts if it matches"]
+    KM -->|"no condition left for the day<br/>it started under"| KE3["ended, trigger_changed; a period of a day<br/>the trigger has now starts if it matches"]
     KM -->|"pointed at another target"| KE4["ended, trigger_changed at the old one,<br/>started at the new one, even after midnight"]
 ```
 
@@ -366,6 +368,11 @@ Tomorrow's risk is not ended at local midnight when it becomes today's: the day 
 checked only to start, so a receiver's reminders run until the weather is over. A
 trigger added or enabled after midnight does not start a period that is no longer its
 day.
+
+A trigger with more conditions under `or` can ask for one level tomorrow and another
+today. A period starts under a condition on its day, and from then on only that day's
+conditions decide. So a period that started as today's, at the level asked of today, ends
+when it is lowered below that level, though less is asked of tomorrow.
 
 ## 5. SPC probabilities
 
@@ -378,7 +385,7 @@ goes unread, and have an all-clear of their own.
 
 ```mermaid
 flowchart TD
-    Q0(["each poll, after the categorical files (chart 4)"]) --> Q1["hazards(): those an enabled probability trigger reads,<br/>or one a trigger has started (an item id starting<br/>tornado/, wind/ or hail/ in its memory)"]
+    Q0(["each poll, after the categorical files (chart 4)"]) --> Q1["hazards(): those an enabled probability trigger reads<br/>in any of its conditions, or one a trigger has started<br/>(an item id starting tornado/, wind/ or hail/ in its memory)"]
     Q1 --> Q2["a hazard no longer wanted: its files and readings are dropped;<br/>its periods stay tracked until they end at 12Z"]
     Q2 --> Q3(["each hazard wanted"])
     Q3 --> Q4["fetch all four files first:<br/>day1 and day2 otlk_torn, wind or hail,<br/>and otlk_cigtorn, cigwind or cighail,<br/>each with If-None-Match and If-Modified-Since"]
@@ -395,18 +402,25 @@ flowchart TD
     QH --> Q11
     Q11 --> Q12["listed for Sender.settle: every period not over,<br/>except a hazard unread this poll, so a start saved<br/>before a restart waits until its files are read again"]
     Q12 --> QT[["delivery.plan: chart 7"]]
-    QT --> QM{"probability trigger matches?<br/>its hazard; percent at or above at_least_percent;<br/>with require_conditional_intensity, CIG1 or higher;<br/>day today or tomorrow, checked only to start"}
+    QT --> QM{"probability trigger matches? By any one of its conditions:<br/>its hazard; percent at or above at_least_percent;<br/>with require_conditional_intensity, CIG1 or higher;<br/>day today or tomorrow, checked only to start;<br/>once started, only the hazard's conditions<br/>of the day it started under decide"}
     QM -->|"first matches"| QS["started"]
     QM -->|"percent or group changed, still matches"| QU["updated"]
     QM -->|"a later issue drops it below"| QE["ended, forecast_changed"]
-    QM -->|"period over, moved to another day,<br/>or pointed at another target"| QO["as for a categorical trigger in chart 4"]
+    QM -->|"period over, no condition left for the hazard<br/>and day it started under, or pointed at another target"| QO["as for a categorical trigger in chart 4"]
     QM -->|"tomorrow is only in the Day 3 file,<br/>about an hour after local midnight"| QW["no hazard item for tomorrow yet:<br/>nothing starts or ends until Day 2 is issued"]
     QH --> QST{"hazard unread for over<br/>spc_outlook_minutes (120 by default)?"}
     QST -->|yes| QSE["source stale: the log line and email<br/>name the hazards' probabilities as unread,<br/>and are said again when more goes unread;<br/>the all-clear says no hazard's probabilities are overdue any more"]
 ```
 
 `day_after_tomorrow` is refused for a probability trigger when the configuration is
-loaded, since the SPC publishes no single-hazard probability for Day 3.
+loaded, since the SPC publishes no single-hazard probability for Day 3. That goes for a
+condition under `or` as well.
+
+A probability trigger with conditions on two hazards reads both, and each hazard's period
+is an item of its own. A tornado risk and a hail risk that both meet their conditions are
+two `started`s. The trigger counts as read only as lately as the hazard read longest ago,
+and its sensor is unavailable while a file for any one of its conditions is unread or does
+not cover that condition's day yet.
 
 ## 6. SPC mesoscale discussions
 
@@ -521,15 +535,15 @@ flowchart TD
     P10 -->|"ended"| P11{"started by this trigger?"}
     P11 -->|yes| P12["ended, expired or gone, to the target<br/>it started at, if it reports ended"]
     P11 -->|no| P13["nothing: no end without a start"]
-    P10 -->|"started or updated,<br/>not started by this trigger"| P14{"matches? (per source:<br/>event name ignoring case; charts 3b, 4, 5, 6b)"}
-    P14 -->|yes| START[["start: remember target, whether it reports<br/>both started and ended, a forecast's unit, an outlook's day;<br/>send started if it reports it"]]
+    P10 -->|"started or updated,<br/>not started by this trigger"| P14{"matches? (per source:<br/>event name ignoring case; charts 3b, 4, 5, 6b;<br/>by any one condition, where there are several)"}
+    P14 -->|yes| START[["start: remember target, whether it reports<br/>both started and ended, a forecast's unit,<br/>the day of the outlook condition it met;<br/>send started if it reports it"]]
     P14 -->|no| P13
-    P10 -->|"started or updated,<br/>started by this trigger"| P15{"still matches, judged as started<br/>(an outlook's day not checked)?"}
+    P10 -->|"started or updated,<br/>started by this trigger"| P15{"still matches, judged as started<br/>(an outlook by the conditions of the day<br/>it started under, whichever day it is by now)?"}
     P15 -->|"yes, same target, day and unit"| P16["updated, if it reports updated<br/>(a forecast only when its whole degree changed)"]
-    P15 -->|"yes, but moved: another target,<br/>an outlook's day, a forecast's unit"| RESTART["ended, trigger_changed at the old target,<br/>then start again if it matches there<br/>(the day is checked again only for a new day)"]
+    P15 -->|"yes, but moved: another target, no condition left<br/>for an outlook's day, a forecast's unit"| RESTART["ended, trigger_changed at the old target,<br/>then start again if it matches there<br/>(the day is checked again only for a new day)"]
     P15 -->|"no"| P17{"a forecast, outlook or discussion, trigger not moved,<br/>and the trigger as it is matched the version before?"}
     P17 -->|yes| P18["ended, forecast_changed:<br/>the item's own end for this trigger"]
-    P17 -->|"no: its events or threshold were edited,<br/>or an alert was updated into another event"| P19["ended, trigger_changed"]
+    P17 -->|"no: its events, a threshold or its conditions were edited,<br/>or an alert was updated into another event"| P19["ended, trigger_changed"]
     P9 --> P20(["then each tracked item with no change this poll"])
     P20 --> P21{"started by this trigger?"}
     P21 -->|"no, and it matches"| CATCH["catch up: start, as when the trigger is added,<br/>enabled or retargeted, or a forecast range enters its window"]

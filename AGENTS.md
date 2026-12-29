@@ -56,7 +56,9 @@ link shows it in a dialog with Copy and Close. No other source is read. `docs/se
 walks through a Raspberry Pi install with Home Assistant, from the example files in
 `examples/`, which `tests/test_examples.py` keeps loadable, or with the two Home
 Assistant blueprints in `blueprints/`, whose wording `tests/test_blueprints.py` renders
-from the test payloads. `home-assistant/` makes a Home Assistant app of the published
+from the test payloads. Each blueprint has an optional **Name**: filled in, it is the
+title in place of the one made from the weather, and the message says the weather.
+`home-assistant/` makes a Home Assistant app of the published
 image, and `stormhook/home_assistant.py` is what the code does differently there. The
 research round is recorded in `docs/research/`. The
 decisions below are the design that 0.1.0 was built to. Where one is not built yet, as with the `speed` and `length` units, which are saved
@@ -129,6 +131,18 @@ Two collisions to keep straight:
   is crossed (an outlook category reaching a level). A trigger's condition starts,
   updates and ends per item; each trigger chooses which of those transitions it
   reports, and the payload says which one it is.
+- **A trigger can have several conditions of its own kind**: its own, and up to five more
+  under `or`, on a forecast trigger and on both kinds of outlook trigger. It is still the
+  one shape. An item that meets any one condition starts for the trigger, each condition
+  judged alone and each item on its own, so a tornado risk and a hail risk that both hold
+  are two `started`s. The payload does not say which condition was met, since the item
+  says what the weather is. An outlook period is held to the conditions of the day it
+  started under: a lower level asked of another day neither starts it nor keeps it, and a
+  trigger left with no condition for that day ends it there, as one moved to another day
+  does. A forecast trigger's `unit` stays the trigger's one. An alerts trigger's `events`
+  are any of several already, and of two watch probabilities the lower is the whole
+  condition, so neither takes an `or`. A trigger with one condition is saved as it was
+  before there were more. A test from the UI is made up for the trigger's own condition.
 - **A trigger has exactly one target.** One delivery, one callback to track; a Home
   Assistant automation can fan out to several actions itself.
 - **Watches are handled as well as warnings.**

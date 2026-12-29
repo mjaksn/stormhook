@@ -30,6 +30,10 @@ trigger is configured to report becomes one **delivery**: a JSON payload sent to
 trigger's one **target**. A trigger that expects a **callback** waits for the receiving
 automation to report that each delivery was handled successfully.
 
+A trigger on the forecast or on an outlook can be given more conditions of its own kind,
+under `or`. An item that meets any one of them meets the trigger's condition. Nothing
+else about the model changes: each item still starts, updates and ends on its own.
+
 ### One shape for both kinds of trigger
 
 There are two kinds of behaviour to cover: following a state (a warning in effect) and
@@ -937,6 +941,51 @@ when the discussion expires, or when a correction moves its area off the point.
 states a watch probability at least that high, so one that states none, such as one
 about a watch already in force, does not match.
 
+A trigger on the NWS forecast or on an SPC outlook can have up to five more conditions,
+each a table under `or` in the trigger. They are of the trigger's own kind. For a
+probability trigger each is a hazard, a day and a percent; for a categorical trigger a day
+and a level; for a forecast trigger a low or high, a threshold and a window, in the
+trigger's one `unit`. On the settings pages, **Add another** under what the trigger
+watches adds one. A trigger with none is saved as it always was.
+
+```toml
+[[triggers]]
+id = "storms-tomorrow"
+name = "Severe storms tomorrow"
+target = "ha-prep-reminders"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"
+day = "tomorrow"
+at_least_percent = 2
+
+[[triggers.or]]
+product = "hail"
+day = "tomorrow"
+at_least_percent = 10
+```
+
+An item that meets any one condition starts for the trigger, and each condition is judged
+alone. The trigger above starts for tomorrow's tornado period at 2 percent, and for
+tomorrow's hail period at 10 percent. Those are two items, each with a `started`, an
+`updated` and an `ended` of its own. The payload does not say which condition was met:
+`item` says what the weather is. The settings pages write a short `or` on one line, as
+`or = [{ ... }]`, which is the same thing.
+
+An outlook period is held to the conditions of the day it started under. Take "a tornado
+risk of 10 percent today, or of 2 percent tomorrow". Tomorrow's period starts at 5
+percent, and is kept past midnight, when it becomes today's. Today's period, started at 10
+percent, ends with `forecast_changed` when a later issue lowers it to 5, though tomorrow's
+condition asks for less. A trigger that no longer has a condition for a period's hazard and
+the day it started under ends the period with `trigger_changed`, as a trigger moved to
+another day does.
+
+NWS alerts and mesoscale discussion triggers take no `or`. `events` lists several event
+names already, and of two watch probabilities the lower would be the whole condition.
+
+A test from the settings pages is made up for the trigger's own condition, the one that
+is not under `or`.
+
 The settings UI's password is kept in `secrets.toml` as its scrypt hash, written by
 the UI and never by hand:
 
@@ -950,8 +999,8 @@ forecast metrics other than the minimum and maximum temperature.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19 and 2026-12-26,
-and recorded in `AGENTS.md`:
+Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19, 2026-12-26 and
+2026-12-29, and recorded in `AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
    trigger choosing which it reports, in place of two kinds of trigger.
@@ -1015,3 +1064,7 @@ and recorded in `AGENTS.md`:
     category ends it with `forecast_changed`, as for forecasts.
 26. **The triggers show on Home Assistant dashboards through MQTT**, rather than by
     writing to Home Assistant's API, as a second exception to the one action.
+27. **A trigger can have several conditions of its own kind**, any one of which an item
+    can meet, for the forecast and both kinds of outlook trigger. It stays one shape:
+    each item starts and ends on its own, and an outlook period is held to the conditions
+    of the day it started under.

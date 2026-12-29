@@ -38,6 +38,9 @@ def item_for(
 ) -> Item:
     """Return a made-up item ``trigger`` would match, as of ``now`` (UTC).
 
+    For a trigger with several conditions it is one its own condition would match, the
+    one that is not under ``or``.
+
     Its dates are the point's, in ``zone``, as the real items' are. Until a poller has
     looked the zone up, UTC stands in, so a test near midnight there may name the day
     next to the one meant.

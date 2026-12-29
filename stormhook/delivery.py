@@ -107,8 +107,9 @@ class Opened(BaseModel):
     # its end is in the same unit even if the trigger is removed. Left out of the
     # state file for an alert, whose memory is saved as it was before forecasts.
     unit: Unit | None = Field(default=None, exclude_if=lambda value: value is None)
-    # For an outlook, the day the trigger watched when it started the period, so a
-    # trigger moved to another day ends it. Left out for other sources, likewise.
+    # For an outlook, the day of the condition the trigger started the period under.
+    # Only that day's conditions keep it from then on, and a trigger left with none
+    # for that day ends it. Left out for other sources, likewise.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -152,9 +153,9 @@ class Delivery(BaseModel):
     end_reason: DeliveryEndReason | None = None
     # As it was when planned, for a trigger removed before the delivery is made.
     trigger_name: str = ""
-    # For an outlook, the day the trigger watched when this was planned, so a start
-    # saved before the trigger moved to another day is not sent. Left out for other
-    # sources, and absent from deliveries saved before it was kept.
+    # For an outlook, the day of the condition the period started under, so a start
+    # saved before the trigger lost its last condition for that day is not sent. Left
+    # out for other sources, and absent from deliveries saved before it was kept.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
     in_flight: bool = False
@@ -407,6 +408,12 @@ def plan(
     with ``forecast_changed`` too when a later issue lowers the category below its
     threshold, as a discussion trigger does when a correction lowers the watch
     probability below its minimum.
+
+    A forecast or outlook trigger with several conditions starts for an item that
+    meets any one of them, each item on its own. An outlook period remembers the day
+    of the condition it started under, and only that day's conditions keep it: a
+    lower level asked of another day does not. A trigger left with no condition for
+    that day ends the period, and starts it again only under a day it has now.
     """
     changes = list(changes)
     ended = {c.item.id: c for c in changes if c.transition == "ended"}
@@ -1004,9 +1011,9 @@ class Sender:
         Saved before a restart, perhaps under another configuration, or waiting to be
         tried again while the alert changed: what the trigger and the alert are now
         decides. So a trigger disabled, removed, no longer reporting the transition,
-        pointed elsewhere, moved to another day or not watching the alert's event now
-        starts and updates nothing; the payload is still the one planned. An
-        ``ended`` always goes, so the target it started at can stand down.
+        pointed elsewhere, left with no condition for an outlook's day or not watching
+        the alert's event now starts and updates nothing; the payload is still the one
+        planned. An ``ended`` always goes, so the target it started at can stand down.
 
         Time passing is not such a change where the trigger reports ``ended``. A
         forecast start tried again after its range has passed still goes, since the

@@ -79,6 +79,16 @@ day = "tomorrow"        # "today" or "tomorrow"
 at_least_percent = 10
 require_conditional_intensity = false
 
+# A trigger on an SPC outlook or the NWS forecast can have up to five more conditions of
+# its own kind, each under [[triggers.or]] right after it. It then reports whatever meets
+# any one of them, each on its own. Take the "# " off these four lines to hear of a 15
+# percent hail risk tomorrow from the trigger above as well:
+#
+# [[triggers.or]]
+# product = "hail"
+# day = "tomorrow"
+# at_least_percent = 15
+
 [[triggers]]
 id = "md-here"
 name = "Mesoscale discussion covering home"

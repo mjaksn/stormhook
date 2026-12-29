@@ -4,6 +4,38 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
+## Unreleased
+
+Triggers that watch for more than one thing, and a name of your own in the blueprints. An
+existing configuration works as it is. One that has an `or` in it does not load in 0.3.0
+or earlier.
+
+### Added
+
+- A trigger can have more than one condition of its own kind, and reports whatever meets
+  any one of them: a tornado risk of 2 percent tomorrow or a hail risk of 10 percent, in
+  one trigger with one name, one target and one sensor. It is for triggers on the NWS
+  forecast, the SPC categorical outlook and the SPC probabilities. The trigger's form has
+  **Add another** under what it watches, for up to five more. In `config.toml` each is a
+  table under `or` in the trigger. Each low, high or outlook period that meets a condition
+  is still reported on its own, with a `started` and an `ended` of its own, and the
+  payload does not change. A trigger with one condition is saved as it was. An NWS alerts
+  trigger takes several event names already, and of two watch probabilities for a
+  mesoscale discussion the lower would be the whole condition, so those two have no such
+  button.
+- Both blueprints have a **Name** field. Filled in, it is the title of what the automation
+  reports, in place of one made from the weather such as "Tornado risk: 10%", and the
+  message says what the weather is. Left empty, nothing changes. Import the blueprints
+  again to have it: **Blueprints**, then **Re-import blueprint**. Automations made from
+  them stay as they are.
+
+### Changed
+
+- Where a saved delivery is dropped because its trigger no longer watches that day, the
+  delivery history and the log say so, as in "no longer watches the tornado outlook for
+  tomorrow". They named the day the trigger watches now, which a trigger with several
+  conditions can have more than one of.
+
 ## 0.3.0 - 2026-12-28
 
 stormhook as a Home Assistant app, callbacks over MQTT, and settings pages that take less

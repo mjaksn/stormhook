@@ -57,6 +57,10 @@ can call back through the broker.
 | SPC outlooks | a severe weather risk that reaches the level you set, today, tomorrow or the day after; or a tornado, wind or hail probability that reaches the percent you set, today or tomorrow | every 5 minutes |
 | SPC mesoscale discussions | a discussion that covers your location, or only one that gives at least the chance of a watch you set | every 2 minutes |
 
+A trigger on the forecast or on an outlook can watch for more than one such thing, and
+reports whatever meets any one of them: a tornado risk of 2 percent tomorrow, or a hail
+risk of 10 percent.
+
 ## What it sends
 
 Each delivery is a `POST` with a JSON body. This one is shortened:
