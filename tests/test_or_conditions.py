@@ -15,8 +15,20 @@ import pytest
 import test_nws_forecast as forecast
 import test_spc_outlook as categorical
 from test_delivery import TARGET_URL, Sleeps, Target, client_for, drain
+from test_mail import Recorder
 from test_spc_outlook import LATITUDE, LONGITUDE, NOW
-from test_spc_probabilities import Spc, chances, every_file, first, hatched, planned, poller_for
+from test_spc_probabilities import (
+    Failing,
+    Spc,
+    at,
+    chances,
+    every_file,
+    first,
+    hatched,
+    planned,
+    poller_for,
+    ticking_poller,
+)
 
 from stormhook import config
 from stormhook.service import Service
@@ -553,6 +565,125 @@ async def test_a_forecast_with_no_high_fails_where_only_another_condition_reads_
     )
     with pytest.raises(nws_forecast.FetchError, match="max_temperature"):
         await poller.poll_once()
+    await poller.aclose()
+
+
+# What a sensor may show: whether a trigger's having nothing is known
+
+# Higher than anything in the test files, so neither condition starts and the trigger is off.
+QUIET = SEVERE.replace("at_least_percent = 2", "at_least_percent = 45").replace(
+    "at_least_percent = 10", "at_least_percent = 60"
+)
+ALONE = QUIET.partition("[[triggers.or]]")[0]
+HAIL_FILES = {"day1otlk_hail", "day1otlk_cighail", "day2otlk_hail", "day2otlk_cighail"}
+
+
+def only(settings: config.Settings) -> config.Trigger:
+    (trigger,) = settings.config.triggers
+    return trigger
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("triggers", "known"), [(QUIET, False), (ALONE, True)])
+async def test_a_hazard_under_or_not_read_since_the_start_leaves_the_trigger_unknown(
+    tmp_path: Path, target: Target, triggers: str, known: bool
+) -> None:
+    # The hail risk may be what the trigger would have started for.
+    trigger = only(settings_of(tmp_path, triggers))
+    poller = poller_for(tmp_path, Failing(every_file(), set(HAIL_FILES)), target)
+    await poller.poll_once()
+    assert poller.sent == {}
+    assert poller.current(trigger) is known
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("triggers", "known"), [(QUIET, False), (ALONE, True)])
+async def test_a_trigger_is_as_fresh_as_the_hazard_under_or_read_longest_ago(
+    tmp_path: Path, target: Target, triggers: str, known: bool
+) -> None:
+    trigger = only(settings_of(tmp_path, triggers))
+    ticks = [0.0]
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(tmp_path, spc, target, ticks, Recorder())
+    await at(poller, ticks, 0)
+    assert poller.current(trigger)
+    # From here only the tornado files are read. The limit is 120 minutes.
+    spc.failing.update(HAIL_FILES)
+    await at(poller, ticks, 119)
+    assert poller.current(trigger)
+    await at(poller, ticks, 121)
+    assert poller.sent == {}
+    assert poller.current(trigger) is known
+    await poller.aclose()
+
+
+# Nothing reaches High, so nothing starts. After midnight on the 6th the files still
+# hold the periods of the 5th, 6th and 7th, and none holds the 8th.
+NO_FILE_YET = """
+[[triggers]]
+id = "severe"
+name = "Severe weather"
+target = "ha-prep"
+report = ["started", "ended"]
+source = "spc.outlook"
+product = "categorical"
+day = "today"
+at_least = "HIGH"
+
+[[triggers.or]]
+day = "day_after_tomorrow"
+at_least = "HIGH"
+"""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("triggers", "known"),
+    [(NO_FILE_YET, False), (NO_FILE_YET.partition("[[triggers.or]]")[0], True)],
+)
+async def test_a_day_under_or_that_no_file_covers_yet_leaves_the_trigger_unknown(
+    tmp_path: Path, target: Target, triggers: str, known: bool
+) -> None:
+    trigger = only(settings_of(tmp_path, triggers))
+    poller = categorical.poller_for(
+        tmp_path, categorical.Spc(categorical.files()), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await poller.poll_once()
+    assert poller.sent == {}
+    assert sorted(i.local_date for i in poller.items.values()) == [
+        date(2026, 12, 5),
+        date(2026, 12, 6),
+        date(2026, 12, 7),
+    ]
+    assert poller.current(trigger) is known
+    await poller.aclose()
+
+
+# Colder and warmer than anything in the test forecast, so nothing starts.
+NEITHER_EXTREME = FREEZE_OR_HEAT.replace("below = 32", "below = 0").replace(
+    "above = 55", "above = 99"
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("triggers", "known"),
+    [(NEITHER_EXTREME, False), (NEITHER_EXTREME.partition("[[triggers.or]]")[0], True)],
+)
+async def test_a_high_left_out_leaves_a_trigger_that_reads_highs_under_or_unknown(
+    tmp_path: Path, target: Target, triggers: str, known: bool
+) -> None:
+    trigger = only(settings_of(tmp_path, triggers))
+    body = forecast.grid_body()
+    # A high that cannot be read, which may be the one over the threshold.
+    body["properties"]["maxTemperature"]["values"].append(
+        {"validTime": "2026-12-07T13:00:00+00:00/PT13H", "value": "hot"}
+    )
+    poller = forecast.poller_for(tmp_path, forecast.Api(forecast.ok(body)), target)
+    await poller.poll_once()
+    assert poller.sent == {}
+    assert poller.current(trigger) is known
     await poller.aclose()
 
 
