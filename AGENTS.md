@@ -11,11 +11,10 @@ condition the user has configured is met, sends an HTTP request carrying a JSON 
 that describes what happened. It is a Home Assistant app: it runs inside Home Assistant,
 and Home Assistant's webhook automations receive what it sends.
 
-**No other use is intended**, decided on 2026-12-29. The documents describe the app and
-nothing else. The code still serves outside Home Assistant too (the password login and
-its setup code, the image's own entrypoint and health check, the PyPI package), and its
-tests still run. None of that is documented for users, and new work does not have to
-serve it.
+**No other use is intended**, decided on 2026-12-29, and the code serves no other. The
+settings pages have no login of their own and answer only Home Assistant's proxy.
+Nothing is published to PyPI or Docker Hub. Started anywhere else, stormhook still polls
+and delivers, but its pages open for nobody.
 
 **Status: early, released as 0.3.0.** The service runs and answers `GET /health`, with a
 503 while a source it polls is stale (named in `stale_sources`) or while an enabled
@@ -334,8 +333,8 @@ Two collisions to keep straight:
   dependency.
 - **Configuration is two local files.** `config.toml` holds nothing secret or personal
   and can be backed up and shared freely. `secrets.toml` holds target URLs, SMTP and
-  MQTT credentials, the contact and email addresses, the location and the settings UI's
-  password hash, readable by the service's user only. Each setting lives in exactly one
+  MQTT credentials, the contact and email addresses and the location, readable by the
+  service's user only. Each setting lives in exactly one
   of them.
 - **A contact address is required before any source is polled.** NWS asks for one in
   the User-Agent. It is personal data: it lives only in local configuration, and it is
@@ -436,23 +435,19 @@ Two collisions to keep straight:
   renders Jinja2 pages; htmx adds in-place updates such as a test's live result. htmx
   is one vendored file, checked against the npm registry's integrity value and served
   from the image, never from a CDN; there is no npm build chain.
-- **The UI is behind a password login.** One local user. The password is hashed with
-  the standard library's `hashlib.scrypt` and kept in `secrets.toml`; the session is a
-  signed, `HttpOnly`, `SameSite=Strict` cookie, and every form that changes anything
-  also carries a CSRF token. Until a password is set, the UI shows only the page that
-  sets one, and that page asks for a one-time setup code stormhook prints to its log at
-  start, so whoever reaches the port first on the LAN cannot claim it. The callback and
-  health endpoints are not behind the login; the callback token is its own
-  authentication. The session's key is derived from `callback.key`, so no new key file
-  is kept, and the signature covers the stored hash, so a new password signs every
-  other session out. Five wrong passwords or setup codes from one address make it
-  wait, doubling up to 15 minutes. The UI serves plain HTTP, like the rest of
-  stormhook, so on a network that is not trusted it belongs behind a TLS proxy.
-- **The Home Assistant app is the one place without that password.** Home Assistant signs
-  people in and shows an app's pages through its own proxy, which always asks from
-  172.30.32.2. With `--home-assistant` the setup, login and password pages do not exist,
-  and everything but `/health` and `/callbacks/` answers that address alone, going by the
-  connection and never by a header, so uvicorn's reading of proxy headers is off. Those
+- **The UI has no login of its own**, decided on 2026-12-29 with the decision that
+  stormhook is a Home Assistant app only. Until then it had a password, a one-time setup
+  code printed to the log and a signed session cookie, for a stormhook outside Home
+  Assistant; all of that is removed. Every form that changes anything still carries a
+  CSRF token, checked against an `HttpOnly`, `SameSite=Strict` cookie. The callback and
+  health endpoints answer whoever can reach the port; the callback token is its own
+  authentication. A `[ui]` table with a password hash, left in a `secrets.toml` from
+  before, still loads and is used for nothing.
+- **Home Assistant signs people in.** It shows an app's pages through its own proxy,
+  which always asks from 172.30.32.2. Everything but `/health` and `/callbacks/` answers
+  that address alone, going by the connection and never by a header, so uvicorn's reading
+  of proxy headers is off. That holds however stormhook is started: the
+  `--home-assistant` flag the app's start script passes is taken and changes nothing. Those
   pages are for Home Assistant's administrators, which is checked twice. The Supervisor
   refuses every request made for anyone else, from 2026.10.2 on, because
   `home-assistant/config.yaml` sets `panel_admin`. stormhook refuses a request from the
@@ -478,8 +473,8 @@ Two collisions to keep straight:
   means to replace the token both use by a socket only root can open, and both would then
   stop, so nothing else may ever depend on it: no poll, no delivery and no failure email
   does. The pages still do not import a blueprint: a link opens Home Assistant's own page
-  for that, where somebody confirms it. The app's own health check
-  replaces the image's and asks only whether the port answers, since a restart for a stale
+  for that, where somebody confirms it. The app's health check, the
+  only one there is, asks only whether the port answers, since a restart for a stale
   source would lose the failure email that reports it. There has to be one: Home
   Assistant waits for a check to pass before it opens the pages, and takes `HEALTHCHECK
   NONE` for one that never does. Settings copied
@@ -507,7 +502,7 @@ Two collisions to keep straight:
   shows masked (scheme, host, port and the last four characters of the webhook id) and the
   SMTP and MQTT passwords not at all. The owner has to be able to paste a Webhook ID into
   another automation, so a button on the target asks for it: a `POST` with the form's token,
-  by somebody signed in, answered with that one id. No page holds it otherwise, not even in
+  answered with that one id. No page holds it otherwise, not even in
   its source, and nothing logs it. Every other secret can be replaced, never read back.
 - **The UI owns the configuration files.** It rewrites `config.toml` and `secrets.toml`
   whole, atomically (write a temporary file, then rename). Hand edits work while
@@ -515,7 +510,7 @@ Two collisions to keep straight:
   form is checked by the same models that load the files, so the UI cannot save what
   the loader would refuse, and a save starts everything again in the same process:
   the server stops, the files are read again, and a new service and server start, as
-  at a real start. Setting or changing the password needs no restart.
+  at a real start.
 - **A test from the UI** sends the trigger's payload once, with no retries, made up and
   flagged `delivery.test`, to the trigger's target. Its callback token is random and
   held in memory only, so a test touches neither `callbacks.json`, the outbox nor the
@@ -634,18 +629,16 @@ both change with ordinary work, and CI shows the current result.
 | Lint | `ruff check .` | clean |
 | Format | `ruff format --check .` | clean |
 | Type check | `mypy stormhook tests` | strict, clean |
-| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and saved state in the current directory; `--data-dir` names another |
+| Run | `stormhook` (or `python -m stormhook`) | serves on 127.0.0.1:5002, configuration and saved state in the current directory; `--data-dir` names another. `/health` answers; the pages answer only Home Assistant's proxy, so nothing opens them from a checkout |
 | Test email | `stormhook --test-email`, or `docker run --rm --volume stormhook-data:/data stormhook --test-email` | on 2026-12-18, both with `security = "none"` against a stand-in SMTP server (the image's on a Docker network, with the data directory bound to `/data`): sent, exit 0, no address printed |
-| Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
-| Distributions | `python scripts/build_dists.py`, after installing `requirements-build.lock` | on 2026-12-23, the sdist and the wheel built from it; the wheel installed with `requirements.lock` in a fresh environment ran `stormhook --version` from outside the checkout, with its templates and static files |
+| Image | `docker build -t stormhook .` then `docker run --restart unless-stopped --publish 5002:5002 --volume stormhook-data:/data stormhook` | before its health check was taken out on 2026-12-29, and not built since: amd64 built, healthy, runs as `stormhook`, `/data` a volume it owns (mode 700); pointed at a live warning, it logged the trigger's `started` |
 | Pi image | `docker buildx build --platform linux/arm/v7 --load -t stormhook:armv7 .` | on 3.15, built under emulation from wheels alone (only stormhook itself was built), under three minutes; it started, answered `/health`, ran as `stormhook` and reached the NWS API over HTTPS |
 | Home Assistant app | `docker build --build-arg STORMHOOK=stormhook --build-arg BUILD_VERSION=latest -t stormhook-home-assistant home-assistant`, after the image | on 2026-12-27, run as Home Assistant runs it (its network, a `/data` made by root, without the four capabilities it is about to stop giving): stormhook ran as its own user with none, its pages worked through Home Assistant 2026.12.3's own proxy code, and it stopped with exit code 0 |
 
 CI runs the same, and adds Python 3.15 on Windows, which is not run locally: lint, the
-test matrix on Ubuntu and Windows, the image and Home Assistant app probes, a build and
-install of the wheel, and a rehearsal of the release's image build with nothing pushed,
-all summarised by one job named `gate`, which is the only check the ruleset on `main`
-should require.
+test matrix on Ubuntu and Windows, the image and Home Assistant app probes, and a
+rehearsal of the release's image builds with nothing pushed, all summarised by one job
+named `gate`, which is the only check the ruleset on `main` should require.
 
 A release is cut by bumping the version in `pyproject.toml` and
 `stormhook/__init__.py` together, adding its entry to `CHANGELOG.md` as
@@ -654,17 +647,15 @@ A release is cut by bumping the version in `pyproject.toml` and
 `git push origin v0.2.0`). Tag with git, not from the releases page: the workflow
 creates the GitHub release itself and fails if one already exists. The tag runs
 `.github/workflows/release.yml`, which refuses a tag that is not on main or does not
-match both version strings, builds the sdist and the wheel with
-`scripts/build_dists.py` and publishes them to PyPI through a trusted publisher (the
-`pypi` environment), builds the image for amd64, arm64 and arm/v7 through
-`mjaksn/workflows` and pushes it to `ghcr.io/mjaksn/stormhook` and Docker Hub as the
-version, as MAJOR.MINOR and as `latest`, checks that the pushed image starts and
+match both version strings, builds the image for amd64, arm64 and arm/v7 through
+`mjaksn/workflows` and pushes it to `ghcr.io/mjaksn/stormhook` as the version, as
+MAJOR.MINOR and as `latest`, checks that the pushed image starts and
 reports that version, and then creates the GitHub release with that version's
 `CHANGELOG.md` section as its notes. It also builds the Home Assistant app on that image,
 for amd64 and arm64, and pushes it to `ghcr.io/mjaksn/stormhook-home-assistant` with the
-same tags; the release page does not wait for that. CI builds and installs the wheel and
-rehearses both image builds on every pull request, so the release path is exercised before
-a tag needs it.
+same tags; the release page does not wait for that. Nothing goes to PyPI or Docker Hub:
+0.3.0 was the last release there. CI rehearses both image builds on every pull request,
+so the release path is exercised before a tag needs it.
 
 The Home Assistant app has the version of the image inside it, named in
 `home-assistant/config.yaml`. Home Assistant offers whatever version that file on main

@@ -753,8 +753,8 @@ run.
 Each setting lives in exactly one of the two; a setting in the wrong file is a
 configuration error, not a value to merge. The UI owns both files and rewrites them
 whole, so hand edits made while stormhook is stopped are read, but their comments and
-layout do not survive the next save. `secrets.toml` also holds the UI password's scrypt
-hash. For the location, examples use a public place, never a home.
+layout do not survive the next save. For the location, examples use a public place,
+never a home.
 
 ### Global
 
@@ -986,13 +986,9 @@ names already, and of two watch probabilities the lower would be the whole condi
 A test from the settings pages is made up for the trigger's own condition, the one that
 is not under `or`.
 
-The settings UI's password is kept in `secrets.toml` as its scrypt hash, written by
-the UI and never by hand:
-
-```toml
-[ui]
-password_hash = "scrypt$16384$8$1$<salt>$<hash>"
-```
+The settings pages have no password of their own. A `[ui]` table with a
+`password_hash`, left in a `secrets.toml` by a stormhook from before, is still read, so
+that settings copied from one load, and is used for nothing.
 
 Not specified yet, so `stormhook/config.py` refuses them until their shape is agreed:
 forecast metrics other than the minimum and maximum temperature.
@@ -1068,7 +1064,9 @@ Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19, 2026-12
     each item starts and ends on its own, and an outlook period is held to the conditions
     of the day it started under.
 28. **stormhook is a Home Assistant app, with no other use intended**, decided on
-    2026-12-29. The documents describe the app only.
+    2026-12-29. The documents describe the app only, and the code serves nothing else:
+    the pages' own password and setup code are gone, since Home Assistant signs people
+    in, and nothing is released to PyPI or Docker Hub.
 29. **Home Assistant shows a notification while stormhook itself is failing**, as a third
     exception to the one action: for a stale source until it is read again, and for an
     automation not confirmed to have run. The app asks for Home Assistant's API for that

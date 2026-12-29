@@ -6,10 +6,12 @@ says how.
 
 ## Unreleased
 
-stormhook is now a Home Assistant app and nothing else. This release adds notifications in
-Home Assistant about stormhook's own failures, triggers that watch for more than one
-thing, and a name of your own in the blueprints. An existing configuration works as it is.
-One that has an `or` in it does not load in 0.3.0 or earlier.
+stormhook is now a Home Assistant app and nothing else. If you run it in a container of
+your own, stay on 0.3.0 or move to the app: from this version the settings pages open
+only inside Home Assistant. This release adds notifications in Home Assistant about
+stormhook's own failures, triggers that watch for more than one thing, and a name of your
+own in the blueprints. An existing configuration works as it is. One that has an `or` in
+it does not load in 0.3.0 or earlier.
 
 ### Added
 
@@ -44,13 +46,22 @@ One that has an `or` in it does not load in 0.3.0 or earlier.
 
 - The app now asks for access to Home Assistant's own API, which it uses only to make and
   dismiss those notifications.
-- The documents describe the Home Assistant app only. Running stormhook in a container of
-  your own or from PyPI is no longer documented or intended. The app's documentation still
-  says how to move your settings over from a container.
+- The documents describe the Home Assistant app only. The app's documentation still says
+  how to move your settings over from a stormhook in a container.
 - Where a saved delivery is dropped because its trigger no longer watches that day, the
   delivery history and the log say so, as in "no longer watches the tornado outlook for
   tomorrow". They named the day the trigger watches now, which a trigger with several
   conditions can have more than one of.
+
+### Removed
+
+- The settings pages' own password, with its setup code and the Password page. Home
+  Assistant signs people in, and the pages answer only Home Assistant, for one of its
+  administrators. A stormhook started anywhere else still polls and sends, but nobody can
+  open its pages.
+- The releases on PyPI and Docker Hub. 0.3.0 is the last version on either. The image on
+  GHCR still comes out with each release, since the app is built on it.
+- The health check of that image. The app has its own.
 
 ## 0.3.0 - 2026-12-28
 

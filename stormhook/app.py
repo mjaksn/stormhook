@@ -104,11 +104,11 @@ def create_app(
 
     If polling ends other than at shutdown, the end is logged, ``/health`` answers
     503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.serve`
-    passes one that stops the server and exits with an error, which is what a
-    container's restart policy acts on; a failing health check alone restarts
-    nothing. ``needs_polling`` says an enabled trigger reads a source, so that running
-    without a service is reported rather than looking healthy. ``ui`` adds the settings
-    pages (:mod:`stormhook.ui`).
+    passes one that stops the server and exits with an error, which is what Home
+    Assistant's watchdog acts on where it is on; a 503 alone restarts nothing.
+    ``needs_polling`` says an enabled trigger reads a source, so that running without a
+    service is reported rather than looking healthy. ``ui`` adds the settings pages
+    (:mod:`stormhook.ui`).
 
     The application can be started once: stopping it closes the service's clients.
     """

@@ -468,7 +468,7 @@ async def save_email(request: Request) -> Response:
     """Set up the failure email, or turn it off.
 
     A blank password keeps the saved one, but only while the server, its port, the
-    security and the username stay the same: otherwise a session could send the saved
+    security and the username stay the same: otherwise the pages could send the saved
     password somewhere new, or in the clear.
     """
     moved = False

@@ -2,8 +2,8 @@
 
 ``config.toml`` holds nothing secret or personal and is safe to back up or share.
 ``secrets.toml`` holds target URLs, SMTP and MQTT credentials, the contact and email
-addresses, the location and the settings UI's password hash. Each setting lives in exactly one of
-them, so a key in the wrong file is an error rather than something to merge.
+addresses and the location. Each setting lives in exactly one of them, so a key in the
+wrong file is an error rather than something to merge.
 
 The two files are written one after the other, so a crash can leave them out of step.
 The loader tolerates both ways that can happen: a URL for a target that no longer
