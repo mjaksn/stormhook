@@ -323,8 +323,10 @@ async def status_page(request: Request) -> Response:
             "hears_callbacks": (
                 service is None or service.publisher is None or service.publisher.hears_callbacks
             ),
-            # False only once Home Assistant has not taken a notification.
-            "notifying": (
+            # False once Home Assistant has not taken a notification, and while there is
+            # no token to make one with.
+            "notifying": ui.home_assistant.has_token
+            and (
                 service is None or service.notifier is None or service.notifier.working is not False
             ),
             "missing": [p for p in settings.problems() if p not in settings.polling_problems()],

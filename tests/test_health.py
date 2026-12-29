@@ -96,7 +96,8 @@ def test_health_says_whether_home_assistant_takes_notifications_without_failing_
     body = client.get("/health")
     # The weather is still watched, so this does not make stormhook unhealthy.
     assert (body.status_code, body.json()["home_assistant_reached"]) == (200, False)
+    # Before the first one there is nothing it has not taken, as the status page has it.
     service.notifier = cast(Notifier, SimpleNamespace(working=None))
-    assert client.get("/health").json()["home_assistant_reached"] is False
+    assert client.get("/health").json()["home_assistant_reached"] is True
     service.notifier = cast(Notifier, SimpleNamespace(working=True))
     assert client.get("/health").json()["home_assistant_reached"] is True

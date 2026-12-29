@@ -429,9 +429,12 @@ def test_the_apps_flag_changes_nothing(tmp_path: Path, monkeypatch: pytest.Monke
     assert server.proxy_headers is False
 
 
-def test_the_app_runs_without_its_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_app_runs_without_its_token_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     # Home Assistant means to stop giving it. The weather does not depend on it.
     monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
     ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
+    assert "Home Assistant gave stormhook no token" in caplog.text
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None

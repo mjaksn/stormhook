@@ -3141,7 +3141,9 @@ async def test_the_status_page_says_when_home_assistant_takes_no_notifications(
     service = Service(config.load(data_dir), data_dir, callback_key=b"k" * 32)
     notifier = SimpleNamespace(working=None)
     said = "Home Assistant is not taking stormhook's notifications"
-    async for client, _ in signed_in(ui_for(data_dir, service=service)):
+    with_token = HomeAssistant("made-up-supervisor-token", address=OWN_ADDRESS)
+    ui = ui_for(data_dir, service=service, home_assistant=with_token)
+    async for client, _ in signed_in(ui):
         assert said not in (await client.get("/")).text
         service.notifier = cast(Notifier, notifier)
         # Nothing has been tried yet, so nothing is known to be wrong.
@@ -3150,6 +3152,9 @@ async def test_the_status_page_says_when_home_assistant_takes_no_notifications(
         assert said in (await client.get("/")).text
         notifier.working = True
         assert said not in (await client.get("/")).text
+    # With no token there is nothing to make one with, which must not look like all is well.
+    async for client, _ in signed_in(ui_for(data_dir, service=service)):
+        assert said in (await client.get("/")).text
 
 
 @pytest.mark.anyio

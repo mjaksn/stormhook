@@ -344,7 +344,17 @@ class PolledSource(ABC):
     @property
     def sound(self) -> bool:
         """Whether the source is known to be fine: read whole, not stale, or read by nothing."""
-        return self.retired or (self.last_good() is not None and not self.stale)
+        return self.retired or (
+            self.last_good() is not None and not self.stale and self._read_whole()
+        )
+
+    def _read_whole(self) -> bool:
+        """Whether every part the source reads has been read since the start.
+
+        A part that has not may be as unread as before a restart, though it is not yet
+        past the limit again, so what was said of it then is not known to be over.
+        """
+        return True
 
     def current(self, trigger: Trigger) -> bool:
         """Whether what ``trigger`` has started, or that it has nothing, is known now.
@@ -530,8 +540,12 @@ class PolledSource(ABC):
                 self._stale_settled = unread.settled
             more = not parts <= self._stale_parts
             self._stale_parts = parts
+            clause = None if unread is None else unread.clause
+            # What is wrong now, which names less once one part of several is read again.
+            self.trouble = mail.stale(
+                self.name, minutes, at=self.trusted_now(), unread=clause
+            ).detail
             if more:
-                clause = None if unread is None else unread.clause
                 self.log.warning(
                     "%s are stale: %s for over %d minutes",
                     self.name,
@@ -539,7 +553,6 @@ class PolledSource(ABC):
                     minutes,
                 )
                 event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=clause)
-                self.trouble = event.detail
         elif self._stale:
             self.trouble = None
             self.log.info("%s are current again", self.name)

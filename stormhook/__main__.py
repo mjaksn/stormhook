@@ -153,6 +153,12 @@ def main(argv: list[str] | None = None) -> None:
     home_assistant = HomeAssistant(
         os.environ.get("SUPERVISOR_TOKEN"), address=own_address(args.port)
     )
+    if not home_assistant.has_token:
+        # Failing quietly is the worst failure, and this takes away one way of saying so.
+        log.warning(
+            "Home Assistant gave stormhook no token, so it will show no notification when "
+            "stormhook itself fails, and cannot say which MQTT broker it uses"
+        )
     while True:
         if not serve(args, settings, home_assistant):
             return
@@ -204,7 +210,10 @@ def serve(
         boot=secrets.token_urlsafe(8),
         service=service,
     )
-    app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui)
+    # With nothing polled there is no service to run a notifier, and what Home Assistant
+    # still shows about a source from before is over.
+    idle = home_assistant.notifier() if service is None else None
+    app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui, notifier=idle)
     server = uvicorn.Server(
         uvicorn.Config(
             app,

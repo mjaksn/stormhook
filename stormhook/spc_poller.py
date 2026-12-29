@@ -241,6 +241,10 @@ class SpcOutlookPoller(PolledSource):
             "no hazard's probabilities are overdue any more",
         )
 
+    def _read_whole(self) -> bool:
+        """Whether every hazard's files have been read since the start."""
+        return all(hazard in self._hazard_read_at for hazard in self.hazards())
+
     def last_good(self) -> datetime | None:
         """Return the last read of all that is now stale, the earliest of them.
 

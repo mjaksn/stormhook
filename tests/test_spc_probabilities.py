@@ -731,6 +731,52 @@ async def test_a_second_hazard_gone_stale_while_the_first_still_is_gets_an_email
 
 
 @pytest.mark.anyio
+async def test_what_the_source_says_is_wrong_names_what_is_unread_now(
+    data_dir: Path, target: Target
+) -> None:
+    # Home Assistant's notification is worded from this, and shows what is wrong now.
+    ticks = [0.0]
+    spc = Failing(every_file(), set())
+    poller = ticking_poller(data_dir, spc, target, ticks, Recorder(), WIND_TRIGGER)
+    await at(poller, ticks, 0)
+    assert poller.trouble is None and poller.sound
+    spc.failing.add("day2otlk_torn")
+    await at(poller, ticks, 61)
+    spc.failing.add("day2otlk_wind")
+    await at(poller, ticks, 121)
+    assert poller.trouble is not None
+    assert poller.trouble.startswith("The tornado probabilities have not been read")
+    await at(poller, ticks, 182)
+    assert poller.trouble.startswith("The tornado and wind probabilities have not been read")
+    spc.failing.discard("day2otlk_torn")
+    await at(poller, ticks, 190)
+    # One of them is read again. That is no news for an email, but the wording follows.
+    assert poller.trouble.startswith("The wind probabilities have not been read")
+    assert not poller.sound
+    spc.failing.clear()
+    await at(poller, ticks, 195)
+    assert poller.trouble is None and poller.sound
+    await poller.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_hazard_not_read_since_the_start_is_not_known_to_be_fine(
+    data_dir: Path, target: Target
+) -> None:
+    # A notification from before a restart may still be true of it, so it is left alone.
+    ticks = [0.0]
+    spc = Failing(every_file(), {"day2otlk_torn"})
+    poller = ticking_poller(data_dir, spc, target, ticks, Recorder(), WIND_TRIGGER)
+    await at(poller, ticks, 0)
+    assert poller.last_success is not None
+    assert poller.trouble is None and not poller.sound
+    spc.failing.clear()
+    await at(poller, ticks, 1)
+    assert poller.sound
+    await poller.aclose()
+
+
+@pytest.mark.anyio
 async def test_the_all_clear_counts_from_the_last_read_before_the_first_hazard_went_stale(
     data_dir: Path, target: Target
 ) -> None:

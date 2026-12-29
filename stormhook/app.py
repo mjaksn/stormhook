@@ -21,6 +21,7 @@ from stormhook.callbacks import BODY_LIMIT, Said, read_body
 from stormhook.service import Service
 
 if TYPE_CHECKING:
+    from stormhook.notifications import Notifier
     from stormhook.ui import UiContext
 
 log = logging.getLogger("stormhook.nws_alerts")
@@ -99,6 +100,7 @@ def create_app(
     on_stop: Callable[[], None] | None = None,
     needs_polling: bool = False,
     ui: UiContext | None = None,
+    notifier: Notifier | None = None,
 ) -> FastAPI:
     """Build the application, running ``service`` in the background while it serves.
 
@@ -108,7 +110,8 @@ def create_app(
     Assistant's watchdog acts on where it is on; a 503 alone restarts nothing.
     ``needs_polling`` says an enabled trigger reads a source, so that running without a
     service is reported rather than looking healthy. ``ui`` adds the settings pages
-    (:mod:`stormhook.ui`).
+    (:mod:`stormhook.ui`). ``notifier`` is for an application with no service: with
+    nothing polled, it dismisses what Home Assistant still shows about a source.
 
     The application can be started once: stopping it closes the service's clients.
     """
@@ -142,7 +145,18 @@ def create_app(
     async def _polling(app: FastAPI) -> AsyncIterator[None]:
         nonlocal shutting_down, started
         if service is None:
-            yield
+            if notifier is None:
+                yield
+                return
+            # No source is polled, so each one's notification is dismissed, once.
+            dismissing = asyncio.create_task(notifier.run(), name="notifications")
+            try:
+                yield
+            finally:
+                dismissing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await dismissing
+                await notifier.aclose()
             return
         if started:
             raise RuntimeError("an application with a service can be started only once")
@@ -260,7 +274,8 @@ def create_app(
         if service.publisher is not None:
             body["mqtt_connected"] = service.publisher.connected
         if service.notifier is not None:
-            body["home_assistant_reached"] = service.notifier.working is True
+            # As the status page has it: false once it has not taken a notification.
+            body["home_assistant_reached"] = service.notifier.working is not False
         return body
 
     @app.post(
