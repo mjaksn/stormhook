@@ -37,6 +37,7 @@ STATE_FILES = (
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
+    from stormhook.notifications import Notifier
     from stormhook.service import Service
 
 
@@ -48,7 +49,8 @@ class UiContext:
     its MQTT broker. ``restart`` asks the process to start again with the saved
     settings. ``boot`` names this start, so a page waiting for a restart can tell it
     happened. ``service`` is what is polling, if anything, for the status and history
-    pages.
+    pages. ``idle_notifier`` is what dismisses Home Assistant's notifications while
+    nothing polls, if Home Assistant gave a token.
     """
 
     data_dir: Path
@@ -56,6 +58,7 @@ class UiContext:
     restart: Callable[[], None] | None = None
     boot: str = ""
     service: Service | None = None
+    idle_notifier: Notifier | None = None
     probes: Probes = field(default_factory=Probes)
     email_test: EmailTest = field(default_factory=EmailTest)
     # One save at a time, since each reads both files, changes them and writes them
@@ -65,6 +68,11 @@ class UiContext:
     saving: asyncio.Lock = field(default_factory=asyncio.Lock)
     loading: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     _history: History | None = None
+
+    @property
+    def notifier(self) -> Notifier | None:
+        """What tells Home Assistant now: the service's, or the one for when nothing polls."""
+        return self.idle_notifier if self.service is None else self.service.notifier
 
     @property
     def history(self) -> History:

@@ -384,7 +384,7 @@ async def test_one_that_cannot_be_made_is_given_up_and_holds_up_no_other(
 
     async def faulty(notification: str, message: str | None) -> str | None:
         tried.append(notification)
-        if notification == CALLBACK:
+        if notification.startswith("stormhook.callback."):
             raise ValueError(f"about {TOKEN}")
         return await tell(notification, message)
 
@@ -392,12 +392,50 @@ async def test_one_that_cannot_be_made_is_given_up_and_holds_up_no_other(
     # The automation's sorts first, and a source's must still be made after it.
     assert not await notifier.tick()
     assert home_assistant.about(ALERTS) == [created(ALERTS, STALE)]
-    # The status page and /health say so, since nobody was told about that automation.
-    assert notifier.working is False
+    # Home Assistant took the one it was asked to, which is all that this says.
+    assert notifier.working is True
     await notifier.tick()
     assert tried.count(CALLBACK) == 1
+    # Another one lost the same way is another line: it is gone for good as well.
+    siren = mail.About("siren", "Siren", "started", "Tornado Warning", "ha")
+    notifier.report(mail.callback_missed(siren, at=NOW))
+    await notifier.tick()
     said = [r.getMessage() for r in caplog.records if r.name == "stormhook.notifications"]
-    assert said == ["A notification for Home Assistant could not be made (ValueError); it is lost"]
+    lost = "A notification for Home Assistant could not be made (ValueError); it is lost"
+    assert said == [lost, lost]
+    assert all(r.levelno == logging.ERROR for r in caplog.records)
+    assert TOKEN not in caplog.text
+    await notifier.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_dismissal_that_cannot_be_made_is_tried_again_and_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Left as done, Home Assistant would go on showing a source as stale that is read.
+    home_assistant = HomeAssistantStub()
+    alerts = Stub("nws.alerts", trouble=STALE)
+    notifier = notifier_for(home_assistant, alerts, Stub("spc.md", trouble="Made up."))
+    await notifier.tick()
+    alerts.trouble, alerts.sound = None, True
+    tell = notifier._tell
+    faults = [ValueError(f"about {TOKEN}"), ValueError(f"about {TOKEN}")]
+
+    async def faulty(notification: str, message: str | None) -> str | None:
+        if notification == ALERTS and faults:
+            raise faults.pop()
+        return await tell(notification, message)
+
+    notifier._tell = faulty  # type: ignore[method-assign]
+    assert not await notifier.tick()
+    assert not await notifier.tick()
+    assert dismissed(ALERTS) not in home_assistant.calls
+    assert await notifier.tick()
+    assert home_assistant.about(ALERTS)[-1] == dismissed(ALERTS)
+    said = [r.getMessage() for r in caplog.records if r.name == "stormhook.notifications"]
+    assert said == [
+        "A notification for Home Assistant could not be dismissed (ValueError); trying again"
+    ]
     assert TOKEN not in caplog.text
     await notifier.aclose()
 
@@ -457,29 +495,71 @@ async def test_a_home_assistant_that_refuses_is_asked_again_after_the_longer_wai
 
 
 @pytest.mark.anyio
-async def test_a_fault_in_a_round_shows_as_not_working_and_is_logged_once(
+async def test_a_fault_in_a_round_shows_as_not_working_until_a_round_is_done_again(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     home_assistant = HomeAssistantStub()
     notifier = notifier_for(home_assistant)
+    broken = [True]
 
-    def broken() -> list[Source]:
-        raise RuntimeError(f"about {TOKEN}")
+    def sources() -> list[Source]:
+        if broken[0]:
+            raise RuntimeError(f"about {TOKEN}")
+        return []
 
-    notifier.sources = broken
+    notifier.sources = sources
     waits: list[float] = []
+    seen: list[bool | None] = []
 
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
+        seen.append(notifier.working)
         if len(waits) == 3:
+            broken[0] = False
+        if len(waits) == 4:
             raise asyncio.CancelledError
 
     notifier._sleep = sleep
     with pytest.raises(asyncio.CancelledError):
         await notifier.run()
-    assert notifier.working is False
+    # Not working while the rounds fail, and working again once one is done. The fourth
+    # round dismissed what nothing polls, and Home Assistant took that.
+    assert seen == [False, False, False, True]
+    assert waits == [notifications.RETRY_SECONDS] * 3 + [notifications.LOOK_SECONDS]
     assert caplog.text.count("Notifications for Home Assistant failed (RuntimeError)") == 1
     assert TOKEN not in caplog.text
+    await notifier.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_round_done_again_with_nothing_to_say_is_not_left_as_not_working() -> None:
+    # Nothing is due for days at a time, so the next notification taken cannot be what
+    # clears it.
+    home_assistant = HomeAssistantStub()
+    notifier = notifier_for(home_assistant, Stub("nws.alerts", trouble=STALE))
+    await notifier.tick()
+    assert notifier.working is True
+    real, rounds = notifier.tick, [RuntimeError("made up"), None, None]
+
+    async def tick() -> bool:
+        fault = rounds.pop(0)
+        if fault is not None:
+            raise fault
+        return await real()
+
+    seen: list[bool | None] = []
+
+    async def sleep(seconds: float) -> None:
+        seen.append(notifier.working)
+        if len(seen) == 3:
+            raise asyncio.CancelledError
+
+    notifier.tick = tick  # type: ignore[method-assign]
+    notifier._sleep = sleep
+    with pytest.raises(asyncio.CancelledError):
+        await notifier.run()
+    assert seen == [False, True, True]
+    assert len(home_assistant.about(ALERTS)) == 1
     await notifier.aclose()
 
 

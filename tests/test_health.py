@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import pytest
 from fastapi.testclient import TestClient
 
 from stormhook import config
@@ -96,8 +97,20 @@ def test_health_says_whether_home_assistant_takes_notifications_without_failing_
     body = client.get("/health")
     # The weather is still watched, so this does not make stormhook unhealthy.
     assert (body.status_code, body.json()["home_assistant_reached"]) == (200, False)
-    # Before the first one there is nothing it has not taken, as the status page has it.
+    # Before the first one nothing is known of Home Assistant, and it does not say so.
     service.notifier = cast(Notifier, SimpleNamespace(working=None))
-    assert client.get("/health").json()["home_assistant_reached"] is True
+    assert client.get("/health").json()["home_assistant_reached"] is None
     service.notifier = cast(Notifier, SimpleNamespace(working=True))
     assert client.get("/health").json()["home_assistant_reached"] is True
+
+
+@pytest.mark.parametrize("working", [None, False, True])
+def test_health_says_whether_home_assistant_takes_notifications_with_nothing_polled(
+    working: bool | None,
+) -> None:
+    # A dismissal Home Assistant refuses would otherwise show nowhere but the log.
+    notifier = cast(Notifier, SimpleNamespace(working=working))
+    body = TestClient(create_app(None, notifier=notifier)).get("/health")
+    assert (body.status_code, body.json()["home_assistant_reached"]) == (200, working)
+    # Without a token there is no notifier, and nothing to say of Home Assistant.
+    assert "home_assistant_reached" not in TestClient(create_app(None)).get("/health").json()

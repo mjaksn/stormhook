@@ -104,11 +104,23 @@ class Notifier:
         self._want: dict[str, str | None] = {}
         self._said: dict[str, str | None] = {}
         self._said_at: dict[str, float] = {}
-        # Whether Home Assistant took the last one, or None before the first. False
-        # also after one that could not be made at all, or a round that failed.
-        self.working: bool | None = None
+        # Whether Home Assistant took the last one it was asked to, or None before the
+        # first, and whether the last round failed by itself: see working.
+        self._took: bool | None = None
+        self._faulted = False
         # What was last logged as going wrong, so that the same thing is logged once.
         self._logged: tuple[str, str] | None = None
+
+    @property
+    def working(self) -> bool | None:
+        """Whether notifications get through, or None while none has been tried.
+
+        False once Home Assistant has not taken one, until it takes one again, and
+        while the rounds themselves fail, until one is done again. A notification that
+        could not be made at all is logged and does not show here: it says nothing of
+        Home Assistant, and nothing later would ever clear it.
+        """
+        return False if self._faulted else self._took
 
     def report(self, event: mail.Event) -> None:
         """Take one of the failure email's events, and note it if it is for here.
@@ -165,19 +177,19 @@ class Notifier:
             return type(e).__name__
         return None if answer.is_success else str(answer.status_code)
 
-    def _failed(self, text: str, reason: str, level: int = logging.WARNING) -> None:
-        """Note that something went wrong, and log it unless it is the last thing logged."""
+    def _once(self, text: str, reason: str, level: int = logging.WARNING) -> None:
+        """Log something that may go wrong at every try, unless it is the last thing logged."""
         if (text, reason) != self._logged:
             log.log(level, text, reason)
         self._logged = (text, reason)
-        self.working = False
 
     async def tick(self) -> bool:
         """Make Home Assistant's notifications match what is wrong now.
 
-        Return whether every one that was due is made. The first that Home Assistant does
-        not take ends the round, and everything still due is tried in the next. One that
-        cannot be made at all is lost, and the round goes on to the others.
+        Return whether every one that was due is made or dismissed. The first that Home
+        Assistant does not take ends the round, and everything still due is tried in the
+        next. One that cannot be made at all is lost, a dismissal that cannot be is tried
+        again in the next round, and either way the round goes on to the others.
         """
         self._look()
         made = True
@@ -185,32 +197,40 @@ class Notifier:
             try:
                 refused = await self._tell(notification, message)
             except Exception as e:
-                # Not Home Assistant's doing, so another try would fail the same way and
-                # hold up every notification after this one. The type only: the text
-                # could quote anything.
-                self._failed(
+                # Not Home Assistant's doing, and it must not hold up the notifications
+                # after this one. The type only: the text could quote anything.
+                made = False
+                if message is None:
+                    # A dismissal holds no text of anybody's, so the fault may pass.
+                    # Left as done, the notification would stay up for good.
+                    self._once(
+                        "A notification for Home Assistant could not be dismissed (%s);"
+                        " trying again",
+                        type(e).__name__,
+                    )
+                    continue
+                # Another try would fail the same way. Each one lost is gone for good,
+                # so each has a line of its own.
+                log.error(
                     "A notification for Home Assistant could not be made (%s); it is lost",
                     type(e).__name__,
                 )
                 self._said[notification] = message
                 self._said_at[notification] = self._monotonic()
-                made = False
                 continue
             if refused is not None:
-                self._failed(
-                    "Home Assistant did not take a notification (%s); trying again", refused
-                )
+                self._once("Home Assistant did not take a notification (%s); trying again", refused)
+                self._took = False
                 # It may have taken it all the same, with only the answer lost. Unsaid, a
                 # notification no longer wanted is dismissed and not left there.
                 self._said.pop(notification, None)
                 return False
             self._said[notification] = message
             self._said_at[notification] = self._monotonic()
-            if made:
-                if self.working is False:
-                    log.info("Home Assistant takes notifications again")
-                self.working = True
-                self._logged = None
+            if self._took is False:
+                log.info("Home Assistant takes notifications again")
+            self._took = True
+            self._logged = None
         return made
 
     async def run(self) -> None:
@@ -222,11 +242,13 @@ class Notifier:
         while True:
             try:
                 done = await self.tick()
+                self._faulted = False
             except Exception as e:
                 # The type only: the text could quote anything.
-                self._failed(
+                self._once(
                     "Notifications for Home Assistant failed (%s)", type(e).__name__, logging.ERROR
                 )
+                self._faulted = True
                 done = False
             await self._sleep(LOOK_SECONDS if done else RETRY_SECONDS)
 

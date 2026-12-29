@@ -204,16 +204,17 @@ def serve(
     except CallbackKeyError as e:
         # The message names the file, never a key.
         sys.exit(f"stormhook: {e}")
+    # With nothing polled there is no service to run a notifier, and what Home Assistant
+    # still shows about a source from before is over.
+    idle = home_assistant.notifier() if service is None else None
     ui = UiContext(
         data_dir=args.data_dir,
         home_assistant=home_assistant,
         restart=restart,
         boot=secrets.token_urlsafe(8),
         service=service,
+        idle_notifier=idle,
     )
-    # With nothing polled there is no service to run a notifier, and what Home Assistant
-    # still shows about a source from before is over.
-    idle = home_assistant.notifier() if service is None else None
     app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui, notifier=idle)
     server = uvicorn.Server(
         uvicorn.Config(

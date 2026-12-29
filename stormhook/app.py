@@ -154,9 +154,13 @@ def create_app(
                 yield
             finally:
                 dismissing.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await dismissing
-                await notifier.aclose()
+                try:
+                    # Whatever it ended with: run catches its own faults, and one that
+                    # got past that must not keep the client from being closed.
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await dismissing
+                finally:
+                    await notifier.aclose()
             return
         if started:
             raise RuntimeError("an application with a service can be started only once")
@@ -230,7 +234,7 @@ def create_app(
         service.publisher.take = take_message
 
     @app.get("/health", summary="Is the service up")
-    async def health(response: Response) -> dict[str, str | int | bool | list[str]]:
+    async def health(response: Response) -> dict[str, str | int | bool | list[str] | None]:
         """Say whether the service is up and polling, and which version it is.
 
         It answers 503 once polling has stopped, and while any source polled is stale
@@ -245,8 +249,9 @@ def create_app(
         callbacks that did not come within the timeout, and, if email is set up, the
         failure emails that could not be sent after their retries. With an MQTT broker
         set, ``mqtt_connected`` says whether the sensors are being published to it. In
-        the Home Assistant app, ``home_assistant_reached`` says whether Home Assistant
-        took the last notification stormhook had for it.
+        the Home Assistant app, ``home_assistant_reached`` is false once Home Assistant
+        has not taken a notification, or while the notifier itself fails, true once it
+        has taken one, and null while none has been tried.
         None of them changes the status: the service itself is still working.
         """
         if service is None and needs_polling:
@@ -261,8 +266,14 @@ def create_app(
             response.status_code = 503
             status = "stale"
         if service is None:
-            return {"status": status, "version": __version__}
-        body: dict[str, str | int | bool | list[str]] = {
+            idle: dict[str, str | int | bool | list[str] | None] = {
+                "status": status,
+                "version": __version__,
+            }
+            if notifier is not None:
+                idle["home_assistant_reached"] = notifier.working
+            return idle
+        body: dict[str, str | int | bool | list[str] | None] = {
             "status": status,
             "version": __version__,
             "stale_sources": service.stale_sources,
@@ -274,8 +285,8 @@ def create_app(
         if service.publisher is not None:
             body["mqtt_connected"] = service.publisher.connected
         if service.notifier is not None:
-            # As the status page has it: false once it has not taken a notification.
-            body["home_assistant_reached"] = service.notifier.working is not False
+            # Null until one has been tried: nothing is known of Home Assistant yet.
+            body["home_assistant_reached"] = service.notifier.working
         return body
 
     @app.post(

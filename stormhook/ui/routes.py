@@ -326,9 +326,7 @@ async def status_page(request: Request) -> Response:
             # False once Home Assistant has not taken a notification, and while there is
             # no token to make one with.
             "notifying": ui.home_assistant.has_token
-            and (
-                service is None or service.notifier is None or service.notifier.working is not False
-            ),
+            and (ui.notifier is None or ui.notifier.working is not False),
             "missing": [p for p in settings.problems() if p not in settings.polling_problems()],
             "steps": _first_steps(settings, ui.history),
             "triggers": len(settings.config.triggers),

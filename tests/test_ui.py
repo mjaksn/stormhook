@@ -3164,6 +3164,14 @@ async def test_the_status_page_says_when_home_assistant_takes_no_notifications(
     # With no token there is nothing to make one with, which must not look like all is well.
     async for client, _ in signed_in(ui_for(data_dir, service=service)):
         assert said in (await client.get("/")).text
+    # With nothing polled, what dismisses the notifications left is asked the same.
+    idle = ui_for(data_dir, home_assistant=with_token)
+    idle.idle_notifier = cast(Notifier, notifier)
+    async for client, _ in signed_in(idle):
+        notifier.working = False
+        assert said in (await client.get("/")).text
+        notifier.working = None
+        assert said not in (await client.get("/")).text
 
 
 @pytest.mark.anyio

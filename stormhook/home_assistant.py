@@ -91,12 +91,12 @@ class HomeAssistant:
 
     @property
     def has_token(self) -> bool:
-        """Whether Home Assistant gave the app the token it asks with."""
-        return self._token is not None
+        """Whether Home Assistant gave the app the token it asks with. An empty one is none."""
+        return bool(self._token)
 
     def notifier(self) -> Notifier | None:
         """Return what makes notifications in this Home Assistant, or None without a token."""
-        if self._token is None:
+        if not self._token:
             return None
         return Notifier(self._token, transport=self._transport)
 
