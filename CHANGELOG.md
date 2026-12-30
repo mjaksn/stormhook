@@ -70,6 +70,12 @@ it does not load in 0.3.0 or earlier.
   GHCR still comes out with each release, since the app is built on it.
 - The health check of that image. The app has its own.
 
+### Fixed
+
+- A forecast trigger that reports only `started` could report one low or high twice, if
+  its unit was changed while the first report was still waiting to be sent. Only the one
+  in the new unit goes now.
+
 ## 0.3.0 - 2026-12-28
 
 stormhook as a Home Assistant app, callbacks over MQTT, and settings pages that take less

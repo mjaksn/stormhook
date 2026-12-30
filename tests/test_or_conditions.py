@@ -527,6 +527,40 @@ async def test_a_saved_start_for_a_day_the_trigger_lost_is_not_sent_again_with_i
 
 
 @pytest.mark.anyio
+async def test_a_trigger_that_reports_no_end_starts_a_period_it_took_up_again_only_once(
+    tmp_path: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    # One condition, on tomorrow, and nothing but its start reported.
+    alone = ENHANCED.partition("[[triggers.or]]")[0].replace('"started", "ended"', '"started"')
+    settings_of(tmp_path, alone)
+    before = categorical.poller_for(tmp_path, categorical.Spc(categorical.files()), target)
+    await before.poll_once()
+    # Saved, not yet sent, when stormhook stops.
+    (queued,) = before.sender.pending
+    assert (queued.transition, queued.day) == ("started", "tomorrow")
+    await before.aclose()
+    # It watches today instead, and by now the same period is today's.
+    settings_of(tmp_path, alone.replace("tomorrow", "today"))
+    later = {
+        1: categorical.cake("ENH", issue="202612060600"),
+        2: categorical.cake("TSTM", issue="202612060600", expire="202612081200"),
+        3: categorical.cake("TSTM", issue="202612060600", expire="202612091200"),
+    }
+    again = categorical.poller_for(
+        tmp_path, categorical.Spc(later), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await again.poll_once()
+    old, new = again.sender.pending
+    assert (old.id, new.transition, new.day) == (queued.id, "started", "today")
+    await drain(again.sender)
+    await again.aclose()
+    # With no end queued between them, only the later start says that they are two. Both
+    # sent, under an id each, would run the automation twice for one period.
+    assert [(b["transition"], b["delivery"]["id"]) for b in target.bodies] == [("started", new.id)]
+    assert f"Dropped delivery {old.id}: trigger severe has started it again since" in caplog.text
+
+
+@pytest.mark.anyio
 async def test_a_start_still_queued_goes_when_its_period_is_kept_under_today(
     tmp_path: Path, target: Target
 ) -> None:
@@ -590,6 +624,29 @@ def test_a_forecast_trigger_can_watch_a_low_and_a_high(tmp_path: Path) -> None:
         "min_temperature/2026-12-06",
         "max_temperature/2026-12-06",
     }
+
+
+@pytest.mark.anyio
+async def test_a_unit_changed_before_a_lone_start_is_sent_gives_one_start(
+    tmp_path: Path, target: Target
+) -> None:
+    # Reported in another unit, the low starts anew, and with no end to come between, the
+    # start saved in the old unit would run the automation a second time.
+    low = FREEZE_OR_HEAT.partition("[[triggers.or]]")[0]
+    low = low.replace('"started", "ended"', '"started"')
+    settings_of(tmp_path, low)
+    before = forecast.poller_for(tmp_path, forecast.Api(forecast.ok(forecast.grid_body())), target)
+    await before.poll_once()
+    assert [d.transition for d in before.sender.pending] == ["started"]
+    await before.aclose()
+    settings_of(tmp_path, low.replace("below = 32", 'below = 0\nunit = "C"'))
+    again = forecast.poller_for(tmp_path, forecast.Api(forecast.ok(forecast.grid_body())), target)
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"]["value"], b["item"]["unit"]) for b in target.bodies] == [
+        ("started", -2, "C")
+    ]
 
 
 # A high within 4 hours, or a low within 48. From 23:00 UTC on the 5th the high of 57 on

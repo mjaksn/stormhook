@@ -633,8 +633,9 @@ all; one alone is refused at start, since it would skip the login without saying
   alert: a receiver that hears only ends would take one for the all-clear. stormhook
   remembers a removed trigger's name and what it reported for this. A saved `started` or
   `updated` is dropped once the trigger no longer reports the alert to that target, or
-  no longer reports that transition. A `started` that fails does not stop the `updated`
-  and `ended` after it.
+  no longer reports that transition, or has started the item again since with no `ended`
+  between the two, as one that reports only `started` does when its day or unit is
+  changed. A `started` that fails does not stop the `updated` and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
   nothing whose outcome was saved is sent again. A delivery is saved in its source's

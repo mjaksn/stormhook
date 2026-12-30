@@ -1061,14 +1061,24 @@ class Sender:
         next poll sends its ``ended``, which would otherwise reach a target that never
         heard the start. Where the trigger reports no ``ended``, nothing would follow
         it, and a start for a range that is over is dropped, as for an alert.
+
+        Nor does one go that the trigger has started again since, with no ``ended``
+        queued between the two: a trigger that reports none and was moved to the day the
+        period has become, say. The later start is the one to send. Each has an id of
+        its own, so with both the automation would run twice.
         """
         # The alert as tracked now, or as planned once it is no longer tracked.
         item = (self._tracked or {}).get(delivery.item.id, delivery.item)
         day = delivery.day
-        ends = any(
-            d.transition == "ended" and d.lane == delivery.lane
+        # What is queued behind it. It is the first of its lane, or it would not be sent.
+        behind = [
+            d.transition
             for d in self._pending + self._staged
-        )
+            if d.lane == delivery.lane and d.id != delivery.id
+        ]
+        ends = "ended" in behind
+        turns = [t for t in behind if t != "updated"]
+        again = bool(turns) and turns[0] == "started"
         if day is not None and not ends:
             # A period kept on under the day it has become is judged by that day. With
             # its end queued behind, the period held now is another start's, and this
@@ -1090,6 +1100,8 @@ class Sender:
             if delivery.transition not in trigger.report
             else f"now sends to target {trigger.target}"
             if trigger.target != delivery.target
+            else "has started it again since"
+            if again
             else f"no longer watches the {getattr(item, 'product', '')} outlook for "
             f"{_DAY_WORDS.get(day, day)}"
             if day is not None and not watches_day(trigger, item, day)
