@@ -323,8 +323,10 @@ the status. A restart in place sets the counters back to 0, as any start does.
 flowchart TD
   H0(["GET /health"]) --> H1{"service?"}
   H1 -->|"None: no location or contact address"| H2{"needs_polling:<br/>an enabled trigger reads a source?"}
-  H2 -->|yes| H3(["503, status 'not polling', and the version"])
-  H2 -->|no| H4(["200, status 'ok', and the version:<br/>nothing to stop or go stale"])
+  H2 -->|yes| H3["503, status 'not polling', and the version"]
+  H2 -->|no| H4["200, status 'ok', and the version:<br/>nothing to stop or go stale"]
+  H3 --> HH
+  H4 --> HH
   H1 -->|yes| H5{"the polling task done?"}
   H5 -->|yes| H6["503, status 'polling stopped'<br/>(serve() is already shutting down to exit 1)"]
   H5 -->|no| H7{"any source stale, worked out now? (chart 5)"}

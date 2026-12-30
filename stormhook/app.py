@@ -254,12 +254,12 @@ def create_app(
         has taken one, and null while none has been tried.
         None of them changes the status: the service itself is still working.
         """
-        if service is None and needs_polling:
-            response.status_code = 503
-            return {"status": "not polling", "version": __version__}
         status = "ok"
         task = app.state.polling
-        if task is not None and task.done():
+        if service is None and needs_polling:
+            response.status_code = 503
+            status = "not polling"
+        elif task is not None and task.done():
             response.status_code = 503
             status = "polling stopped"
         elif service is not None and service.stale:

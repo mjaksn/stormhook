@@ -114,3 +114,19 @@ def test_health_says_whether_home_assistant_takes_notifications_with_nothing_pol
     assert (body.status_code, body.json()["home_assistant_reached"]) == (200, working)
     # Without a token there is no notifier, and nothing to say of Home Assistant.
     assert "home_assistant_reached" not in TestClient(create_app(None)).get("/health").json()
+
+
+def test_health_says_whether_home_assistant_takes_dismissals_while_a_trigger_waits_for_setup() -> (
+    None
+):
+    # A trigger is enabled before there is a location or a contact address. The notifier
+    # runs all the same, so what it says must not go missing with the 503.
+    notifier = cast(Notifier, SimpleNamespace(working=False))
+    app = create_app(None, needs_polling=True, notifier=notifier)
+    body = TestClient(app).get("/health")
+    assert body.status_code == 503
+    assert body.json()["status"] == "not polling"
+    assert body.json()["home_assistant_reached"] is False
+    # Without a token there is no notifier, and nothing to say of Home Assistant.
+    without = TestClient(create_app(None, needs_polling=True)).get("/health")
+    assert without.status_code == 503 and "home_assistant_reached" not in without.json()
