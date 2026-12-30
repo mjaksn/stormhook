@@ -33,6 +33,13 @@
       fields(other).forEach(function (field) {
         field.value = "";
       });
+      // A box left ticked would be on the next one added, which takes this one's place.
+      Array.prototype.forEach.call(
+        other.querySelectorAll('input[type="checkbox"]'),
+        function (box) {
+          box.checked = false;
+        }
+      );
       other.hidden = true;
       offer();
     });

@@ -424,7 +424,8 @@ A probability trigger with conditions on two hazards reads both, and each hazard
 is an item of its own. A tornado risk and a hail risk that both meet their conditions are
 two `started`s. The trigger counts as read only as lately as the hazard read longest ago,
 and its sensor is unavailable while a file for any one of its conditions is unread or does
-not cover that condition's day yet.
+not cover that condition's day yet, unless it is on already for another of them: a tornado
+risk that is known still shows while the hail files cannot be read.
 
 ## 6. SPC mesoscale discussions
 
