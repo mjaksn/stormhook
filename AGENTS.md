@@ -491,9 +491,11 @@ Two collisions to keep straight:
   out every five seconds from what the source says, not from its events: one is wanted
   while the source is stale, in the failure email's words, and none once it is read whole
   again or nothing reads it. A source not read since the start and not yet stale is left
-  alone, since a notification from before a restart may still be true. Home Assistant may
-  not keep a notification across its own restart, so a stale source's is made again every
-  ten minutes. One about an automation (a failed delivery, a missed callback or one that
+  alone, since a notification from before a restart may still be true. Nor is one made
+  again for a source that is no longer stale while a part of it is still unread. One alert
+  or forecast value that could not be read keeps no notification up, as it does not make
+  its source stale. Home Assistant may not keep a notification across its own restart, so
+  a stale source's is made again every ten minutes. One about an automation (a failed delivery, a missed callback or one that
   said failed, for a trigger that expects a callback) is made once per event under the
   trigger's id and never dismissed by stormhook, a late success included. The ids are
   `stormhook.<source>.problem` and `stormhook.callback.<trigger id>.problem`, and the

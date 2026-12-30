@@ -333,7 +333,11 @@ class AlertsPoller:
 
     @property
     def sound(self) -> bool:
-        """Whether the alerts have been read since the start and are not stale."""
+        """Whether the alerts have been read since the start and are not stale.
+
+        One listed that could not be read does not count against it: it does not make the
+        alerts stale, so nothing said of them being stale is about it.
+        """
         return self.last_success is not None and not self.stale
 
     def current(self, trigger: Trigger) -> bool:

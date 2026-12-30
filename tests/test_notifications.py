@@ -92,6 +92,7 @@ def dismissed(notification: str) -> tuple[str, dict[str, Any]]:
 
 ALERTS = "stormhook.nws.alerts.problem"
 CALLBACK = "stormhook.callback.tornado.problem"
+DISCUSSIONS = "stormhook.spc.md.problem"
 
 
 @pytest.mark.anyio
@@ -129,6 +130,40 @@ async def test_a_source_not_read_since_the_start_is_left_as_it_is() -> None:
     alerts.sound = True
     await notifier.tick()
     assert home_assistant.about(ALERTS) == [dismissed(ALERTS)]
+    await notifier.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_source_no_longer_stale_but_not_read_whole_is_not_said_to_be_stale_again() -> None:
+    # The list of discussions is fetched again, and one text in it is not read yet. What
+    # was said is left up, since not all is well, but it is not true enough to repeat.
+    home_assistant = HomeAssistantStub()
+    ticks = [0.0]
+    discussions = Stub("spc.md", trouble="No successful fetch.")
+    notifier = notifier_for(home_assistant, discussions, ticks=ticks)
+    await notifier.tick()
+    said = [created(DISCUSSIONS, "No successful fetch.")]
+    discussions.trouble = None
+    for ticks[0] in (5.0, notifications.REPEAT_SECONDS, 2 * notifications.REPEAT_SECONDS):
+        assert await notifier.tick()
+    assert home_assistant.about(DISCUSSIONS) == said
+    # Read whole, it is dismissed as ever.
+    discussions.sound = True
+    await notifier.tick()
+    assert home_assistant.about(DISCUSSIONS) == [*said, dismissed(DISCUSSIONS)]
+    await notifier.aclose()
+
+
+@pytest.mark.anyio
+async def test_one_home_assistant_did_not_take_is_dropped_once_it_is_no_longer_true() -> None:
+    home_assistant = HomeAssistantStub()
+    home_assistant.answers = [httpx2.ConnectError]
+    discussions = Stub("spc.md", trouble="No successful fetch.")
+    notifier = notifier_for(home_assistant, discussions)
+    assert not await notifier.tick()
+    discussions.trouble = None
+    await notifier.tick()
+    assert home_assistant.about(DISCUSSIONS) == []
     await notifier.aclose()
 
 
@@ -240,6 +275,30 @@ async def test_the_same_thing_happening_again_is_said_again() -> None:
     notifier.report(mail.callback_missed(ABOUT, at=NOW))
     await notifier.tick()
     notifier.report(mail.callback_missed(ABOUT, at=NOW))
+    await notifier.tick()
+    assert len(home_assistant.about(CALLBACK)) == 2
+    await notifier.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_same_thing_happening_while_the_first_is_being_made_is_said_again() -> None:
+    # Home Assistant shows the first before its answer is back, and somebody dismisses it.
+    # Taken for said by that answer, the second would never be seen.
+    home_assistant = HomeAssistantStub()
+    again = [mail.callback_missed(ABOUT, at=NOW)]
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        if CALLBACK in request.content.decode() and again:
+            notifier.report(again.pop())
+        return home_assistant(request)
+
+    notifier = Notifier(TOKEN, transport=httpx2.MockTransport(answer), monotonic=lambda: 0.0)
+    notifier.report(mail.callback_missed(ABOUT, at=NOW))
+    await notifier.tick()
+    assert len(home_assistant.about(CALLBACK)) == 1
+    await notifier.tick()
+    assert len(home_assistant.about(CALLBACK)) == 2
+    # Twice for the two that happened, and no more.
     await notifier.tick()
     assert len(home_assistant.about(CALLBACK)) == 2
     await notifier.aclose()

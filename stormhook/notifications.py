@@ -104,6 +104,9 @@ class Notifier:
         self._want: dict[str, str | None] = {}
         self._said: dict[str, str | None] = {}
         self._said_at: dict[str, float] = {}
+        # How many events each automation's was reported for, to tell whether another
+        # came while Home Assistant was being asked.
+        self._reports: dict[str, int] = {}
         # Whether Home Assistant took the last one it was asked to, or None before the
         # first, and whether the last round failed by itself: see working.
         self._took: bool | None = None
@@ -133,6 +136,7 @@ class Notifier:
             return
         notification = callback_id(event.unconfirmed)
         self._want[notification] = event.detail
+        self._reports[notification] = self._reports.get(notification, 0) + 1
         # Even in the same words as the last: the person may have dismissed that one.
         self._said.pop(notification, None)
 
@@ -147,7 +151,10 @@ class Notifier:
                 self._want[notification] = source.trouble
             elif source.sound:
                 self._want[notification] = None
-            # Otherwise it is not known yet: not read since the start, and not stale.
+            else:
+                # Not known yet: not stale, and not read whole. What Home Assistant shows
+                # is left as it is, but what was wrong is over, so it is not said again.
+                self._want.pop(notification, None)
 
     def _due(self) -> list[tuple[str, str | None]]:
         now = self._monotonic()
@@ -194,6 +201,7 @@ class Notifier:
         self._look()
         made = True
         for notification, message in self._due():
+            reports = self._reports.get(notification)
             try:
                 refused = await self._tell(notification, message)
             except Exception as e:
@@ -225,7 +233,10 @@ class Notifier:
                 # notification no longer wanted is dismissed and not left there.
                 self._said.pop(notification, None)
                 return False
-            self._said[notification] = message
+            if self._reports.get(notification) == reports:
+                # Otherwise another event came meanwhile. In the same words it would pass
+                # for said, though the person may have dismissed this one already.
+                self._said[notification] = message
             self._said_at[notification] = self._monotonic()
             if self._took is False:
                 log.info("Home Assistant takes notifications again")

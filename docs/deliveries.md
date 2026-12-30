@@ -76,7 +76,7 @@ update obsolete when its trigger reports `ended`.
 flowchart TD
     H(["The head of a lane"]) --> ST1{"Overtaken or obsolete?"}
     ST1 -->|"overtaken: a started known not to have<br/>arrived, and its ended is queued, or with<br/>no ended queued, the item is no<br/>longer tracked"| OVT["Drop it and the lane up to its end,<br/>save the state file"] --> SKIP
-    ST1 -->|"obsolete: not an ended, and the trigger is<br/>removed, disabled, on another source, target<br/>or day, no longer reports the transition,<br/>or no longer watches the item. Time passing<br/>alone does not count for a forecast start<br/>or update when the trigger reports ended"| SKIP["history: skipped. Its callback record<br/>forgotten. Logged as a warning"]
+    ST1 -->|"obsolete: not an ended, and the trigger is<br/>removed, disabled, on another source, target<br/>or day, no longer reports the transition,<br/>no longer watches the item, or has started it<br/>again since with no ended between. Time passing<br/>alone does not count for a forecast start<br/>or update when the trigger reports ended"| SKIP["history: skipped. Its callback record<br/>forgotten. Logged as a warning"]
     ST1 -->|"no"| CONF{"Did its automation call<br/>back between tries?"}
     CONF -->|"yes"| SKIP2["history: skipped, not sent again"]
     CONF -->|"no"| EXP["Expects a callback only while its trigger<br/>is enabled, expects one, reads this source<br/>and still points at this target; otherwise<br/>any record saved for it is forgotten"]
@@ -352,7 +352,7 @@ flowchart TD
     TR -->|"yes"| C["Wanted: one, in the failure email's words,<br/>replaced when more goes unread"]
     TR -->|"no"| RD{"Read whole since the start,<br/>or read by nothing now?"}
     RD -->|"yes"| D
-    RD -->|"no"| L(["Left as it is: one from before<br/>a restart may still be true"])
+    RD -->|"no"| L(["Left as it is, and not made again:<br/>one from before a restart may still be true"])
     E(["For a trigger that expects a callback: a delivery failed,<br/>a callback was missed, or one said failed"]) --> W["Wanted: stormhook.callback.TRIGGER.problem,<br/>in the email's words, in place of the one before.<br/>stormhook never dismisses it"]
     C & D & W --> DIFF{"Differs from what Home Assistant last took,<br/>or a stale source's taken 10 minutes ago?"}
     DIFF -->|"no"| REST(["Nothing asked"])
