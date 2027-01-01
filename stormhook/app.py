@@ -156,9 +156,9 @@ def create_app(
                 dismissing.cancel()
                 try:
                     # Whatever it ended with: run catches its own faults, and one that
-                    # got past that must not keep the client from being closed.
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await dismissing
+                    # got past that must not keep the client from being closed. A
+                    # cancellation aimed at this shutdown itself still propagates.
+                    await asyncio.gather(dismissing, return_exceptions=True)
                 finally:
                     await notifier.aclose()
             return

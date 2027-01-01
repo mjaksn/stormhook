@@ -731,3 +731,41 @@ def test_no_notification_says_where_or_how_to_reach_anything() -> None:
             mail.stale("NWS alerts", 10, at=NOW),
         ):
             assert secret not in event.detail
+
+
+@pytest.mark.anyio
+async def test_a_shutdown_cancelled_while_it_waits_for_the_notifier_is_cancelled() -> None:
+    stopping, closed = asyncio.Event(), asyncio.Event()
+
+    class Slow:
+        """A notifier still at work when it is told to stop."""
+
+        async def run(self) -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopping.set()
+                await asyncio.Event().wait()
+
+        async def aclose(self) -> None:
+            closed.set()
+
+    app = create_app(None, notifier=cast(Notifier, Slow()))
+    up, stop = asyncio.Event(), asyncio.Event()
+
+    async def serve() -> None:
+        async with app.router.lifespan_context(app):
+            up.set()
+            await stop.wait()
+
+    serving = asyncio.create_task(serve())
+    await up.wait()
+    # The notifier's task has to be under way to be at work.
+    await asyncio.sleep(0)
+    stop.set()
+    await stopping.wait()
+    serving.cancel()
+    # Its own cancellation, and not taken for the notifier's. The client is closed first.
+    with pytest.raises(asyncio.CancelledError):
+        await serving
+    assert closed.is_set()
