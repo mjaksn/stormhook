@@ -112,6 +112,9 @@ class Opened(BaseModel):
     # but met one for that day. A trigger left with no condition for the day ends it.
     # Left out for other sources, likewise.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The days it was held to before that one, as it went on under another. A period a
+    # trigger left and took up again has none: it is another start. Left out if empty.
+    days_before: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Started(BaseModel):
@@ -156,9 +159,9 @@ class Delivery(BaseModel):
     trigger_name: str = ""
     # For an outlook, the day of the condition the period started under, so a start
     # saved before the trigger lost its last condition for that day is not sent. The
-    # sender goes by the day the period is held under now, where that has moved and no
-    # end of the period is queued behind this delivery. Left out for other sources,
-    # and absent from deliveries saved before it was kept.
+    # sender goes by the day the period is held under now, where it has gone on under
+    # another. Left out for other sources, and absent from deliveries saved before it
+    # was kept.
     day: str | None = Field(default=None, exclude_if=lambda value: value is None)
     attempts: int = Field(default=0, ge=0)
     in_flight: bool = False
@@ -591,7 +594,8 @@ def plan(
             stop(trigger, item, opened)
             start(trigger, item, mine, day)
             return True
-        mine[item.id] = opened.model_copy(update={"day": day})
+        before = [*opened.days_before, *([opened.day] if opened.day is not None else [])]
+        mine[item.id] = opened.model_copy(update={"day": day, "days_before": before})
         if changed:
             say(trigger, "updated", item, opened.target, day=day)
         return True
@@ -723,8 +727,9 @@ class Sender:
         # The items in force as of the last good poll, by id, or None before the
         # first: see settle.
         self._tracked: dict[str, Item] | None = None
-        # The day each outlook period is held under now, by trigger and item: see settle.
-        self._days: dict[tuple[str, str], str] = {}
+        # The day each outlook period that went on under another is held under now, by
+        # trigger, item and each day before: see settle.
+        self._days: dict[tuple[str, str, str], str] = {}
         self._busy: set[tuple[str, str, str]] = set()
         self._lanes: set[asyncio.Task[None]] = set()
         self._wake = asyncio.Event()
@@ -753,7 +758,7 @@ class Sender:
         self,
         tracked: Mapping[str, Item],
         listed: Iterable[str],
-        days: Mapping[tuple[str, str], str] | None = None,
+        days: Mapping[tuple[str, str, str], str] | None = None,
     ) -> list[Delivery]:
         """Decide what is queued for an item the feed has not just shown in force.
 
@@ -768,9 +773,10 @@ class Sender:
         lane, rather than sent late, followed at once by its end: an alarm for weather
         that is over. Return what was dropped.
 
-        ``days`` says, by trigger id and item id, which day's conditions each outlook
-        period is held to now. A delivery queued under another day is judged by it: the
-        period may have gone on under the condition for the day it has become.
+        ``days`` is for the outlook periods that have gone on under the condition for the
+        day they have become. By trigger id, item id and a day one was held to before, it
+        says which day's conditions it is held to now. A delivery queued under the day
+        before is judged by that one.
         """
         self._tracked = now = dict(tracked)
         self._days = dict(days or {})
@@ -1076,14 +1082,13 @@ class Sender:
             for d in self._pending + self._staged
             if d.lane == delivery.lane and d.id != delivery.id
         ]
-        ends = "ended" in behind
         turns = [t for t in behind if t != "updated"]
         again = bool(turns) and turns[0] == "started"
-        if day is not None and not ends:
-            # A period kept on under the day it has become is judged by that day. With
-            # its end queued behind, the period held now is another start's, and this
-            # delivery is of the day it was planned under.
-            day = self._days.get((delivery.trigger, item.id), day)
+        if day is not None:
+            # A period kept on under the day it has become is judged by that day. One the
+            # trigger left and took up again is another start's, and this delivery is of
+            # the day it was planned under.
+            day = self._days.get((delivery.trigger, item.id, day), day)
         now: datetime | None = self._clock()
         if trigger is not None and "ended" in trigger.report:
             now = _moment(item, now)

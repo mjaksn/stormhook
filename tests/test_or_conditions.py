@@ -589,6 +589,77 @@ async def test_a_start_still_queued_goes_when_its_period_is_kept_under_today(
     assert [(b["transition"], b["item"]["id"]) for b in target.bodies] == [("started", PERIOD)]
 
 
+def after_midnight(top: str) -> categorical.Spc:
+    """Return the files of the 6th, with the period that was tomorrow's now today's at ``top``."""
+    return categorical.Spc(
+        {
+            1: categorical.cake(top, issue="202612060600"),
+            2: categorical.cake("TSTM", issue="202612060600", expire="202612081200"),
+            3: categorical.cake("TSTM", issue="202612060600", expire="202612091200"),
+        }
+    )
+
+
+@pytest.mark.anyio
+async def test_an_update_saved_for_a_day_the_trigger_left_is_not_sent(
+    tmp_path: Path, target: Target, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Nothing but updates reported, so neither an end nor a start is queued behind this
+    # one to tell that the trigger stopped watching tomorrow and took the period up anew.
+    alone = ENHANCED.partition("[[triggers.or]]")[0]
+    alone = alone.replace('"started", "ended"', '"updated"').replace("ENH", "SLGT")
+    settings_of(tmp_path, alone)
+    slight = categorical.cake("SLGT", issue="202612051630")
+    for spc in (categorical.Spc(categorical.files(slight)), categorical.Spc(categorical.files())):
+        before = categorical.poller_for(tmp_path, spc, target)
+        await before.poll_once()
+        queued = before.sender.pending
+        await before.aclose()
+    # Raised to Enhanced, and not yet sent when stormhook stops.
+    assert [(d.transition, d.day) for d in queued] == [("updated", "tomorrow")]
+    settings_of(tmp_path, alone.replace("tomorrow", "today"))
+    # By now it is back at Slight, which the trigger does not report: it has only just
+    # taken the period up. The old update would leave the receiver at Enhanced.
+    again = categorical.poller_for(
+        tmp_path, after_midnight("SLGT"), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await again.poll_once()
+    assert again.sent["severe"].items[PERIOD].day == "today"
+    await drain(again.sender)
+    await again.aclose()
+    assert target.bodies == []
+    assert "no longer watches the categorical outlook for tomorrow" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_a_start_kept_under_today_still_goes_once_the_trigger_leaves_tomorrow(
+    tmp_path: Path, target: Target
+) -> None:
+    settings_of(tmp_path, ENHANCED)
+    before = categorical.poller_for(tmp_path, categorical.Spc(categorical.files()), target)
+    await before.poll_once()
+    await before.aclose()
+    # Kept under today after midnight, with the start still to be sent at the next stop.
+    kept = categorical.poller_for(
+        tmp_path, after_midnight("SLGT"), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await kept.poll_once()
+    assert kept.sent["severe"].items[PERIOD].day == "today"
+    assert [(d.transition, d.day) for d in kept.sender.pending] == [("started", "tomorrow")]
+    await kept.aclose()
+    # Then tomorrow's condition is taken away, and today's stays. The trigger has watched
+    # the period all along, and nothing else will tell the target that it started.
+    alone = ENHANCED.partition("[[triggers.or]]")[0]
+    settings_of(tmp_path, alone.replace("tomorrow", "today").replace("ENH", "SLGT"))
+    again = categorical.poller_for(
+        tmp_path, after_midnight("SLGT"), target, now=lambda: AFTER_MIDNIGHT
+    )
+    await again.poll_once()
+    await drain(again.sender)
+    await again.aclose()
+    assert [(b["transition"], b["item"]["id"]) for b in target.bodies] == [("started", PERIOD)]
+
+
 # The forecast
 
 FREEZE_OR_HEAT = """

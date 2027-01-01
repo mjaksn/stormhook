@@ -457,10 +457,11 @@ class PolledSource(ABC):
 
     def _settle(self, listed: set[str]) -> None:
         days = {
-            (trigger, item): opened.day
+            (trigger, item, before): opened.day
             for trigger, memo in self.sent.items()
             for item, opened in memo.items.items()
             if opened.day is not None
+            for before in opened.days_before
         }
         dropped = self.sender.settle(self.items, listed, days)
         if dropped:
