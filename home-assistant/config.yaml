@@ -3,7 +3,7 @@
 name: stormhook
 # Home Assistant pulls the image with this tag, so it names the newest one published,
 # and moves only after a release has put the image there.
-version: "0.3.0"
+version: "0.4.0"
 slug: stormhook
 stage: experimental
 description: Weather alerts, outlooks and forecasts for your home, as webhooks and sensors
