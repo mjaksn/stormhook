@@ -1,11 +1,13 @@
-# A starting config.toml for stormhook. Nothing here is secret: the location, the
-# webhook URLs and the email login go in secrets.toml. Edit a copy, then put it in the
-# data directory as docs/setup.md step 3 shows; stormhook reads it at start.
+# An example config.toml for stormhook, with one trigger of each kind. stormhook's own
+# pages write this file, so nobody has to. Nothing here is secret: the location, the
+# webhook URLs and the email login go in secrets.toml. To start from a copy, put it in
+# the app's shared folder together with secrets.toml before anything is set up, as
+# home-assistant/DOCS.md says under "Moving from stormhook in Docker": stormhook takes
+# both in at its next start.
 
 [callbacks]
-# How Home Assistant reaches stormhook to say an automation ran. Use the address of
-# the machine stormhook runs on, as Home Assistant sees it. With an MQTT broker set, an
-# automation can call back through that instead, and this can be left out.
+# How Home Assistant reaches stormhook to say an automation ran. The app puts its own
+# address here when it takes the file in, whatever this says.
 base_url = "http://192.0.2.10:5002"
 # How long an automation has to call back, from when stormhook sent the request.
 timeout_seconds = 300
@@ -25,7 +27,8 @@ length = "in"           # "in" or "mm"; saved, but not used yet
 
 [staleness]
 # How long each source may go without being fetched and read whole before it counts
-# as stale: /health then answers 503, and the failure email goes.
+# as stale: /health then answers 503, the failure email goes, and Home Assistant
+# shows a notification.
 nws_alerts_minutes = 10
 nws_forecast_minutes = 180
 spc_outlook_minutes = 120
@@ -78,6 +81,16 @@ product = "tornado"     # "tornado", "wind" or "hail"
 day = "tomorrow"        # "today" or "tomorrow"
 at_least_percent = 10
 require_conditional_intensity = false
+
+# A trigger on an SPC outlook or the NWS forecast can have up to five more conditions of
+# its own kind, each under [[triggers.or]] right after it. It then reports whatever meets
+# any one of them, each on its own. Take the "# " off these four lines to hear of a 15
+# percent hail risk tomorrow from the trigger above as well:
+#
+# [[triggers.or]]
+# product = "hail"
+# day = "tomorrow"
+# at_least_percent = 15
 
 [[triggers]]
 id = "md-here"

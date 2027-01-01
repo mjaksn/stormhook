@@ -4,6 +4,78 @@ Each release's changes, newest first. Versions follow semantic versioning; befor
 1.0, a minor version may change the configuration or the payload, and its entry here
 says how.
 
+## 0.4.0 - 2026-12-29
+
+stormhook is now a Home Assistant app and nothing else. If you run it in a container of
+your own, stay on 0.3.0 or move to the app: from this version the settings pages open
+only inside Home Assistant. This release adds notifications in Home Assistant about
+stormhook's own failures, triggers that watch for more than one thing, and a name of your
+own in the blueprints. An existing configuration works as it is. One that has an `or` in
+it does not load in 0.3.0 or earlier.
+
+### Added
+
+- Home Assistant shows a notification, titled "Stormhook Issue", when stormhook itself is
+  failing. There is one while a weather source has gone stale, and stormhook dismisses it
+  once the source is read again. For a trigger that expects a callback there is one when
+  it is not confirmed that the automation ran: the delivery failed after its retries, the
+  callback did not come in time, or it came to say the automation failed. That one stays
+  until you dismiss it. Nothing has to be set up, and the failure email works as before.
+  The ids are `stormhook.nws.alerts.problem`, `stormhook.nws.forecast.problem`,
+  `stormhook.spc.outlook.problem`, `stormhook.spc.md.problem` and
+  `stormhook.callback.<trigger id>.problem`. The status page says when Home Assistant does
+  not take a notification, or gave the app nothing to make one with, and `/health` has
+  `home_assistant_reached`: null until one has been tried, then whether Home Assistant
+  takes them.
+- A trigger can have more than one condition of its own kind, and reports whatever meets
+  any one of them: a tornado risk of 2 percent tomorrow or a hail risk of 10 percent, in
+  one trigger with one name, one target and one sensor. It is for triggers on the NWS
+  forecast, the SPC categorical outlook and the SPC probabilities. The trigger's form has
+  **Add another** under what it watches, for up to five more. In `config.toml` each is a
+  table under `or` in the trigger. Each low, high or outlook period that meets a condition
+  is still reported on its own, with a `started` and an `ended` of its own, and the
+  payload does not change. A trigger with one condition is saved as it was. An NWS alerts
+  trigger takes several event names already, and of two watch probabilities for a
+  mesoscale discussion the lower would be the whole condition, so those two have no such
+  button.
+- Both blueprints have a **Name** field. Filled in, it is the title of what the automation
+  reports, in place of one made from the weather such as "Tornado risk: 10%", and the
+  message says what the weather is. Left empty, nothing changes. Import the blueprints
+  again to have it: **Blueprints**, then **Re-import blueprint**. Automations made from
+  them stay as they are.
+
+### Changed
+
+- Every line in the app's log starts with when it was written, as in
+  `2026-12-29 09:24:25-0600 WARNING:  Could not read the SPC tornado outlook`. The time is
+  the app's own clock with its offset from UTC written out, so it reads the same whichever
+  time zone the app was given. Home Assistant's log viewer adds no time of its own. The
+  line the app stops on, such as one about an invalid `config.toml`, has its time too.
+- The app now asks for access to Home Assistant's own API, which it uses only to make and
+  dismiss those notifications.
+- The documents describe the Home Assistant app only. The app's documentation still says
+  how to move your settings over from a stormhook in a container.
+- Where a saved delivery is dropped because its trigger no longer watches that day, the
+  delivery history and the log say so, as in "no longer watches the tornado outlook for
+  tomorrow". They named the day the trigger watches now, which a trigger with several
+  conditions can have more than one of.
+
+### Removed
+
+- The settings pages' own password, with its setup code and the Password page. Home
+  Assistant signs people in, and the pages answer only Home Assistant, for one of its
+  administrators. A stormhook started anywhere else still polls and sends, but nobody can
+  open its pages.
+- The releases on PyPI and Docker Hub. 0.3.0 is the last version on either. The image on
+  GHCR still comes out with each release, since the app is built on it.
+- The health check of that image. The app has its own.
+
+### Fixed
+
+- A forecast trigger that reports only `started` could report one low or high twice, if
+  its unit was changed while the first report was still waiting to be sent. Only the one
+  in the new unit goes now.
+
 ## 0.3.0 - 2026-12-28
 
 stormhook as a Home Assistant app, callbacks over MQTT, and settings pages that take less

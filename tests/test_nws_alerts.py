@@ -3087,3 +3087,28 @@ def test_the_server_time_is_its_date_plus_any_age(
     headers: dict[str, str], expected: datetime | None
 ) -> None:
     assert nws_alerts.served_time(headers) == expected
+
+
+@pytest.mark.anyio
+async def test_stale_alerts_say_what_is_wrong_until_they_are_read_again(
+    data_dir: Path, feed: Feed
+) -> None:
+    elapsed = [0.0]
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(feed))
+    poller = AlertsPoller(
+        config.load(data_dir), data_dir, client=client, monotonic=lambda: elapsed[0]
+    )
+    # Not read yet, and not stale yet: neither wrong nor known to be fine.
+    assert poller.trouble is None and not poller.sound
+    elapsed[0] = 3600.0
+    poller._check_staleness()
+    assert poller.trouble == (
+        "No successful fetch of NWS alerts for over 10 minutes. Until they are current"
+        " again, weather they cover may go unreported."
+    )
+    assert not poller.sound
+    feed.queue(collection())
+    await poller.poll_once()
+    poller._check_staleness()
+    assert poller.trouble is None and poller.sound
+    await poller.aclose()

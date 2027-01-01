@@ -41,8 +41,11 @@
   {% for name, value in counts.items() %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>{% endfor %}
 </dl>
 {% endif %}
-{% if publishing is not none %}
+{% if publishing is not none or not notifying %}
 <h2>Home Assistant</h2>
+{% if not notifying %}<p class="bad">Home Assistant is not taking stormhook's notifications about its own failures. The log says why. Webhooks and the failure email go out either way.</p>{% endif %}
+{% endif %}
+{% if publishing is not none %}
 <p>{% if publishing %}<span class="good">The MQTT sensors are being published.</span>{% else %}<span class="bad">The MQTT sensors are not being published.</span> The log says why; the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a> has the broker. Webhooks go out either way.{% endif %}</p>
 {% if not hears_callbacks %}<p class="bad">Callbacks over MQTT do not arrive. The log says which topic the broker's login has to be allowed to use.</p>{% endif %}
 {% endif %}

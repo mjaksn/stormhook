@@ -12,9 +12,9 @@ blueprint:
 
 
     The callback goes over MQTT if stormhook's settings page has your MQTT broker. Without
-    one, it goes over the network, as it does while stormhook cannot use the broker and has
-    an address to call back to, which the Home Assistant app always has. That needs this in
-    configuration.yaml, once and exactly as it stands, and a restart after adding it:
+    one, it goes over the network, as it does while stormhook cannot use the broker. That
+    needs this in configuration.yaml, once and exactly as it stands, and a restart after
+    adding it:
 
 
     ```yaml
@@ -28,7 +28,8 @@ blueprint:
 
 
     Actions can use `title` and `message`, a ready text for each kind of weather, and
-    everything stormhook sent as `trigger.json`.
+    everything stormhook sent as `trigger.json`. With a **Name** of your own, `title` is
+    that name.
   domain: automation
   author: mjaksn
   source_url: https://github.com/mjaksn/stormhook/blob/main/blueprints/stormhook_actions.yaml
@@ -42,6 +43,17 @@ blueprint:
         and paste it here. Without that button, make one up, long and random, and end the
         target's URL in exactly this ID, right after `/api/webhook/`. Whoever knows the ID
         can run this automation.
+      selector:
+        text:
+    custom_name:
+      name: Name
+      description: >-
+        Optional. Your own name for what this automation reports, such as "Storms likely
+        tomorrow". It is then the title, in place of one made from the weather, such as
+        "Tornado risk: 10%". The message still says what the weather is. Every stormhook
+        trigger that uses this webhook gets the same name, so give a trigger that needs
+        another name a target and an automation of its own.
+      default: ""
       selector:
         text:
     started_actions:
@@ -93,10 +105,8 @@ blueprint:
             Filled in, Home Assistant calls back to this address and no other.
 
 
-            To use it, copy **Address receivers call back to** from stormhook's Settings page.
-            Where stormhook runs inside Home Assistant, it is filled in there already. Where it
-            runs in Docker, it is the address and port of that computer, such as
-            `http://192.0.2.10:5002`. If the two differ, stormhook gets no callback.
+            To use it, copy **Address receivers call back to** from stormhook's Settings page,
+            where stormhook has filled it in. If the two differ, stormhook gets no callback.
           default: ""
           selector:
             text:
@@ -113,6 +123,7 @@ triggers:
 
 variables:
   run_on_test: !input run_on_test
+  custom_name: !input custom_name
   stormhook_url: !input stormhook_url
   item: "{{ trigger.json.item }}"
   transition: "{{ trigger.json.transition }}"
@@ -123,33 +134,40 @@ variables:
     {% set topic = (trigger.json.delivery.callback or {}).mqtt_topic | default('', true) %}
     {{ topic if topic is match('^[a-z0-9][a-z0-9_-]*/callback/cb_[A-Za-z0-9_-]{43}$') else '' }}
   # The same in stormhook_phone.yaml; tests/test_blueprints.py keeps the two alike.
-  title: >-
+  # What the weather is, in a few words. An outlook lowered to no risk has no category.
+  weather: >-
     {% set names = {'min_temperature': 'Low', 'max_temperature': 'High'} %}
+    {% if item.source == 'nws.alerts' %}{{ item.event }}
+    {% elif item.source == 'spc.md' %}Mesoscale discussion {{ item.number }}
+    {% elif item.source == 'spc.outlook' and item.product == 'categorical' and item.category %}
+    Severe weather: {{ item.category.name }}
+    {% elif item.source == 'spc.outlook' and item.product != 'categorical' %}
+    {{ item.product | capitalize }} risk: {{ item.probability.percent }}%
+    {% elif item.source == 'nws.forecast' %}
+    {{ names.get(item.metric, item.metric) }} of {{ item.value }}°{{ item.unit }}
+    {% else %}{{ trigger.json.trigger.name }}{% endif %}
+  title: >-
     {% set over = {'trigger_changed': 'No longer followed: ',
     'forecast_changed': 'No longer expected: '} %}
     {% set reason = item.end_reason | default('') if transition == 'ended' else '' %}
     {# In these two the item can hold a later value than the one that set it off. #}
-    {% if reason in over %}{% set what = trigger.json.trigger.name %}
-    {% elif item.source == 'nws.alerts' %}{% set what = item.event %}
-    {% elif item.source == 'spc.md' %}{% set what = 'Mesoscale discussion ' ~ item.number %}
-    {% elif item.source == 'spc.outlook' and item.product == 'categorical' %}
-    {% set what = 'Severe weather: ' ~ item.category.name %}
-    {% elif item.source == 'spc.outlook' %}
-    {% set what = item.product | capitalize ~ ' risk: ' ~ item.probability.percent ~ '%' %}
-    {% elif item.source == 'nws.forecast' %}
-    {% set what = names.get(item.metric, item.metric) ~ ' of ' ~ item.value ~ '°' ~ item.unit %}
-    {% else %}{% set what = trigger.json.trigger.name %}{% endif %}
+    {% set made = trigger.json.trigger.name if reason in over else weather %}
+    {% set what = custom_name | string | trim or made %}
     {% if transition == 'updated' %}{% set change = 'Updated: ' %}
     {% elif transition == 'ended' %}{% set change = over.get(reason, 'Over: ') %}
     {% else %}{% set change = '' %}{% endif %}
     {{ ('Test: ' if is_test else '') ~ change ~ what }}
   message: >-
+    {% set later = transition == 'ended' and item.end_reason | default('') in
+    ['trigger_changed', 'forecast_changed'] %}
     {% if item.source == 'nws.alerts' %}{{ item.headline or item.event }}
     {% elif item.source == 'spc.md' %}
     {{ item.concerning }}, until
     {{ (item.valid_to | as_datetime | as_local).strftime('%I:%M %p').lstrip('0') }}
     {% elif item.local_date is defined %}{% set day = item.local_date | as_datetime %}
-    {{ trigger.json.trigger.name }}, for {{ day.strftime('%A, %B ') ~ day.day }}
+    {# Under a name of your own the title no longer says what the weather is. #}
+    {{ weather if custom_name | string | trim and not later else trigger.json.trigger.name }},
+    for {{ day.strftime('%A, %B ') ~ day.day }}
     {% else %}{{ trigger.json.trigger.name }}{% endif %}
 
 actions:

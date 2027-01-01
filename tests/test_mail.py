@@ -181,6 +181,19 @@ def test_delivery_and_callback_events_name_the_delivery_and_nothing_secret() -> 
     assert CONTACT not in text
 
 
+def test_a_reason_that_cannot_be_sent_as_written_costs_no_other_report() -> None:
+    # Half of a character, which no email can hold. It goes as a question mark, and the
+    # reports gathered with it are still emailed.
+    events = [
+        mail.callback_failed(ABOUT, "the siren \ud800 did not answer", at=NOW),
+        mail.stale("NWS alerts", 10, at=NOW),
+    ]
+    assert events[0].detail.endswith('It said: "the siren ? did not answer"')
+    # The email wraps its lines, so only the start of each report is looked for.
+    text = text_of(mail.compose(events, account(), now=NOW))
+    assert "It said:" in text and "NWS alerts" in text
+
+
 def test_a_receivers_reason_is_cut_and_kept_to_one_line() -> None:
     reason = "first line\nsecond  line " + "x" * 600
     detail = mail.callback_failed(ABOUT, reason, at=NOW).detail

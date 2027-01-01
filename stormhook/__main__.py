@@ -16,6 +16,7 @@ from stormhook import (
     __version__,
     config,
     forecast_poller,
+    logs,
     mail,
     md_poller,
     mqtt,
@@ -31,8 +32,7 @@ from stormhook.sensors import Sensors
 from stormhook.service import Service
 from stormhook.spc_poller import SpcOutlookPoller
 from stormhook.storage import remove_stale
-from stormhook.ui import SetupState, UiContext
-from stormhook.ui.auth import Throttle, new_setup_code, session_key
+from stormhook.ui import UiContext
 
 log = logging.getLogger("stormhook")
 
@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--host",
         default="127.0.0.1",
-        help="address to listen on (default: %(default)s; the container uses 0.0.0.0)",
+        help="address to listen on (default: %(default)s; the app uses 0.0.0.0)",
     )
     parser.add_argument(
         "--port", type=int, default=DEFAULT_PORT, help="port to listen on (default: %(default)s)"
@@ -68,14 +68,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             f"directory holding {config.CONFIG_FILE}, {config.SECRETS_FILE} and stormhook's saved "
             "state, none of which need exist yet (default: the current directory; the "
-            "container uses /data)"
+            "app uses /data)"
         ),
     )
     parser.add_argument(
         "--home-assistant",
         action="store_true",
-        help="run as the Home Assistant app, where the settings pages ask for no password and "
-        "answer only Home Assistant's proxy, for an administrator",
+        help="taken for the app's start script and changes nothing: the settings pages "
+        "always answer only Home Assistant's proxy, for an administrator",
     )
     parser.add_argument(
         "--test-email",
@@ -130,49 +130,48 @@ def main(argv: list[str] | None = None) -> None:
 
     A save in the settings UI starts everything again with the new configuration, in
     this process: the server stops, the files are read again and a new service and
-    server start. The setup code and the login throttle last across those restarts.
+    server start.
     """
     args = build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    logs.set_up()
     try:
         settings = load_settings(args.data_dir)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
-        sys.exit(f"stormhook: {e}")
+        logs.stop(f"stormhook: {e}")
     if args.test_email:
         sys.exit(send_test_email(settings))
     # After the test email's exit: that runs beside a stormhook that is serving, whose
     # writes are not its to judge.
     remove_leftovers(args.data_dir)
     try:
-        key = load_key(args.data_dir)
+        # Made at the first start, and looked at here so that one that cannot be read
+        # stops stormhook whether or not anything polls yet.
+        load_key(args.data_dir)
     except CallbackKeyError as e:
         # The message names the file, never a key.
-        sys.exit(f"stormhook: {e}")
-    home_assistant = None
-    if args.home_assistant:
-        home_assistant = HomeAssistant(
-            os.environ.get("SUPERVISOR_TOKEN"), address=own_address(args.port)
+        logs.stop(f"stormhook: {e}")
+    home_assistant = HomeAssistant(
+        os.environ.get("SUPERVISOR_TOKEN"), address=own_address(args.port)
+    )
+    if not home_assistant.has_token:
+        # Failing quietly is the worst failure, and this takes away one way of saying so.
+        log.warning(
+            "Home Assistant gave stormhook no token, so it will show no notification when "
+            "stormhook itself fails, and cannot say which MQTT broker it uses"
         )
-    setup = SetupState()
-    throttle = Throttle()
     while True:
-        if not serve(args, settings, key, setup, throttle, home_assistant):
+        if not serve(args, settings, home_assistant):
             return
         log.info("Starting again with the saved settings")
         try:
             settings = load_settings(args.data_dir)
         except config.ConfigError as e:
-            sys.exit(f"stormhook: {e}")
+            logs.stop(f"stormhook: {e}")
 
 
 def serve(
-    args: argparse.Namespace,
-    settings: config.Settings,
-    key: bytes,
-    setup: SetupState,
-    throttle: Throttle,
-    home_assistant: HomeAssistant | None = None,
+    args: argparse.Namespace, settings: config.Settings, home_assistant: HomeAssistant
 ) -> bool:
     """Serve until stopped; return True if the settings UI asked to start again."""
     stopped = False
@@ -201,42 +200,32 @@ def serve(
         for t in settings.config.triggers
     )
     try:
-        service = make_service(settings, args.data_dir)
+        service = make_service(settings, args.data_dir, home_assistant)
     except CallbackKeyError as e:
         # The message names the file, never a key.
-        sys.exit(f"stormhook: {e}")
-    if settings.secrets.ui is None and home_assistant is None:
-        if setup.code is None:
-            setup.code = new_setup_code()
-        # The code is what lets the first password be set: whoever can read this log
-        # is trusted with the service already.
-        log.warning(
-            "No password is set for the settings UI. Open /setup on port %d and enter "
-            "the setup code %s",
-            args.port,
-            setup.code,
-        )
-    else:
-        setup.code = None
+        logs.stop(f"stormhook: {e}")
+    # With nothing polled there is no service to run a notifier, and what Home Assistant
+    # still shows about a source from before is over.
+    idle = home_assistant.notifier() if service is None else None
     ui = UiContext(
         data_dir=args.data_dir,
-        key=session_key(key),
+        home_assistant=home_assistant,
         restart=restart,
-        setup=setup,
         boot=secrets.token_urlsafe(8),
         service=service,
-        throttle=throttle,
-        home_assistant=home_assistant,
+        idle_notifier=idle,
     )
-    app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui)
+    app = create_app(service, on_stop=stop, needs_polling=needs_polling, ui=ui, notifier=idle)
     server = uvicorn.Server(
         uvicorn.Config(
             app,
             host=args.host,
             port=args.port,
-            # In the Home Assistant app the pages answer by the address a request comes
-            # from, which no header may change.
-            proxy_headers=home_assistant is None,
+            # The pages answer by the address a request comes from, which no header
+            # may change.
+            proxy_headers=False,
+            # The time before each of the server's own lines, as before stormhook's.
+            log_config=logs.for_uvicorn(),
         )
     )
     # After the Config, which sets up uvicorn's loggers.
@@ -245,29 +234,38 @@ def serve(
     with contextlib.suppress(KeyboardInterrupt):
         server.run()
     if stopped:
-        # An error exit, so a restart policy (Docker's included) starts it again.
-        sys.exit("stormhook: polling stopped; exiting so it can be restarted")
+        # An error exit, so Home Assistant's watchdog, where it is on, starts it again.
+        logs.stop("stormhook: polling stopped; exiting so it can be restarted")
     if not server.started:
         # As uvicorn.run checks: a server that never served must not end as if it had.
         # uvicorn exits on its own for the failures known; this is the backstop.
-        sys.exit("stormhook: the server did not start")
+        logs.stop("stormhook: the server did not start")
     return again
 
 
-def make_service(settings: config.Settings, directory: Path) -> Service | None:
+def make_service(
+    settings: config.Settings, directory: Path, home_assistant: HomeAssistant | None = None
+) -> Service | None:
     """Build the service with its pollers, or say why there is none.
 
     NWS alerts are always polled, and the NWS forecast, SPC outlooks and SPC mesoscale
     discussions while an enabled trigger reads them, or while their saved state holds
     something to finish for a trigger that no longer does. No source is polled without
     both a location and a contact address. The service sends the failure email if email
-    is set up, and publishes the sensors if an MQTT broker is. A ``callback.key`` that
-    cannot be used raises :class:`stormhook.callbacks.CallbackKeyError`.
+    is set up, publishes the sensors if an MQTT broker is, and in ``home_assistant``, the
+    one the app runs in, shows a notification while stormhook is failing. A
+    ``callback.key`` that cannot be used raises
+    :class:`stormhook.callbacks.CallbackKeyError`.
     """
     if settings.secrets.location is None or settings.secrets.contact is None:
         log.warning("Not polling any source until a location and a contact address are set")
         return None
-    service = Service(settings, directory, mailer=make_mailer(settings))
+    service = Service(
+        settings,
+        directory,
+        mailer=make_mailer(settings),
+        notifier=home_assistant.notifier() if home_assistant is not None else None,
+    )
     AlertsPoller(settings, directory, service=service)
     triggers = settings.config.triggers
     if forecast_poller.has_unfinished(directory, settings) or any(

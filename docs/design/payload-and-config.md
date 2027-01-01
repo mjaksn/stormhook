@@ -30,6 +30,10 @@ trigger is configured to report becomes one **delivery**: a JSON payload sent to
 trigger's one **target**. A trigger that expects a **callback** waits for the receiving
 automation to report that each delivery was handled successfully.
 
+A trigger on the forecast or on an outlook can be given more conditions of its own kind,
+under `or`. An item that meets any one of them meets the trigger's condition. Nothing
+else about the model changes: each item still starts, updates and ends on its own.
+
 ### One shape for both kinds of trigger
 
 There are two kinds of behaviour to cover: following a state (a warning in effect) and
@@ -629,8 +633,9 @@ all; one alone is refused at start, since it would skip the login without saying
   alert: a receiver that hears only ends would take one for the all-clear. stormhook
   remembers a removed trigger's name and what it reported for this. A saved `started` or
   `updated` is dropped once the trigger no longer reports the alert to that target, or
-  no longer reports that transition. A `started` that fails does not stop the `updated`
-  and `ended` after it.
+  no longer reports that transition, or has started the item again since with no `ended`
+  between the two, as one that reports only `started` does when its day or unit is
+  changed. A `started` that fails does not stop the `updated` and `ended` after it.
 - **After a restart** stormhook reconciles rather than replays: items that vanished
   while it was down get their `ended`, items that appeared get their `started`, and
   nothing whose outcome was saved is sent again. A delivery is saved in its source's
@@ -662,7 +667,11 @@ all; one alone is refused at start, since it would skip the login without saying
   in `missed_callbacks`; a callback that reports a failure is emailed but not counted
   there. Neither changes its status: the service itself is still working. If email is
   set up it also counts, in `failed_emails`, the failure emails that could not be sent
-  after their retries, which does not change the status either.
+  after their retries, which does not change the status either. Where the app has
+  Home Assistant's token, `home_assistant_reached` is null until a notification has been
+  tried, false once Home Assistant has not taken one, or while the notifier itself
+  fails, and true once it takes one again. That does not change the status either. It
+  is there with nothing polled as well, for the dismissals made then.
 
 ## The MQTT sensors
 
@@ -724,8 +733,8 @@ broker's address and login are never logged.
 ## Configuration
 
 Three kinds of thing, all written by the UI to two local files a person can still read.
-Both live in the data directory, given by `--data-dir`: `/data` in the image, which is a
-volume, and the current directory otherwise. The directory also holds `nws-alerts.json`,
+Both live in the data directory, which is the app's own data folder in Home Assistant
+(`--data-dir` names it to the program). The directory also holds `nws-alerts.json`,
 the alerts stormhook is tracking, those that ended recently, any later message an ending
 waits on and the deliveries not yet made, which stormhook alone writes, and
 `nws-alerts.point`, the point that state was kept for. Both are owner-only. When the
@@ -749,8 +758,8 @@ run.
 Each setting lives in exactly one of the two; a setting in the wrong file is a
 configuration error, not a value to merge. The UI owns both files and rewrites them
 whole, so hand edits made while stormhook is stopped are read, but their comments and
-layout do not survive the next save. `secrets.toml` also holds the UI password's scrypt
-hash. For the location, examples use a public place, never a home.
+layout do not survive the next save. For the location, examples use a public place,
+never a home.
 
 ### Global
 
@@ -937,21 +946,71 @@ when the discussion expires, or when a correction moves its area off the point.
 states a watch probability at least that high, so one that states none, such as one
 about a watch already in force, does not match.
 
-The settings UI's password is kept in `secrets.toml` as its scrypt hash, written by
-the UI and never by hand:
+A trigger on the NWS forecast or on an SPC outlook can have up to five more conditions,
+each a table under `or` in the trigger. They are of the trigger's own kind. For a
+probability trigger each is a hazard, a day and a percent; for a categorical trigger a day
+and a level; for a forecast trigger a low or high, a threshold and a window, in the
+trigger's one `unit`. On the settings pages, **Add another** under what the trigger
+watches adds one. A trigger with none is saved as it always was.
 
 ```toml
-[ui]
-password_hash = "scrypt$16384$8$1$<salt>$<hash>"
+[[triggers]]
+id = "storms-tomorrow"
+name = "Severe storms tomorrow"
+target = "ha-prep-reminders"
+report = ["started", "updated", "ended"]
+source = "spc.outlook"
+product = "tornado"
+day = "tomorrow"
+at_least_percent = 2
+
+[[triggers.or]]
+product = "hail"
+day = "tomorrow"
+at_least_percent = 10
 ```
+
+An item that meets any one condition starts for the trigger, and each condition is judged
+alone. The trigger above starts for tomorrow's tornado period at 2 percent, and for
+tomorrow's hail period at 10 percent. Those are two items, each with a `started`, an
+`updated` and an `ended` of its own. The payload does not say which condition was met:
+`item` says what the weather is. The settings pages write each condition as a
+`[[triggers.or]]` table of its own. Written by hand on one line, as `or = [{ ... }]`, it
+is the same thing.
+
+An outlook period is held to the conditions of the day it started under. Take "a tornado
+risk of 10 percent today, or of 2 percent tomorrow". Tomorrow's period starts at 5
+percent, and is kept past midnight, when it becomes today's. Today's period, started at 10
+percent, ends with `forecast_changed` when a later issue lowers it to 5, though tomorrow's
+condition asks for less. A trigger that no longer has a condition for a period's hazard and
+the day it started under ends the period with `trigger_changed`, as a trigger moved to
+another day does.
+
+One case moves a period to another day's conditions. Take "an Enhanced risk tomorrow, or a
+Slight risk today". Tomorrow's period starts at Enhanced and becomes today's at midnight.
+A later issue then lowers it to Slight, which is below what it started under and is what
+today asks. The period goes on, with an `updated` where the trigger reports those, and is
+held to today's condition from then. An `ended` there would be a false all-clear, since
+the next poll would start the same period again. Lowered before midnight, it ends: it is
+still tomorrow's period, and today's condition is asked of another one.
+
+NWS alerts and mesoscale discussion triggers take no `or`. `events` lists several event
+names already, and of two watch probabilities the lower would be the whole condition.
+
+A test from the settings pages is made up for the trigger's own condition, the one that
+is not under `or`.
+
+The settings pages have no password of their own. A `[ui]` table with a
+`password_hash`, left in a `secrets.toml` by a stormhook from before, is still read, so
+that settings copied from one load, and is used for nothing.
 
 Not specified yet, so `stormhook/config.py` refuses them until their shape is agreed:
 forecast metrics other than the minimum and maximum temperature.
 
 ## Decisions this rests on
 
-Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19 and 2026-12-26,
-and recorded in `AGENTS.md`:
+Settled by the author on 2026-12-04, 2026-12-05, 2026-12-18, 2026-12-19, 2026-12-26 and
+2026-12-29, and recorded in `AGENTS.md`:
 
 1. **One trigger shape**, a condition with started, updated and ended transitions, each
    trigger choosing which it reports, in place of two kinds of trigger.
@@ -969,8 +1028,7 @@ and recorded in `AGENTS.md`:
 9. **Probability triggers** for tornado, wind and hail, at a minimum percent, with an
    optional yes or no requirement for a conditional intensity group (the hatched
    area), and none on Day 3's combined probability.
-10. **The data directory** is `--data-dir`: a `/data` volume in the image, the current
-    directory otherwise.
+10. **The data directory** is `--data-dir`: the app's data folder, `/data` inside it.
 11. **No previous probability in the payload**, unlike the categorical outlook's
     `previous_category`.
 12. **A probability trigger on tomorrow holds its state** while tomorrow is only in the
@@ -1015,3 +1073,15 @@ and recorded in `AGENTS.md`:
     category ends it with `forecast_changed`, as for forecasts.
 26. **The triggers show on Home Assistant dashboards through MQTT**, rather than by
     writing to Home Assistant's API, as a second exception to the one action.
+27. **A trigger can have several conditions of its own kind**, any one of which an item
+    can meet, for the forecast and both kinds of outlook trigger. It stays one shape:
+    each item starts and ends on its own, and an outlook period is held to the conditions
+    of the day it started under, or once it meets none of those, of the day it is by then.
+28. **stormhook is a Home Assistant app, with no other use intended**, decided on
+    2026-12-29. The documents describe the app only, and the code serves nothing else:
+    the pages' own password and setup code are gone, since Home Assistant signs people
+    in, and nothing is released to PyPI or Docker Hub.
+29. **Home Assistant shows a notification while stormhook itself is failing**, as a third
+    exception to the one action: for a stale source until it is read again, and for an
+    automation not confirmed to have run. The app asks for Home Assistant's API for that
+    alone.

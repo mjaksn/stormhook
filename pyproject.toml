@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stormhook"
-version = "0.3.0"
+version = "0.4.0"
 description = "Watches public weather data for one location and calls webhooks when configured triggers fire"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -30,7 +30,7 @@ classifiers = [
 
 # Ranges, not exact pins: a floor for each, and a ceiling for all but tzdata.
 # requirements.lock carries the exact versions and their hashes, and that is what
-# the image and CI install. These ranges are what `pip install stormhook` resolves.
+# the image and CI install. These ranges are what Dependabot reads to propose a bump.
 dependencies = [
     "fastapi>=0.165.0,<0.169",
     "httpx2>=2.16.2,<3",

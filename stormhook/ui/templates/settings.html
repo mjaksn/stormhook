@@ -48,7 +48,7 @@
       <label>Username <input name="username" autocomplete="off" value="{{ v('username', account.username if account and account.username else '') }}"></label>
       <label>Password <input type="password" name="password" autocomplete="new-password" placeholder="{{ 'Saved; leave blank to keep it' if has_password else '' }}"></label>
     </div>
-    <p class="hint">Leave the username blank for a server that needs no login. Send a test email tries the saved settings, so save any change first{% if not in_app %}; <code>stormhook --test-email</code> does the same from the command line{% endif %}.</p>
+    <p class="hint">Leave the username blank for a server that needs no login. Send a test email tries the saved settings, so save any change first.</p>
     <div class="actions">
       <button type="submit">Save email</button>
       {% if cfg.email and account %}<button type="button" class="secondary" hx-post="{{ root }}/settings/email/test" hx-params="csrf" hx-target="#email-test" hx-swap="innerHTML">Send a test email</button><span id="email-test"></span>{% endif %}
@@ -60,7 +60,6 @@
 <details id="mqtt" class="section"{% if "mqtt" in opened %} open{% endif %}>
   <summary><h2>Home Assistant sensors and callbacks (MQTT)</h2> <span class="state">{% if cfg.mqtt %}On, through {{ cfg.mqtt.host }}{% else %}Off{% endif %}</span></summary>
   <p class="hint">Optional. Shows each trigger as an on or off sensor in Home Assistant, for dashboards, through the MQTT broker Home Assistant uses. stormhook's blueprints also call back through it, with nothing to add to Home Assistant. Webhooks go out with or without it. The sensors hold what a webhook does, except an alert's long texts, and anyone who can sign in to the broker can read them.</p>
-  {% if in_app %}
   <form method="post" action="{{ root }}/settings/mqtt/home-assistant" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p class="hint">With the Mosquitto broker app, Home Assistant gives stormhook the address and login itself. Press this again if that login ever changes. For any other broker, fill in the form below.</p>
@@ -70,7 +69,6 @@
       <button type="submit">Use Home Assistant's broker</button>
     </div>
   </form>
-  {% endif %}
   <form method="post" action="{{ root }}/settings/mqtt" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="row">
@@ -106,7 +104,7 @@
   <form method="post" action="{{ root }}/settings/general" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label>Address receivers call back to <input name="base_url" placeholder="http://192.0.2.10:5002" value="{{ v('base_url', cfg.callbacks.base_url or '') }}"></label>
-    <p class="hint">How Home Assistant reaches stormhook, as scheme, host and port. Needed by any trigger that expects a callback, unless its automation calls back over MQTT.{% if in_app %} Leave it blank for the app's own address, which Home Assistant reaches without any port open on your network.{% endif %}</p>
+    <p class="hint">How Home Assistant reaches stormhook, as scheme, host and port. Needed by any trigger that expects a callback, unless its automation calls back over MQTT. Leave it blank for the app's own address, which Home Assistant reaches without any port open on your network.</p>
     <label>Callback timeout, in seconds <input name="timeout_seconds" inputmode="numeric" value="{{ v('timeout_seconds', cfg.callbacks.timeout_seconds) }}"></label>
     <div class="row">
       <label>Temperature

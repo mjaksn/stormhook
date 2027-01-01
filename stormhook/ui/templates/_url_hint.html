@@ -1,5 +1,5 @@
 {% macro url_hint(box) -%}
-<p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://{{ "homeassistant" if in_app else "192.0.2.20" }}:8123/api/webhook/<strong>your-webhook-id</strong></code>{% if not in_app %}, with your Home Assistant's own address{% endif %}.</p>
+<p class="hint" id="{{ box }}">For Home Assistant, the part after <code>/api/webhook/</code> must be exactly the <strong>Webhook ID</strong> in the automation, capitals included. If the ID there is <code><strong>your-webhook-id</strong></code>, enter <code>http://homeassistant:8123/api/webhook/<strong>your-webhook-id</strong></code>.</p>
 {%- endmacro %}
 {# A target's URL: a button that makes a Webhook ID and the URL with it, and the box the URL is
    in, with the id ``box``. What goes with a box has its name in front of that id, never
@@ -10,7 +10,7 @@
    new Webhook ID must not move it to where most of the others are. #}
 {% macro url_box(box, name, label, hint, placeholder, required=false, shown=false, lost=false, base=none) -%}
 {% if lost %}<p class="bad">The URL was not kept. Make a new Webhook ID, or type the URL again. If the automation has the ID from before, give it the new one.</p>{% endif %}
-<div class="webhook-id" data-url="{{ box }}" data-base="{{ base if base is not none else ha_address or ("http://homeassistant:8123" if in_app else "") }}"{% if shown or lost %} data-shown{% endif %} hidden>
+<div class="webhook-id" data-url="{{ box }}" data-base="{{ base if base is not none else ha_address or "http://homeassistant:8123" }}"{% if shown or lost %} data-shown{% endif %} hidden>
   <div class="actions">
     <button type="button" class="secondary" data-make>Make a Webhook ID</button>
     <button type="button" class="link" data-by-hand hidden>Type the URL yourself</button>

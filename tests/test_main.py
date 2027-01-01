@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -10,6 +11,7 @@ import uvicorn
 
 from stormhook import config, mqtt
 from stormhook.__main__ import load_settings, make_service
+from stormhook.home_assistant import HomeAssistant
 from stormhook.home_assistant import main as prepare
 from stormhook.poller import AlertsPoller
 from stormhook.ui import UiContext
@@ -37,7 +39,10 @@ def test_a_bad_configuration_stops_with_one_line_and_no_secret(tmp_path: Path) -
     )
     result = run("--data-dir", str(tmp_path))
     assert result.returncode == 1
-    assert result.stderr.strip().startswith("stormhook: secrets.toml: targets.ha.url")
+    # One line, with its time like every other, since it says why the app is down.
+    (line,) = result.stderr.strip().splitlines()
+    when = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[+-]\d{4}"
+    assert re.match(when + " CRITICAL: stormhook: secrets.toml: targets.ha.url", line)
     assert "Traceback" not in result.stderr
     assert WEBHOOK_ID not in result.stderr
 
@@ -120,10 +125,10 @@ def test_the_sensors_are_published_only_with_a_broker_set(
 
 
 def test_stopped_polling_ends_the_process_with_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # A failing health check restarts nothing; an error exit is what a restart
-    # policy acts on.
+    # A failing health check restarts nothing; an error exit is what Home Assistant's
+    # watchdog acts on.
     import stormhook.__main__ as entry
 
     stops: list[object] = []
@@ -148,7 +153,8 @@ def test_stopped_polling_ends_the_process_with_an_error(
     monkeypatch.setattr("uvicorn.Server", Server)
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path)])
-    assert "polling stopped" in str(caught.value.code)
+    assert caught.value.code == 1
+    assert "stormhook: polling stopped; exiting so it can be restarted" in caplog.text
 
 
 def test_ctrl_c_ends_without_a_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,7 +300,7 @@ def test_nothing_needs_polling_without_a_trigger(
 
 
 def test_a_server_that_never_started_exits_with_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     import stormhook.__main__ as entry
 
@@ -309,7 +315,8 @@ def test_a_server_that_never_started_exits_with_an_error(
     monkeypatch.setattr("uvicorn.Server", Server)
     with pytest.raises(SystemExit) as caught:
         entry.main(["--data-dir", str(tmp_path)])
-    assert "did not start" in str(caught.value.code)
+    assert caught.value.code == 1
+    assert "stormhook: the server did not start" in caplog.text
 
 
 def test_a_start_that_fails_inside_uvicorn_exits_with_an_error(
@@ -361,7 +368,7 @@ def test_the_sensors_sign_in_with_the_saved_login(
 # The Home Assistant app
 
 
-def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
+def test_the_home_assistant_app_knows_its_own_address(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="stormhook")
@@ -372,8 +379,8 @@ def test_the_home_assistant_app_has_no_password_and_knows_its_own_address(
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None
     assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
-    assert ui.setup.code is None
-    assert "setup code" not in caplog.text
+    assert ui.home_assistant.has_token
+    assert "gave stormhook no token" not in caplog.text
     assert "made-up-supervisor-token" not in caplog.text
     # Which address a request comes from is what keeps the pages private, so uvicorn
     # must not take another from a header.
@@ -397,18 +404,44 @@ def test_the_app_calls_its_own_the_address_its_first_run_filled_in(
     assert filled == ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
 
 
-def test_anywhere_else_there_is_a_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SUPERVISOR_TOKEN", "made-up-supervisor-token")
+def test_only_the_home_assistant_app_makes_notifications_there(tmp_path: Path) -> None:
+    (tmp_path / config.SECRETS_FILE).write_text(
+        "[location]\nlatitude = 35.2226\nlongitude = -97.4395\n"
+        '[contact]\nemail = "someone@example.com"\n',
+        encoding="utf-8",
+    )
+    settings = load_settings(tmp_path)
+    address = "http://a1b2c3d4-stormhook:5002"
+    inside = make_service(
+        settings, tmp_path, HomeAssistant("made-up-supervisor-token", address=address)
+    )
+    assert inside is not None and inside.notifier is not None
+    # Home Assistant means to stop giving the token. The weather does not depend on it.
+    without = make_service(settings, tmp_path, HomeAssistant(None, address=address))
+    assert without is not None and without.notifier is None
+    outside = make_service(settings, tmp_path)
+    assert outside is not None and outside.notifier is None
+
+
+def test_the_apps_flag_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The app's start script passes --home-assistant. Without it the pages are Home
+    # Assistant's alone all the same, since they have no login of their own.
+    monkeypatch.setattr("socket.gethostname", lambda: "a1b2c3d4-stormhook")
     seen = _serve_once(tmp_path, monkeypatch)
     ui = seen["ui"]
     assert isinstance(ui, UiContext)
-    assert ui.home_assistant is None
-    assert ui.setup.code is not None
+    assert ui.home_assistant.address == "http://a1b2c3d4-stormhook:5002"
+    server = seen["server"]
+    assert isinstance(server, uvicorn.Config)
+    assert server.proxy_headers is False
 
 
-def test_the_app_runs_without_its_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_app_runs_without_its_token_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     # Home Assistant means to stop giving it. The weather does not depend on it.
     monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
     ui = _serve_once(tmp_path, monkeypatch, "--home-assistant")["ui"]
+    assert "Home Assistant gave stormhook no token" in caplog.text
     assert isinstance(ui, UiContext)
     assert ui.home_assistant is not None

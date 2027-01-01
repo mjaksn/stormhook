@@ -204,6 +204,8 @@ class PolledSource(ABC):
         self._failures = 0
         self._last_reason: str | None = None
         self._stale = False
+        # What to tell the owner while the source is stale: see Source.trouble.
+        self.trouble: str | None = None
         # What was unread at the last check while the source was stale, and how the
         # all-clear opens if a named part has been reported: see _check_staleness.
         self._stale_parts: frozenset[str] = frozenset()
@@ -339,6 +341,21 @@ class PolledSource(ABC):
             return False
         return self._monotonic() - self._fresh_at > 60.0 * self.staleness_minutes
 
+    @property
+    def sound(self) -> bool:
+        """Whether the source is known to be fine: read whole, not stale, or read by nothing."""
+        return self.retired or (
+            self.last_good() is not None and not self.stale and self._read_whole()
+        )
+
+    def _read_whole(self) -> bool:
+        """Whether every part the source reads has been read since the start.
+
+        A part that has not may be as unread as before a restart, though it is not yet
+        past the limit again, so what was said of it then is not known to be over.
+        """
+        return True
+
     def current(self, trigger: Trigger) -> bool:
         """Whether what ``trigger`` has started, or that it has nothing, is known now.
 
@@ -439,7 +456,14 @@ class PolledSource(ABC):
                 self._save_warned = True
 
     def _settle(self, listed: set[str]) -> None:
-        dropped = self.sender.settle(self.items, listed)
+        days = {
+            (trigger, item, before): opened.day
+            for trigger, memo in self.sent.items()
+            for item, opened in memo.items.items()
+            if opened.day is not None
+            for before in opened.days_before
+        }
+        dropped = self.sender.settle(self.items, listed, days)
         if dropped:
             self._unsaved = True
         for trigger, item, target in sorted({d.lane for d in dropped}):
@@ -501,6 +525,7 @@ class PolledSource(ABC):
         if self.retired:
             # Nothing reads it, so neither its going stale nor its coming back is news.
             self._stale = False
+            self.trouble = None
             return
         stale = self.stale
         minutes = self.staleness_minutes
@@ -522,8 +547,12 @@ class PolledSource(ABC):
                 self._stale_settled = unread.settled
             more = not parts <= self._stale_parts
             self._stale_parts = parts
+            clause = None if unread is None else unread.clause
+            # What is wrong now, which names less once one part of several is read again.
+            self.trouble = mail.stale(
+                self.name, minutes, at=self.trusted_now(), unread=clause
+            ).detail
             if more:
-                clause = None if unread is None else unread.clause
                 self.log.warning(
                     "%s are stale: %s for over %d minutes",
                     self.name,
@@ -532,6 +561,7 @@ class PolledSource(ABC):
                 )
                 event = mail.stale(self.name, minutes, at=self.trusted_now(), unread=clause)
         elif self._stale:
+            self.trouble = None
             self.log.info("%s are current again", self.name)
             event = mail.current(
                 self.name,

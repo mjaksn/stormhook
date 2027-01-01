@@ -150,9 +150,10 @@ class SpcOutlookPoller(PolledSource):
     def hazards(self) -> list[Hazard]:
         """Return the hazards to fetch: those an enabled trigger reads, or one started."""
         wanted: set[str] = {
-            t.product
+            condition.product
             for t in self._settings.config.triggers
             if isinstance(t, SpcProbabilityTrigger) and t.enabled
+            for condition in t.conditions
         }
         for memo in self.sent.values():
             wanted.update(i.split("/", 1)[0] for i in memo.items)
@@ -188,29 +189,37 @@ class SpcOutlookPoller(PolledSource):
         """Return when the files ``trigger`` reads were last read, a hazard's on their own.
 
         A hazard's can fail while the categorical outlook is read, and the other way
-        round only when the whole poll fails.
+        round only when the whole poll fails. A trigger on several hazards is as fresh
+        as the one read longest ago.
         """
         fresh = super().fresh_at(trigger)
         if isinstance(trigger, SpcProbabilityTrigger):
-            fresh = min(fresh, self._hazard_fresh.get(trigger.product, self._started_at))
+            for condition in trigger.conditions:
+                fresh = min(fresh, self._hazard_fresh.get(condition.product, self._started_at))
         return fresh
 
     def doubtful(self, trigger: Trigger, today: date | None) -> bool:
-        """Whether ``trigger``'s files are unread, or none covers its day yet.
+        """Whether a file ``trigger`` reads is unread, or none covers one of its days yet.
 
         Each night, from local midnight until SPC's next issue, no file has the new
-        tomorrow, or the day after it, for a trigger on that day. A point in no risk
-        area still has a period, so quiet weather is not taken for that.
+        tomorrow, or the day after it, for a condition on that day. A point in no risk
+        area still has a period, so quiet weather is not taken for that. One condition
+        in doubt is enough: the trigger could have started for it.
         """
-        if not isinstance(trigger, SpcCategoricalTrigger | SpcProbabilityTrigger):
+        if isinstance(trigger, SpcCategoricalTrigger):
+            watched = {("categorical", c.day) for c in trigger.conditions}
+        elif isinstance(trigger, SpcProbabilityTrigger):
+            watched = {(c.product, c.day) for c in trigger.conditions}
+            if any(product not in self._hazard_read_at for product, _ in watched):
+                return True
+        else:
             return False
-        if trigger.product != "categorical" and trigger.product not in self._hazard_read_at:
-            return True
         if today is None:
             return True
-        day = today + timedelta(days=DAYS_AHEAD[trigger.day])
-        return not any(
-            i.product == trigger.product and i.local_date == day for i in self.items.values()
+        held = {(i.product, i.local_date) for i in self.items.values()}
+        return any(
+            (product, today + timedelta(days=DAYS_AHEAD[day])) not in held
+            for product, day in watched
         )
 
     def _stale_hazards(self) -> list[Hazard]:
@@ -231,6 +240,10 @@ class SpcOutlookPoller(PolledSource):
             f"the {names} probabilities have not been read",
             "no hazard's probabilities are overdue any more",
         )
+
+    def _read_whole(self) -> bool:
+        """Whether every hazard's files have been read since the start."""
+        return all(hazard in self._hazard_read_at for hazard in self.hazards())
 
     def last_good(self) -> datetime | None:
         """Return the last read of all that is now stale, the earliest of them.

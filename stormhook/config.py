@@ -2,8 +2,8 @@
 
 ``config.toml`` holds nothing secret or personal and is safe to back up or share.
 ``secrets.toml`` holds target URLs, SMTP and MQTT credentials, the contact and email
-addresses, the location and the settings UI's password hash. Each setting lives in exactly one of
-them, so a key in the wrong file is an error rather than something to merge.
+addresses and the location. Each setting lives in exactly one of them, so a key in the
+wrong file is an error rather than something to merge.
 
 The two files are written one after the other, so a crash can leave them out of step.
 The loader tolerates both ways that can happen: a URL for a target that no longer
@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 import tomli_w
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -244,16 +245,74 @@ class NwsAlertsTrigger(_Trigger):
     events: list[Name] = Field(min_length=1)
 
 
+# How many conditions a trigger can have besides its own, under ``or``.
+OTHER_CONDITIONS_MAX = 5
+
+
+def _others() -> Any:
+    """Return the field for a trigger's other conditions: ``or`` in the file, left out if empty.
+
+    A trigger with one condition is then saved exactly as it was before there were more.
+    """
+    return Field(
+        default_factory=list,
+        alias="or",
+        max_length=OTHER_CONDITIONS_MAX,
+        exclude_if=lambda value: not value,
+    )
+
+
 OutlookDay = Literal["today", "tomorrow", "day_after_tomorrow"]
+Level = Literal["TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH"]
+
+
+class SpcCategoricalCondition(_Model):
+    """One more day and level for a categorical trigger: see its ``or``."""
+
+    day: OutlookDay
+    at_least: Level
 
 
 class SpcCategoricalTrigger(_Trigger):
-    """Fires when the SPC categorical outlook for a day reaches ``at_least``."""
+    """Fires when the SPC categorical outlook for a day reaches ``at_least``.
+
+    Each condition under ``or`` is another day and level. A day's period starts for the
+    trigger when it meets a condition on that day, and is then held to that day's. Once
+    it meets none of those, a condition for the day it has become keeps it.
+    """
 
     source: Literal["spc.outlook"]
     product: Literal["categorical"]
     day: OutlookDay
-    at_least: Literal["TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH"]
+    at_least: Level
+    or_: list[SpcCategoricalCondition] = _others()
+
+    @property
+    def conditions(self) -> list[SpcCategoricalTrigger | SpcCategoricalCondition]:
+        """The trigger's own day and level, then each under ``or``."""
+        return [self, *self.or_]
+
+
+def _published(value: OutlookDay) -> OutlookDay:
+    # The Day 3 outlook has a categorical and a combined severe probability,
+    # but no tornado, wind or hail probability of its own.
+    if value == "day_after_tomorrow":
+        raise ValueError("SPC publishes no single-hazard probability for Day 3")
+    return value
+
+
+Hazard = Literal["tornado", "wind", "hail"]
+HazardDay = Annotated[OutlookDay, AfterValidator(_published)]
+Percent = Annotated[int, Field(ge=1, le=100)]
+
+
+class SpcProbabilityCondition(_Model):
+    """One more hazard, day and percent for a probability trigger: see its ``or``."""
+
+    product: Hazard
+    day: HazardDay
+    at_least_percent: Percent
+    require_conditional_intensity: bool = False
 
 
 class SpcProbabilityTrigger(_Trigger):
@@ -261,22 +320,25 @@ class SpcProbabilityTrigger(_Trigger):
 
     With ``require_conditional_intensity`` it also needs the point to be inside a
     conditional intensity group (CIG1 or higher), drawn as hatching on SPC's maps.
+
+    Each condition under ``or`` is another hazard, day and percent. A hazard's period
+    starts for the trigger when it meets a condition on that hazard and day, and is then
+    held to that hazard's and day's. Once it meets none of those, a condition on the
+    hazard for the day it has become keeps it. Each period is an item of its own, so a
+    tornado risk and a hail risk that both hold are reported separately.
     """
 
     source: Literal["spc.outlook"]
-    product: Literal["tornado", "wind", "hail"]
-    day: OutlookDay
-    at_least_percent: int = Field(ge=1, le=100)
+    product: Hazard
+    day: HazardDay
+    at_least_percent: Percent
     require_conditional_intensity: bool = False
+    or_: list[SpcProbabilityCondition] = _others()
 
-    @field_validator("day")
-    @classmethod
-    def _published(cls, value: OutlookDay) -> OutlookDay:
-        # The Day 3 outlook has a categorical and a combined severe probability,
-        # but no tornado, wind or hail probability of its own.
-        if value == "day_after_tomorrow":
-            raise ValueError("SPC publishes no single-hazard probability for Day 3")
-        return value
+    @property
+    def conditions(self) -> list[SpcProbabilityTrigger | SpcProbabilityCondition]:
+        """The trigger's own hazard, day and percent, then each under ``or``."""
+        return [self, *self.or_]
 
 
 SpcOutlookTrigger = Annotated[
@@ -296,21 +358,55 @@ class SpcMdTrigger(_Trigger):
     min_watch_probability_percent: int | None = Field(default=None, ge=1, le=100)
 
 
-class NwsForecastTrigger(_Trigger):
-    """Fires when the forecast crosses a threshold within the next ``within_hours``."""
+Metric = Literal["min_temperature", "max_temperature"]
+Degrees = Annotated[float | None, Field(allow_inf_nan=False)]
+Hours = Annotated[int, Field(ge=1, le=168)]
 
-    source: Literal["nws.forecast"]
-    metric: Literal["min_temperature", "max_temperature"]
-    below: float | None = Field(default=None, allow_inf_nan=False)
-    above: float | None = Field(default=None, allow_inf_nan=False)
-    unit: Literal["F", "C"] | None = None
-    within_hours: int = Field(ge=1, le=168)
+
+def _one_threshold(condition: NwsForecastCondition | NwsForecastTrigger) -> None:
+    if (condition.below is None) == (condition.above is None):
+        raise ValueError("needs exactly one of below or above")
+
+
+class NwsForecastCondition(_Model):
+    """One more low or high for a forecast trigger: see its ``or``."""
+
+    metric: Metric
+    below: Degrees = None
+    above: Degrees = None
+    within_hours: Hours
 
     @model_validator(mode="after")
-    def _one_threshold(self) -> Self:
-        if (self.below is None) == (self.above is None):
-            raise ValueError("needs exactly one of below or above")
+    def _threshold(self) -> Self:
+        _one_threshold(self)
         return self
+
+
+class NwsForecastTrigger(_Trigger):
+    """Fires when the forecast crosses a threshold within the next ``within_hours``.
+
+    Each condition under ``or`` is another low or high, threshold and window, in the
+    trigger's one ``unit``. A day's low or high starts for the trigger when it meets a
+    condition on its metric.
+    """
+
+    source: Literal["nws.forecast"]
+    metric: Metric
+    below: Degrees = None
+    above: Degrees = None
+    unit: Literal["F", "C"] | None = None
+    within_hours: Hours
+    or_: list[NwsForecastCondition] = _others()
+
+    @model_validator(mode="after")
+    def _threshold(self) -> Self:
+        _one_threshold(self)
+        return self
+
+    @property
+    def conditions(self) -> list[NwsForecastTrigger | NwsForecastCondition]:
+        """The trigger's own metric, threshold and window, then each under ``or``."""
+        return [self, *self.or_]
 
 
 Trigger = Annotated[
@@ -424,7 +520,11 @@ class TargetSecret(_Model):
 
 
 class UiLogin(_Model):
-    """The UI's one login: its password's scrypt hash, as :mod:`stormhook.ui.auth` writes it."""
+    """The password hash of a stormhook that had a login of its own.
+
+    Read so that settings copied from one still load. Nothing uses it, and
+    :func:`stormhook.home_assistant.take_settings` leaves it out.
+    """
 
     password_hash: SecretStr
 
@@ -476,7 +576,7 @@ class Settings:
                 found.append(f"Target {target.name} has no URL.")
         if self.config.triggers and (self.config.email is None or self.secrets.email is None):
             found.append(
-                "Email is not set up, so stormhook could not report its own failures: "
+                "Email is not set up, so stormhook cannot email you about its own failures: "
                 "a stale source, a missed callback or a failed delivery for a trigger "
                 "that expects one."
             )
@@ -484,8 +584,10 @@ class Settings:
                 if trigger.enabled and getattr(trigger, "expect_callback", False):
                     found.append(
                         f"Trigger {trigger.name} expects a callback, but without email a "
-                        "missed one shows only in the log, the delivery history and the missed "
-                        "callbacks count on the status page and in /health."
+                        "missed one is not emailed. It shows in the log, in the delivery "
+                        "history and in the missed callbacks count on the status page and in "
+                        "/health, and as a notification in Home Assistant where stormhook can "
+                        "make one."
                     )
         server, account = self.config.email, self.secrets.email
         if (

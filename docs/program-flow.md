@@ -16,31 +16,30 @@ exit code 3 is as those versions do it. A change made since is drawn with the co
 that made it: a change to the lifecycle should change the chart that draws it in the
 same commit.
 
-The charts draw the container. The Home Assistant app runs the same program as
-`stormhook --home-assistant` (`home-assistant/start.sh`), with these differences. Before
-it, as root, `python -m stormhook.home_assistant` takes in settings copied from another
-stormhook and saves the app's callback address if none is set; a copied file that is not
-valid ends the start with exit 1. In chart 1, stormhook is not PID 1, so a SIGTERM ends
-it by that signal, and `start.sh`, which waits for it, then exits 0: Home Assistant shows
-any other code as a failure. In chart 2 there is no setup code. The HEALTHCHECK asks
-only whether the port answers. Home Assistant opens the pages once it has passed, and
-restarts the app for a failing one, or for an exit, only if its **Watchdog** is on.
-
-The image in chart 1 is either the one published for each release on the GitHub
-Container Registry or one built locally with `docker build`; both run the same way.
+stormhook runs as a Home Assistant app, which is built on stormhook's own image, and the
+charts draw it there. `home-assistant/start.sh` starts it as
+`stormhook --home-assistant --host 0.0.0.0 --data-dir /data`. Before that, as root,
+`python -m stormhook.home_assistant` takes in settings copied from another stormhook and
+saves the app's callback address if none is set; a copied file that is not valid ends
+the start with exit 1. stormhook is not PID 1 there, so a SIGTERM ends it by that signal,
+and `start.sh`, which waits for it, then exits 0: Home Assistant shows any other code as
+a failure. The service has a notifier if Home Assistant gave the app its token. The
+HEALTHCHECK asks only whether the port answers. Home Assistant opens the pages once it
+has passed, and restarts the app for a failing one, or for an exit, only if its
+**Watchdog** is on.
 
 ## 1. From process start to exit
 
 The whole life of the process: the arguments, the configuration and the callback key,
-each serve with uvicorn, what ends a serve, the exit codes, and how Docker brings it
-back. `main()` reads `callback.key` before the first serve and keeps that key, for the
-UI's sessions, along with the setup code and the login throttle, for every serve. Each
-serve's service reads the key again (chart 2), so after a save a key file that has
+each serve with uvicorn, what ends a serve, the exit codes, and what Home Assistant does
+with them. `main()` reads `callback.key` before the first serve, so that one that cannot
+be read stops the start even while nothing polls. Each serve's service reads the key
+again (chart 2), so after a save a key file that has
 become unreadable stops the restart, and a missing one is made again.
 
 ```mermaid
 flowchart TD
-  A(["Docker runs the image's entrypoint:<br/>stormhook --host 0.0.0.0 --data-dir /data<br/>(or someone runs stormhook or python -m stormhook by hand)"]) --> B["main(): parse arguments<br/>--host (default 127.0.0.1), --port (default 5002),<br/>--data-dir (default the current directory), --test-email, --home-assistant, --version"]
+  A(["Home Assistant starts the app, and start.sh,<br/>once /data is the service user's, runs<br/>stormhook --home-assistant --host 0.0.0.0 --data-dir /data"]) --> B["main(): parse arguments<br/>--host (default 127.0.0.1), --port (default 5002),<br/>--data-dir (default the current directory), --test-email, --version, and --home-assistant, which changes nothing"]
   B -->|"--version"| V(["print 'stormhook' and the version, exit 0"])
   B -->|"--data-dir is not a directory, or an unknown argument"| AE(["argparse prints the problem, exit 2"])
   B --> C["logging at INFO; load_settings(): config.load reads<br/>config.toml and secrets.toml. A missing file counts as empty,<br/>so a first run starts with nothing set"]
@@ -53,7 +52,7 @@ flowchart TD
   T -->|no| RL["remove_leftovers(): remove the temporary files an earlier write left in the data directory,<br/>those written more than a minute from now, and log how many. One that cannot be removed,<br/>or a directory that cannot be listed, is a warning"]
   RL --> K["load_key(): read callback.key, or make a 32-byte key and write it<br/>owner-only. A write that fails is a warning, and the key lasts this run only"]
   K -->|"CallbackKeyError: the file exists but cannot be read,<br/>or does not hold a 32-byte key in hex"| CK(["exit 1 with 'stormhook: callback.key ...'"])
-  K --> ST["SetupState and the login Throttle, made once<br/>and kept for the life of the process"]
+  K --> ST["HomeAssistant: the token in SUPERVISOR_TOKEN, if there is one,<br/>and the app's own address. Made once and kept<br/>for the life of the process"]
   ST --> S[["serve(): build the service, the settings pages and the app, chart 2"]]
   S --> U["uvicorn.Server(app, host, port).run():<br/>installs its own SIGINT and SIGTERM handlers<br/>for as long as it runs"]
   U --> LS[["lifespan startup: polling starts, chart 3"]]
@@ -66,27 +65,25 @@ flowchart TD
   W -->|"SIGINT or SIGTERM"| G
   W -->|"a save in the settings UI calls restart(),<br/>1 s after answering"| G
   W -->|"polling ended on its own: on_stop() calls stop() (chart 3)"| G
-  G["server.should_exit: uvicorn stops accepting connections<br/>and waits for open requests to finish.<br/>No graceful timeout is set, so a request that never ends holds this<br/>until, under docker stop, Docker's stop timeout (10 s) sends SIGKILL, which skips chart 8"]
+  G["server.should_exit: uvicorn stops accepting connections<br/>and waits for open requests to finish.<br/>No graceful timeout is set, so a request that never ends holds this<br/>until Home Assistant, having waited 10 s for the app to stop, sends SIGKILL, which skips chart 8"]
   G -->|"a Ctrl+C once should_exit is set: a second one,<br/>or the first after stop() or restart()"| FX["force exit: uvicorn skips its own lifespan shutdown,<br/>but asyncio's teardown cancels the lifespan task,<br/>so its finally blocks (chart 8) still run"]
   G --> SD[["lifespan shutdown: chart 8"]]
   SD --> R{"why did it stop?"}
   R -->|"stop() was called: polling stopped"| XP(["exit 1 with 'stormhook: polling stopped;<br/>exiting so it can be restarted'"])
-  R -->|"restart() was called"| RS["main(): log 'Starting again with the saved settings';<br/>load_settings() again. Same callback.key, setup code and throttle"]
+  R -->|"restart() was called"| RS["main(): log 'Starting again with the saved settings';<br/>load_settings() again. The same callback.key and HomeAssistant"]
   RS -->|"ConfigError"| CE
   RS --> S
   R -->|"SIGINT (Ctrl+C)"| PI(["uvicorn re-raises it after the shutdown, so Server.run ends<br/>with KeyboardInterrupt, which serve() suppresses; main() returns, exit 0"])
   FX --> PI
-  R -->|"SIGTERM, outside Docker"| PT(["uvicorn re-raises SIGTERM with the default handler,<br/>so the process ends by that signal"])
-  R -->|"SIGTERM under Docker, where stormhook is PID 1"| PD(["the kernel ignores the re-raise for PID 1,<br/>so main() returns and the exit code is 0"])
-  CE -.->|"--restart unless-stopped: Docker restarts after any exit<br/>the operator did not ask for, whatever its code, with no limit"| A
+  R -->|"SIGTERM, which start.sh passes on"| PT(["uvicorn re-raises SIGTERM with the default handler,<br/>so the process ends by that signal,<br/>and start.sh, which waited for it, exits 0"])
+  CE -.->|"start.sh exits with the same code. Home Assistant<br/>starts the app again only if its Watchdog is on"| A
   CK -.-> A
   X3 -.-> A
   BF -.-> A
   XP -.-> A
   XN -.-> A
-  PD -.-> A
-  HC["Docker's HEALTHCHECK: every 30 s, 5 s timeout, 10 s start period, 3 retries,<br/>GET http://127.0.0.1:5002/health (the port is fixed there).<br/>A 503 marks the container unhealthy, which restarts nothing"]
-  NB["Between two serves uvicorn's handlers are not installed. And a SIGTERM<br/>that arrives during a restart's shutdown is re-raised after it,<br/>which PID 1 ignores, so the restart goes ahead and docker stop<br/>waits out its 10 s before SIGKILL"]
+  HC["The app's HEALTHCHECK: every 30 s, and every 2 s in the 60 s start period,<br/>5 s timeout, 3 retries. It asks only whether port 5002 answers, never /health,<br/>so a stale source does not fail it. Home Assistant opens the pages once it has passed"]
+  NB["Between two serves uvicorn's handlers are not installed, so a SIGTERM<br/>then ends the process at once. One that arrives during a restart's<br/>shutdown is re-raised after it, and ends the process then"]
 ```
 
 ## 2. Building the service for one serve
@@ -97,10 +94,10 @@ and the app. It runs again after every settings save.
 
 ```mermaid
 flowchart TD
-  S0(["serve(args, settings, key, setup, throttle)"]) --> N1["needs_polling: does any enabled trigger read a source?<br/>(NWS alerts, NWS forecast, SPC categorical or probability, SPC discussions)"]
+  S0(["serve(args, settings, home_assistant)"]) --> N1["needs_polling: does any enabled trigger read a source?<br/>(NWS alerts, NWS forecast, SPC categorical or probability, SPC discussions)"]
   N1 --> M0{"make_service():<br/>a location and a contact address<br/>both set in secrets.toml?"}
-  M0 -->|no| M1["warn 'Not polling any source until a location<br/>and a contact address are set'; service is None"]
-  M0 -->|yes| M2["make_mailer(): a Mailer only if [email]<br/>is in both config.toml and secrets.toml"]
+  M0 -->|no| M1["warn 'Not polling any source until a location<br/>and a contact address are set'; service is None.<br/>With Home Assistant's token, a notifier of the application's own<br/>dismisses what Home Assistant still shows about a source"]
+  M0 -->|yes| M2["make_mailer(): a Mailer only if [email]<br/>is in both config.toml and secrets.toml;<br/>home_assistant.notifier(): a Notifier only with Home Assistant's token"]
   M2 --> M3["Service(): a TrustedClock that starts from the system clock (chart 6);<br/>Callbacks: load_key (again, after main()'s), read callbacks.json<br/>(unreadable or invalid: warn, start with no callbacks due);<br/>History: read history.json, the newest 200 (unreadable: warn, start it again)"]
   M3 -->|"CallbackKeyError"| MX(["exit 1 (chart 1)"])
   M3 --> P1["AlertsPoller: always, whatever the triggers"]
@@ -133,15 +130,11 @@ flowchart TD
     L6 --> L7
   end
   P1 -.- L0
-  DATA["The data directory (--data-dir, /data in the container):<br/>config.toml, secrets.toml, callback.key, callbacks.json, history.json,<br/>nws-alerts.json and .point, nws-forecast.json and .point,<br/>spc-outlook.json and .point, spc-md.json and .point.<br/>Every write is atomic, and every file but config.toml is owner-only.<br/>The forecast's point file names its grid cell on a second line,<br/>with a random mark for it on a third"]
-  PL --> UI1
-  M1 --> UI1
-  UI1{"a UI password set in secrets.toml?"}
-  UI1 -->|no| UI2["keep the setup code, or make one at the first serve;<br/>warn 'No password is set for the settings UI.<br/>Open /setup on port N and enter the setup code ...'"]
-  UI1 -->|yes| UI3["clear the setup code"]
-  UI2 --> UI4
-  UI3 --> UI4["UiContext: a session key made from callback.key, restart(),<br/>the setup state, the throttle, a new boot token for /ui/boot, the service"]
-  UI4 --> APP["create_app(service, on_stop=stop, needs_polling, ui):<br/>FastAPI with no /docs, /redoc or /openapi.json;<br/>the settings pages and /static mounted;<br/>GET /health and POST /callbacks/{token}"]
+  DATA["The data directory (--data-dir, /data in the app):<br/>config.toml, secrets.toml, callback.key, callbacks.json, history.json,<br/>nws-alerts.json and .point, nws-forecast.json and .point,<br/>spc-outlook.json and .point, spc-md.json and .point.<br/>Every write is atomic, and every file but config.toml is owner-only.<br/>The forecast's point file names its grid cell on a second line,<br/>with a random mark for it on a third"]
+  PL --> UI4
+  M1 --> UI4
+  UI4["UiContext: the HomeAssistant made in main(), restart(),<br/>a new boot token for /ui/boot, the service"]
+  UI4 --> APP["create_app(service, on_stop=stop, needs_polling, ui):<br/>FastAPI with no /docs, /redoc or /openapi.json;<br/>the settings pages and /static mounted, for Home Assistant's proxy alone;<br/>GET /health and POST /callbacks/{token}"]
   APP --> UV["uvicorn.Server(Config(app, host, port)); then redact_access_log(),<br/>so a callback's path is logged as /callbacks/[redacted]"]
   UV --> E(["server.run() (chart 1)"])
 ```
@@ -150,8 +143,8 @@ flowchart TD
 
 The lifespan starts one task, `polling`, and everything stormhook does on its own runs
 under it: each source's polls and deliveries, the staleness timers, the failure email,
-the MQTT sensors and the callback deadlines. Any one of them ending stops them all, and the process
-then exits so that Docker starts it again. The history's delayed save is not under it:
+the MQTT sensors, the notifications in Home Assistant and the callback deadlines. Any one
+of them ending stops them all, and the process then exits so that it is started again. The history's delayed save is not under it:
 it runs beside the tasks on the event loop, so its ending stops nothing, and
 `history.aclose()` writes whatever is left at shutdown (chart 8).
 
@@ -160,10 +153,11 @@ flowchart TD
   LS(["lifespan startup"]) --> Q{"service?"}
   Q -->|"None"| QN(["nothing polls; /health and the settings pages still answer (chart 7)"])
   Q -->|yes| PT["create the task 'polling': service.run(),<br/>with ended() as its done callback"]
-  PT --> SR["Service.run(): run_together() over one task per source,<br/>plus mailer.run() if email is set up<br/>and publisher.run() if an MQTT broker is"]
+  PT --> SR["Service.run(): run_together() over one task per source,<br/>plus mailer.run() if email is set up,<br/>publisher.run() if an MQTT broker is,<br/>and notifier.run() in the Home Assistant app"]
   SR --> R1
   SR --> E1
   SR --> Q1
+  SR --> N1
   subgraph SRC["Each source's run(): NWS alerts, and the forecast, SPC outlook and discussions if built"]
     R1["run_together() over sender.run() and _poll(),<br/>and the staleness timer set"]
     R1 --> POLL["_poll(): first, with an MQTT broker and a callback of this source's still due,<br/>up to 5 s for the callbacks the broker kept; then<br/>poll_once() (chart 4), then the staleness check (chart 5)"]
@@ -191,17 +185,24 @@ flowchart TD
     Q3 -->|"connection lost, or something not answered for in 30 s"| Q4["log the reason if it is a new one; wait 5 s, doubled each time<br/>up to 60 s, and back to 5 s once a connection has lasted 60 s"]
     Q4 --> Q1
   end
+  subgraph NT["notifier.run(), in the Home Assistant app with its token"]
+    N1["every 5 s: for each source, a notification wanted while it is stale,<br/>none once it is read whole again or read by nothing;<br/>and one for each trigger whose automation an event said is not confirmed"] --> N2["ask Home Assistant, through the Supervisor, to make or dismiss<br/>each one that differs from what it last took, 10 s at most;<br/>a stale source's is made again every 10 minutes"]
+    N2 -->|"taken"| N1
+    N2 -->|"not taken"| N3["log it if that is new; wait 30 s"]
+    N3 --> N1
+  end
   subgraph TMR["Timers and saves beside the tasks, on the event loop"]
-    C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email.<br/>A late callback is still taken for 24 h after the deadline"]
+    C1["a callback deadline, timed once the receiver answers a try:<br/>callbacks.timeout_seconds after that try was sent. At expiry it is missed:<br/>logged, counted in missed_callbacks, reported by email<br/>and as a notification in Home Assistant.<br/>A late callback is still taken for 24 h after the deadline"]
     C2["callbacks.json saved at each change, some before the step goes on;<br/>history.json saved 1 s after an outcome,<br/>so a burst of outcomes is one write"]
   end
   SRC --> X
   EM --> X
   MQ --> X
+  NT --> X
   X["any one task ends, by an error or by returning"] --> X1["run_together(): callbacks.stop() cancels the deadline timers,<br/>the rest are cancelled and awaited, then the error is raised"]
   X1 --> X2["the polling task is done; ended(): unless shutting down,<br/>log 'Polling stopped (ErrorType)' and call on_stop()"]
   X2 --> X3(["serve()'s stop(): /health answers 'polling stopped' (503),<br/>uvicorn shuts down (chart 8), exit 1 (chart 1)"])
-  NOTE["_poll() catches every Exception, each lane, the mailer and the publisher catch their own,<br/>and a retired source waits rather than returning,<br/>so only a fault outside those ends a task"]
+  NOTE["_poll() catches every Exception, each lane, the mailer, the publisher and the notifier catch their own,<br/>and a retired source waits rather than returning,<br/>so only a fault outside those ends a task"]
 ```
 
 ## 4. One poll of a source
@@ -273,6 +274,10 @@ flowchart TD
   Z9 --> ZM
   ZM -->|yes| ZR(["mailer.report(event): gathered with others<br/>and sent a minute after the first (chart 3)"])
   ZM -->|no| ZL(["the log line, and /health, which works staleness out when asked (chart 7)"])
+  Z5 --> ZT["the source's trouble is what is unread now, worded as the email is,<br/>at every check while it is stale"]
+  Z4 --> ZC["the source's trouble is cleared"]
+  ZT --> ZN(["the notifier reads it within 5 s and makes or replaces<br/>Home Assistant's notification (chart 3)"])
+  ZC --> ZN2(["the notifier dismisses the notification, once every part<br/>the source reads has been read since the start (chart 3)"])
 ```
 
 ## 6. The clock guard
@@ -310,7 +315,7 @@ flowchart TD
 
 ## 7. `GET /health`
 
-No login is needed. The status says whether stormhook is doing its job; the counters
+It answers whoever can reach the port. The status says whether stormhook is doing its job; the counters
 say how deliveries, callbacks and emails have gone since this start, and never change
 the status. A restart in place sets the counters back to 0, as any start does.
 
@@ -318,8 +323,10 @@ the status. A restart in place sets the counters back to 0, as any start does.
 flowchart TD
   H0(["GET /health"]) --> H1{"service?"}
   H1 -->|"None: no location or contact address"| H2{"needs_polling:<br/>an enabled trigger reads a source?"}
-  H2 -->|yes| H3(["503, status 'not polling', and the version"])
-  H2 -->|no| H4(["200, status 'ok', and the version:<br/>nothing to stop or go stale"])
+  H2 -->|yes| H3["503, status 'not polling', and the version"]
+  H2 -->|no| H4["200, status 'ok', and the version:<br/>nothing to stop or go stale"]
+  H3 --> HH
+  H4 --> HH
   H1 -->|yes| H5{"the polling task done?"}
   H5 -->|yes| H6["503, status 'polling stopped'<br/>(serve() is already shutting down to exit 1)"]
   H5 -->|no| H7{"any source stale, worked out now? (chart 5)"}
@@ -333,9 +340,12 @@ flowchart TD
   HE -->|yes| HF["also failed_emails"]
   HE -->|no| HM
   HF --> HM{"an MQTT broker set?"}
-  HM -->|yes| HN(["also mqtt_connected, true while the sensors are being published"])
-  HM -->|no| HG(["answered"])
-  DK["Docker's HEALTHCHECK calls this every 30 s; three failures in a row<br/>mark the container unhealthy, which restarts nothing.<br/>Only the exit after 'polling stopped' brings a restart (chart 1)"]
+  HM -->|yes| HN["also mqtt_connected, true while the sensors are being published"]
+  HM -->|no| HH
+  HN --> HH{"the Home Assistant app, with its token?"}
+  HH -->|yes| HI(["also home_assistant_reached: null until a notification was tried,<br/>false once Home Assistant has not taken one or while<br/>the notifier itself fails, true once it takes one again"])
+  HH -->|no| HG(["answered"])
+  DK["The app's HEALTHCHECK does not call this: it asks only whether the port answers.<br/>So a 503 here restarts nothing. Only the exit after<br/>'polling stopped' can bring a restart (chart 1)"]
 ```
 
 ## 8. Shutdown, and the restart in place
@@ -355,13 +365,16 @@ flowchart TD
   D3 -->|yes| D5
   D4 --> D5
   D1 -->|no| D5{"service?"}
-  D5 -->|"None"| DX
+  D5 -->|"None"| D5N["the application's own notifier, if Home Assistant gave a token:<br/>cancelled, awaited and closed"]
+  D5N --> DX
   D5 -->|yes| D6["shutting_down = true, so the polling task's end is not taken<br/>for a failure; cancel it (already done if polling stopped) and wait"]
-  D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer and the publisher cancelled and awaited"]
+  D6 --> D7["Service.run()'s run_together(): callbacks.stop() cancels<br/>every deadline timer; each source, the mailer, the publisher<br/>and the notifier cancelled and awaited"]
   D7 --> D8["each source: its staleness timer cancelled; its lanes cancelled<br/>mid-request or mid-wait; its poll cancelled where it is,<br/>mid-fetch or mid-sleep. A state file write already on its thread<br/>runs to the end, and is atomic"]
   D7 --> D9["the mailer: reports not yet emailed are dropped, with<br/>'Stopping with N report(s) not emailed', or, if a send is on its thread,<br/>which nothing waits for, 'Stopping during a send; N report(s) may not have been emailed'"]
   D7 --> D9M["the publisher, if connected: say 'offline', or clear every sensor if the settings page<br/>turned them off or moved them; at most 2 s for the broker to answer and 2 s to disconnect.<br/>Unanswered, it hangs up instead, so the last will says 'offline'"]
   D9M --> D10
+  D7 --> D9N["the notifier: notifications about an automation not yet made are dropped, with<br/>'Stopping with N notification(s) about an automation not made in Home Assistant';<br/>its client is closed with the service"]
+  D9N --> D10
   D8 --> D10["service.aclose(): each source closes its fetch client,<br/>then its delivery client. Every source is closed even if one fails;<br/>the first failure is raised after"]
   D9 --> D10
   D10 --> D11["callbacks.aclose(): the timers stopped,<br/>the callbacks.json saves under way finished"]
@@ -370,6 +383,6 @@ flowchart TD
   DX --> KEEP["Kept for the next start: each state file as its last poll or delivery saved it.<br/>A delivery cut off mid-request is still in its outbox and goes again,<br/>with the same delivery ID, after the next first good poll.<br/>Callbacks waited for stay in callbacks.json and are timed again then"]
   DX --> WHY{"did restart() ask for it?"}
   WHY -->|"no: a signal, or polling stopped"| STOP(["the process exits as chart 1 says"])
-  WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key, the setup code, the login throttle.<br/>New: the boot token, the trusted clock, the counters in /health,<br/>the settings page's test email, every source's state, read back from disk, except its last_read and last_bodies, which are empty until the first good poll. Unsent emails are gone"]
+  WHY -->|yes| RS["main() reads both files again and serves again on the same port (chart 2).<br/>Kept: callback.key and the HomeAssistant made in main().<br/>New: the boot token, the trusted clock, the counters in /health,<br/>the settings page's test email, every source's state, read back from disk, except its last_read and last_bodies, which are empty until the first good poll. Unsent emails are gone"]
   RS --> PAGE(["the saved page's restart.js asks /ui/boot after 0.5 s, then 0.7 s after each answer,<br/>and goes back once the boot token changes,<br/>or says after 30 s that stormhook has not come back"])
 ```

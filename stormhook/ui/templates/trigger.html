@@ -1,6 +1,73 @@
 {% extends "base.html" %}
 {% block title %}{{ "New trigger" if new else v.name }}{% endblock %}
 {% from "_url_hint.html" import url_box with context %}
+{# One condition of each kind that can have several. With no prefix it is the trigger's
+   own, which has to be filled in; with one it is another, used only if it is. #}
+{% macro forecast(prefix) %}
+    <div class="row">
+      <label>Temperature
+        <select name="{{ prefix }}metric">
+          <option value="min_temperature" {% if v[prefix ~ "metric"] == "min_temperature" %}selected{% endif %}>Low</option>
+          <option value="max_temperature" {% if v[prefix ~ "metric"] == "max_temperature" %}selected{% endif %}>High</option>
+        </select>
+      </label>
+      <label>Goes
+        <select name="{{ prefix }}direction">
+          <option value="below" {% if v[prefix ~ "direction"] == "below" %}selected{% endif %}>below</option>
+          <option value="above" {% if v[prefix ~ "direction"] == "above" %}selected{% endif %}>above</option>
+        </select>
+      </label>
+      <label>Degrees <input name="{{ prefix }}threshold" inputmode="decimal" value="{{ v[prefix ~ "threshold"] or '' }}"{% if prefix %} data-used{% else %} required{% endif %}></label>
+      {% if not prefix %}
+      <label>Unit
+        {% set unit = v.unit or default_unit %}
+        <select name="unit">
+          <option value="F" {% if unit == "F" %}selected{% endif %}>°F</option>
+          <option value="C" {% if unit == "C" %}selected{% endif %}>°C</option>
+        </select>
+      </label>
+      {% endif %}
+    </div>
+    <label>Within the next, in hours <input name="{{ prefix }}within_hours" inputmode="numeric" value="{{ v[prefix ~ "within_hours"] or '' }}"{% if prefix %} data-used{% else %} required{% endif %}></label>
+{% endmacro %}
+{% macro level(prefix) %}
+    <div class="row">
+      <label>Day
+        <select name="{{ prefix }}day">{% for key, label in days.items() %}<option value="{{ key }}" {% if v[prefix ~ "day"] == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>At least
+        <select {% if prefix %}data-used {% endif %}name="{{ prefix }}at_least">
+          {% if prefix %}<option value="" {% if not v[prefix ~ "at_least"] %}selected{% endif %}>Not used</option>{% endif %}
+          {% for key, label in levels.items() %}<option value="{{ key }}" {% if v[prefix ~ "at_least"] == key %}selected{% endif %}>{{ label }} ({{ key }})</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+{% endmacro %}
+{% macro chance(prefix) %}
+    <div class="row">
+      <label>Hazard
+        <select name="{{ prefix }}product">{% for key, label in hazards.items() %}<option value="{{ key }}" {% if v[prefix ~ "product"] == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>Day
+        <select name="{{ prefix }}day">{% for key in ["today", "tomorrow"] %}<option value="{{ key }}" {% if v[prefix ~ "day"] == key %}selected{% endif %}>{{ days[key] }}</option>{% endfor %}</select>
+      </label>
+      <label>At least, in percent <input name="{{ prefix }}at_least_percent" inputmode="numeric" value="{{ v[prefix ~ "at_least_percent"] or '' }}"{% if prefix %} data-used{% else %} required{% endif %}></label>
+    </div>
+    <label class="check"><input type="checkbox" name="{{ prefix }}require_conditional_intensity" value="1" {% if v[prefix ~ "require_conditional_intensity"] %}checked{% endif %}> Only inside hatching (a conditional intensity group)</label>
+{% endmacro %}
+{# The other conditions of a trigger, each made by ``one``. ``unused`` says how one is left out. #}
+{% macro or_any(one, unused) %}
+    <p class="label">Or any of these</p>
+    <p class="hint">The trigger can watch for more than one thing of this kind. It reports whatever meets any one of them, each on its own. {{ unused }}</p>
+    {% for prefix in others %}
+    <fieldset data-other>
+      <legend>Or</legend>
+      {{ one(prefix) }}
+      <div class="actions"><button type="button" class="secondary" data-remove hidden>Take this one away</button></div>
+    </fieldset>
+    {% endfor %}
+    <div class="actions"><button type="button" class="secondary" id="add-other" hidden>Add another</button></div>
+{% endmacro %}
 {% block main %}
 <h1>{{ "New trigger: " ~ kinds[kind] if new else v.name }}</h1>
 <form method="post" action="{{ root }}/triggers" class="stack">
@@ -47,50 +114,15 @@
     </label>
     <p class="hint">It has to be the whole name the NWS uses. Capitals do not matter.</p>
     {% elif kind == "nws.forecast" %}
-    <div class="row">
-      <label>Temperature
-        <select name="metric">
-          <option value="min_temperature" {% if v.metric == "min_temperature" %}selected{% endif %}>Low</option>
-          <option value="max_temperature" {% if v.metric == "max_temperature" %}selected{% endif %}>High</option>
-        </select>
-      </label>
-      <label>Goes
-        <select name="direction">
-          <option value="below" {% if v.direction == "below" %}selected{% endif %}>below</option>
-          <option value="above" {% if v.direction == "above" %}selected{% endif %}>above</option>
-        </select>
-      </label>
-      <label>Degrees <input name="threshold" inputmode="decimal" value="{{ v.threshold or '' }}" required></label>
-      <label>Unit
-        {% set unit = v.unit or default_unit %}
-        <select name="unit">
-          <option value="F" {% if unit == "F" %}selected{% endif %}>°F</option>
-          <option value="C" {% if unit == "C" %}selected{% endif %}>°C</option>
-        </select>
-      </label>
-    </div>
-    <label>Within the next, in hours <input name="within_hours" inputmode="numeric" value="{{ v.within_hours or '' }}" required></label>
+    {{ forecast("") }}
+    {{ or_any(forecast, "One with its degrees and hours left empty is not used. All of them are in the unit above.") }}
     {% elif kind == "spc.categorical" %}
-    <div class="row">
-      <label>Day
-        <select name="day">{% for key, label in days.items() %}<option value="{{ key }}" {% if v.day == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-      </label>
-      <label>At least
-        <select name="at_least">{% for key, label in levels.items() %}<option value="{{ key }}" {% if v.at_least == key %}selected{% endif %}>{{ label }} ({{ key }})</option>{% endfor %}</select>
-      </label>
-    </div>
+    {{ level("") }}
+    {{ or_any(level, "One left at Not used is not used.") }}
     {% elif kind == "spc.probability" %}
-    <div class="row">
-      <label>Hazard
-        <select name="product">{% for key, label in hazards.items() %}<option value="{{ key }}" {% if v.product == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-      </label>
-      <label>Day
-        <select name="day">{% for key in ["today", "tomorrow"] %}<option value="{{ key }}" {% if v.day == key %}selected{% endif %}>{{ days[key] }}</option>{% endfor %}</select>
-      </label>
-      <label>At least, in percent <input name="at_least_percent" inputmode="numeric" value="{{ v.at_least_percent or '' }}" required></label>
-    </div>
-    <label class="check"><input type="checkbox" name="require_conditional_intensity" value="1" {% if v.require_conditional_intensity %}checked{% endif %}> Only inside hatching (a conditional intensity group)</label>
+    {{ chance("") }}
     <p class="hint">SPC's tornado levels are 2, 5, 10, 15, 30, 45 and 60 percent; wind and hail start at 5. SPC publishes no single-hazard probability for the day after tomorrow.</p>
+    {{ or_any(chance, "One with its percent left empty is not used.") }}
     {% elif kind == "spc.md" %}
     <label>Watch probability at least, in percent (optional) <input name="min_watch_probability_percent" inputmode="numeric" value="{{ v.min_watch_probability_percent or '' }}"></label>
     <p class="hint">Leave blank for any discussion covering the location. With a minimum, one that states no watch probability does not match.</p>
@@ -117,7 +149,7 @@
     {% endif %}
       <label>Target name <input name="new_target_name" placeholder="Home Assistant: tornado automation" value="{{ v.new_target_name or '' }}"{% if not targets %} required{% endif %}></label>
       <p class="hint">Your own words for it, different from every other target's name.</p>
-      {% set example = "http://" ~ ("homeassistant" if in_app else "192.0.2.20") ~ ":8123/api/webhook/your-webhook-id" %}
+      {% set example = "http://homeassistant:8123/api/webhook/your-webhook-id" %}
       {{ url_box("new-url", "new_target_url", "Target URL", "new-target-url", example, required=not targets, lost=v.new_target_url) }}
     {% if targets %}</details>{% else %}</div>{% endif %}
     <p>Report when it</p>
@@ -125,11 +157,12 @@
     <label class="check"><input type="checkbox" name="report_{{ t }}" value="1" {% if v["report_" ~ t] %}checked{% endif %}> {{ t }}</label>
     {% endfor %}
     <label class="check"><input type="checkbox" name="expect_callback" value="1" {% if v.expect_callback %}checked{% endif %}> Tell me if the automation does not confirm that it ran</label>
-    <p class="hint">The automation confirms by calling stormhook back. {% if email_set %}If it says nothing within {{ timeout }} seconds, or says that it failed, stormhook emails you.{% else %}If it does not, that shows only in the history until you set up the <a href="{{ root }}/settings?open=email#email">failure email</a>.{% endif %} {% if mqtt_set %}stormhook's blueprints call back over MQTT, with nothing to add to Home Assistant.{% elif base_url_set %}With no MQTT broker on the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a>, that needs a <code>rest_command</code> in Home Assistant, which the <a href="https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt" target="_blank" rel="noreferrer noopener">setup guide</a> gives.{% else %}That needs an <a href="{{ root }}/settings?open=mqtt#mqtt">MQTT broker</a> or the <a href="{{ root }}/settings?open=general#general">callback address</a> on the settings page.{% endif %}</p>
+    <p class="hint">The automation confirms by calling stormhook back. {% if email_set %}If it says nothing within {{ timeout }} seconds, or says that it failed, stormhook emails you.{% elif notifying %}If it says nothing within {{ timeout }} seconds, or says that it failed, Home Assistant shows a notification. Set up the <a href="{{ root }}/settings?open=email#email">failure email</a> to be emailed as well.{% else %}If it does not, that shows only in the history until you set up the <a href="{{ root }}/settings?open=email#email">failure email</a>.{% endif %} {% if mqtt_set %}stormhook's blueprints call back over MQTT, with nothing to add to Home Assistant.{% elif base_url_set %}With no MQTT broker on the <a href="{{ root }}/settings?open=mqtt#mqtt">settings page</a>, that needs a <code>rest_command</code> in Home Assistant, which the <a href="https://github.com/mjaksn/stormhook/blob/main/docs/setup.md#calling-back-without-mqtt" target="_blank" rel="noreferrer noopener">setup guide</a> gives.{% else %}That needs an <a href="{{ root }}/settings?open=mqtt#mqtt">MQTT broker</a> or the <a href="{{ root }}/settings?open=general#general">callback address</a> on the settings page.{% endif %}</p>
   </fieldset>
   <div class="actions"><button type="submit">Save the trigger</button></div>
 </form>
 <script src="{{ root }}/static/copy.js" defer></script>
 <script src="{{ root }}/static/webhook_id.js" defer></script>
 {% if kind == "nws.alerts" %}<script src="{{ root }}/static/events.js" defer></script>{% endif %}
+{% if others %}<script src="{{ root }}/static/others.js" defer></script>{% endif %}
 {% endblock %}

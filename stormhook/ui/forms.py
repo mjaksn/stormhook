@@ -45,6 +45,14 @@ LEVELS = {
 }
 HAZARDS = {"tornado": "Tornado", "wind": "Wind", "hail": "Hail"}
 TRANSITIONS = ("started", "updated", "ended")
+# The kinds whose form has other conditions, and the box that says one of them is used.
+# An alert trigger's events are any of several already, and of two watch probabilities
+# the lower is the whole condition.
+OTHERS = {
+    "nws.forecast": ("threshold", "within_hours"),
+    "spc.categorical": ("at_least",),
+    "spc.probability": ("at_least_percent",),
+}
 # A Home Assistant webhook's URL, without a login. The first group is where it is reached.
 _WEBHOOK_URL = re.compile(
     r"(https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::[0-9]+)?)/api/webhook/", re.IGNORECASE
@@ -107,35 +115,42 @@ def kind_of(trigger: Trigger) -> str:
 
 
 def describe(trigger: Trigger) -> str:
-    """Say in a few words what a trigger waits for."""
+    """Say in a few words what a trigger waits for, each of its conditions in turn."""
+    said: list[str]
     match trigger:
         case NwsAlertsTrigger():
             return ", ".join(trigger.events)
         case NwsForecastTrigger():
-            what = "Low" if trigger.metric == "min_temperature" else "High"
-            how, value = (
-                ("below", trigger.below)
-                if trigger.below is not None
-                else (
-                    "above",
-                    trigger.above,
-                )
-            )
             unit = f" °{trigger.unit}" if trigger.unit else "°"
-            return f"{what} {how} {value:g}{unit} within {trigger.within_hours} h"
+            said = []
+            for forecast in trigger.conditions:
+                what = "Low" if forecast.metric == "min_temperature" else "High"
+                how, value = (
+                    ("below", forecast.below)
+                    if forecast.below is not None
+                    else ("above", forecast.above)
+                )
+                said.append(f"{what} {how} {value:g}{unit} within {forecast.within_hours} h")
         case SpcCategoricalTrigger():
-            return f"{LEVELS[trigger.at_least]} or higher, {DAYS[trigger.day].lower()}"
+            said = [
+                f"{LEVELS[level.at_least]} or higher, {DAYS[level.day].lower()}"
+                for level in trigger.conditions
+            ]
         case SpcProbabilityTrigger():
-            cig = ", with hatching" if trigger.require_conditional_intensity else ""
-            return (
-                f"{HAZARDS[trigger.product]} {trigger.at_least_percent}% or higher, "
-                f"{DAYS[trigger.day].lower()}{cig}"
-            )
+            said = [
+                f"{HAZARDS[chance.product]} {chance.at_least_percent}% or higher, "
+                f"{DAYS[chance.day].lower()}"
+                + (", with hatching" if chance.require_conditional_intensity else "")
+                for chance in trigger.conditions
+            ]
         case SpcMdTrigger():
             if trigger.min_watch_probability_percent is None:
                 return "Any discussion covering the location"
             return f"Watch probability {trigger.min_watch_probability_percent}% or higher"
-    return ""
+        case _:
+            return ""
+    # Each has commas and an "or higher" of its own, so a semicolon parts them.
+    return "; or ".join([said[0], *(other[0].lower() + other[1:] for other in said[1:])])
 
 
 def _text(form: Mapping[str, Any], name: str) -> str:
@@ -257,6 +272,46 @@ def new_target(
     return NewTarget(target_id(name, {t.id for t in targets} | set(owed)), name, url)
 
 
+def other_prefix(number: int) -> str:
+    """Return what the names of one other condition's fields start with, counted from 1."""
+    return f"or_{number}_"
+
+
+def _condition(form: Mapping[str, Any], kind: str, prefix: str = "") -> dict[str, Any]:
+    """Return one condition of a trigger of ``kind``, from the fields named with ``prefix``."""
+    if kind == "nws.forecast":
+        data: dict[str, Any] = {
+            "metric": _text(form, f"{prefix}metric"),
+            "within_hours": _optional_number(form, f"{prefix}within_hours"),
+        }
+        direction = _text(form, f"{prefix}direction")
+        if direction in ("below", "above"):
+            data[direction] = _optional_number(form, f"{prefix}threshold")
+        return data
+    if kind == "spc.categorical":
+        return {"day": _text(form, f"{prefix}day"), "at_least": _text(form, f"{prefix}at_least")}
+    return {
+        "product": _text(form, f"{prefix}product"),
+        "day": _text(form, f"{prefix}day"),
+        "at_least_percent": _optional_number(form, f"{prefix}at_least_percent"),
+        "require_conditional_intensity": bool(form.get(f"{prefix}require_conditional_intensity")),
+    }
+
+
+def _other_conditions(form: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
+    """Return the other conditions a form has filled in, in the order they are on it.
+
+    One whose own boxes are all empty is not used, and is left out.
+    """
+    found = []
+    for number in range(1, config.OTHER_CONDITIONS_MAX + 1):
+        prefix = other_prefix(number)
+        if any(_text(form, prefix + box) for box in OTHERS[kind]):
+            condition = _condition(form, kind, prefix)
+            found.append({k: v for k, v in condition.items() if v is not None})
+    return found
+
+
 def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[str, Any]:
     """Return a trigger as the configuration holds it, from its form's fields.
 
@@ -278,33 +333,14 @@ def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[
             raise FormError(["Choose at least one NWS event."])
         data |= {"source": "nws.alerts", "events": chosen}
     elif kind == "nws.forecast":
-        direction = _text(form, "direction")
-        threshold = _optional_number(form, "threshold")
-        data |= {
-            "source": "nws.forecast",
-            "metric": _text(form, "metric"),
-            "within_hours": _optional_number(form, "within_hours"),
-        }
-        if direction in ("below", "above"):
-            data[direction] = threshold
+        data |= {"source": "nws.forecast"} | _condition(form, kind)
         unit = _text(form, "unit")
         if unit:
             data["unit"] = unit
     elif kind == "spc.categorical":
-        data |= {
-            "source": "spc.outlook",
-            "product": "categorical",
-            "day": _text(form, "day"),
-            "at_least": _text(form, "at_least"),
-        }
+        data |= {"source": "spc.outlook", "product": "categorical"} | _condition(form, kind)
     elif kind == "spc.probability":
-        data |= {
-            "source": "spc.outlook",
-            "product": _text(form, "product"),
-            "day": _text(form, "day"),
-            "at_least_percent": _optional_number(form, "at_least_percent"),
-            "require_conditional_intensity": bool(form.get("require_conditional_intensity")),
-        }
+        data |= {"source": "spc.outlook"} | _condition(form, kind)
     elif kind == "spc.md":
         data["source"] = "spc.md"
         minimum = _optional_number(form, "min_watch_probability_percent")
@@ -312,6 +348,8 @@ def trigger_fields(form: Mapping[str, Any], kind: str, trigger_id: str) -> dict[
             data["min_watch_probability_percent"] = minimum
     else:
         raise FormError(["Choose what the trigger watches."])
+    if kind in OTHERS and (others := _other_conditions(form, kind)):
+        data["or"] = others
     return {k: v for k, v in data.items() if v is not None}
 
 

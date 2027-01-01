@@ -21,6 +21,7 @@ from stormhook.callbacks import BODY_LIMIT, Said, read_body
 from stormhook.service import Service
 
 if TYPE_CHECKING:
+    from stormhook.notifications import Notifier
     from stormhook.ui import UiContext
 
 log = logging.getLogger("stormhook.nws_alerts")
@@ -99,16 +100,18 @@ def create_app(
     on_stop: Callable[[], None] | None = None,
     needs_polling: bool = False,
     ui: UiContext | None = None,
+    notifier: Notifier | None = None,
 ) -> FastAPI:
     """Build the application, running ``service`` in the background while it serves.
 
     If polling ends other than at shutdown, the end is logged, ``/health`` answers
     503 from then on, and ``on_stop`` is called. :func:`stormhook.__main__.serve`
-    passes one that stops the server and exits with an error, which is what a
-    container's restart policy acts on; a failing health check alone restarts
-    nothing. ``needs_polling`` says an enabled trigger reads a source, so that running
-    without a service is reported rather than looking healthy. ``ui`` adds the settings
-    pages (:mod:`stormhook.ui`).
+    passes one that stops the server and exits with an error, which is what Home
+    Assistant's watchdog acts on where it is on; a 503 alone restarts nothing.
+    ``needs_polling`` says an enabled trigger reads a source, so that running without a
+    service is reported rather than looking healthy. ``ui`` adds the settings pages
+    (:mod:`stormhook.ui`). ``notifier`` is for an application with no service: with
+    nothing polled, it dismisses what Home Assistant still shows about a source.
 
     The application can be started once: stopping it closes the service's clients.
     """
@@ -142,7 +145,22 @@ def create_app(
     async def _polling(app: FastAPI) -> AsyncIterator[None]:
         nonlocal shutting_down, started
         if service is None:
-            yield
+            if notifier is None:
+                yield
+                return
+            # No source is polled, so each one's notification is dismissed, once.
+            dismissing = asyncio.create_task(notifier.run(), name="notifications")
+            try:
+                yield
+            finally:
+                dismissing.cancel()
+                try:
+                    # Whatever it ended with: run catches its own faults, and one that
+                    # got past that must not keep the client from being closed. A
+                    # cancellation aimed at this shutdown itself still propagates.
+                    await asyncio.gather(dismissing, return_exceptions=True)
+                finally:
+                    await notifier.aclose()
             return
         if started:
             raise RuntimeError("an application with a service can be started only once")
@@ -173,7 +191,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
         # That redirect would leave out the path Home Assistant shows the app under.
-        redirect_slashes=ui is None or ui.home_assistant is None,
+        redirect_slashes=ui is None,
     )
     app.state.polling = None
     if ui is not None:
@@ -216,7 +234,7 @@ def create_app(
         service.publisher.take = take_message
 
     @app.get("/health", summary="Is the service up")
-    async def health(response: Response) -> dict[str, str | int | bool | list[str]]:
+    async def health(response: Response) -> dict[str, str | int | bool | list[str] | None]:
         """Say whether the service is up and polling, and which version it is.
 
         It answers 503 once polling has stopped, and while any source polled is stale
@@ -230,23 +248,32 @@ def create_app(
         (after their retries, or at once for an error a retry cannot fix), the
         callbacks that did not come within the timeout, and, if email is set up, the
         failure emails that could not be sent after their retries. With an MQTT broker
-        set, ``mqtt_connected`` says whether the sensors are being published to it.
+        set, ``mqtt_connected`` says whether the sensors are being published to it. In
+        the Home Assistant app, ``home_assistant_reached`` is false once Home Assistant
+        has not taken a notification, or while the notifier itself fails, true once it
+        has taken one, and null while none has been tried.
         None of them changes the status: the service itself is still working.
         """
-        if service is None and needs_polling:
-            response.status_code = 503
-            return {"status": "not polling", "version": __version__}
         status = "ok"
         task = app.state.polling
-        if task is not None and task.done():
+        if service is None and needs_polling:
+            response.status_code = 503
+            status = "not polling"
+        elif task is not None and task.done():
             response.status_code = 503
             status = "polling stopped"
         elif service is not None and service.stale:
             response.status_code = 503
             status = "stale"
         if service is None:
-            return {"status": status, "version": __version__}
-        body: dict[str, str | int | bool | list[str]] = {
+            idle: dict[str, str | int | bool | list[str] | None] = {
+                "status": status,
+                "version": __version__,
+            }
+            if notifier is not None:
+                idle["home_assistant_reached"] = notifier.working
+            return idle
+        body: dict[str, str | int | bool | list[str] | None] = {
             "status": status,
             "version": __version__,
             "stale_sources": service.stale_sources,
@@ -257,6 +284,9 @@ def create_app(
             body["failed_emails"] = service.mailer.failed
         if service.publisher is not None:
             body["mqtt_connected"] = service.publisher.connected
+        if service.notifier is not None:
+            # Null until one has been tried: nothing is known of Home Assistant yet.
+            body["home_assistant_reached"] = service.notifier.working
         return body
 
     @app.post(
@@ -269,7 +299,8 @@ def create_app(
         """Take a callback: no body, or ``{"status": "succeeded"}``, or ``"failed"``.
 
         A failure may carry a ``reason``, plain text, which goes into the failure email
-        and never into the log. 204 takes it, in time or late, and uses the token up.
+        and Home Assistant's notification, and never into the log. 204 takes it, in time
+        or late, and uses the token up.
         404 is a token that is unknown, used, or past its late window, whatever the
         body. 422 is a body that cannot be read; the token is not used up, so a
         corrected call still counts. A test from the settings UI waits at the same

@@ -1,14 +1,16 @@
-"""stormhook as a Home Assistant app: what is different there, and only there.
+"""stormhook as a Home Assistant app: what it takes from Home Assistant.
 
 Home Assistant shows an app's pages itself, to people it has signed in, and passes each
 request on through one proxy at a fixed address, saying which groups the person is in.
-So the settings pages have no password in the app. They answer to that proxy alone,
-wherever a request says it is from, and only for an administrator
-(:class:`OnlyHomeAssistant`). The health check and the callbacks answer everyone on
-Home Assistant's internal network, as they do everyone who can reach the container.
+So the settings pages have no password. They answer to that proxy alone, wherever a
+request says it is from, and only for an administrator (:class:`OnlyHomeAssistant`).
+The health check and the callbacks answer everyone on Home Assistant's internal
+network.
 
-The app asks Home Assistant for one thing, its MQTT broker and that broker's login, and
-only when somebody presses the button for it (:class:`HomeAssistant`).
+The app asks the Supervisor for its MQTT broker and that broker's login, and only when
+somebody presses the button for it. It also has Home Assistant show a notification while
+stormhook itself is failing (:mod:`stormhook.notifications`), which is the one thing it
+uses Home Assistant's own API for (:class:`HomeAssistant`).
 
 Run as ``python -m stormhook.home_assistant SHARED DATA`` before stormhook itself, it
 takes in settings copied from another stormhook, and fills in the address callbacks
@@ -29,8 +31,9 @@ import httpx2
 from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from stormhook import DEFAULT_PORT, config
+from stormhook import DEFAULT_PORT, config, logs
 from stormhook.config import Config, Secrets, Settings
+from stormhook.notifications import Notifier
 
 # Where Home Assistant's proxy asks an app from, always.
 PROXY = "172.30.32.2"
@@ -79,11 +82,23 @@ class HomeAssistant:
     ) -> None:
         """Ask with ``token``, the app's own, and be called back at ``address``.
 
-        Without a token stormhook works all the same, and only :meth:`broker` does not.
+        Without a token stormhook works all the same. Only :meth:`broker` does not, and
+        Home Assistant gets no notifications.
         """
         self._token = token
         self.address = address
         self._transport = transport
+
+    @property
+    def has_token(self) -> bool:
+        """Whether Home Assistant gave the app the token it asks with. An empty one is none."""
+        return bool(self._token)
+
+    def notifier(self) -> Notifier | None:
+        """Return what makes notifications in this Home Assistant, or None without a token."""
+        if not self._token:
+            return None
+        return Notifier(self._token, transport=self._transport)
 
     async def broker(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """Return the broker Home Assistant shares, as ``[mqtt]`` in each file holds it.
@@ -271,7 +286,7 @@ def fill_address(directory: Path, address: str) -> None:
 def main() -> None:
     """Get the data directory ready for the app to start."""
     shared, directory = (Path(argument) for argument in sys.argv[1:])
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    logs.set_up()
     # The start script gives stormhook no port, so this is the one it then listens on.
     address = own_address(DEFAULT_PORT)
     try:
@@ -279,9 +294,9 @@ def main() -> None:
         fill_address(directory, address)
     except config.ConfigError as e:
         # The message names the file and the setting, never a value.
-        sys.exit(f"stormhook: {e}")
+        logs.stop(f"stormhook: {e}")
     except OSError as e:
-        sys.exit(
+        logs.stop(
             "stormhook: the settings in the app's shared folder could not be taken in"
             f" ({type(e).__name__})"
         )

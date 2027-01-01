@@ -371,7 +371,7 @@ def test_a_trigger_pointed_elsewhere_after_midnight_starts_its_period_there(
     text += '\n[[targets]]\nid = "ha-other"\nname = "Home Assistant: another automation"\n'
     (data_dir / config.CONFIG_FILE).write_text(text, encoding="utf-8")
     moved = config.load(data_dir).config.triggers
-    deliveries, _ = plan(
+    deliveries, there = plan(
         second.changes,
         second.tracked,
         memory,
@@ -384,6 +384,21 @@ def test_a_trigger_pointed_elsewhere_after_midnight_starts_its_period_there(
         ("ended", "ha-prep", "trigger_changed"),
         ("started", "ha-other", None),
     ]
+    # It is held there to the day it started under, so the next poll neither ends it
+    # for being today's by now nor starts it again.
+    (held,) = [opened for memo in there.values() for opened in memo.items.values()]
+    assert (held.target, held.day) == ("ha-other", "tomorrow")
+    assert deliveries[1].day == "tomorrow"
+    quiet, kept = plan(
+        [],
+        second.tracked,
+        there,
+        moved,
+        source=spc_outlook.SOURCE,
+        now=after_midnight,
+        today=date(2026, 12, 6),
+    )
+    assert quiet == [] and kept == there
     # A trigger added then starts nothing: the period is no longer tomorrow's.
     added, _ = plan(
         second.changes,

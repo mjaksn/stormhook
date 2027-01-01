@@ -159,6 +159,10 @@ class SpcMdPoller(PolledSource):
             "no recent discussion's text is overdue any more",
         )
 
+    def _read_whole(self) -> bool:
+        """Whether no recent discussion's text is unfetched or unread now."""
+        return not (self._failing or self._overdue_unreadable())
+
     def last_good(self) -> datetime | None:
         """Return the last good poll before what is now stale began failing."""
         last = self.last_success

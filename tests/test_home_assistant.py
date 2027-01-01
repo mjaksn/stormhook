@@ -17,6 +17,7 @@ from typing import Any, cast
 
 import httpx2
 import pytest
+from fastapi.routing import APIRoute
 from starlette.types import Receive, Scope, Send
 
 from stormhook import DEFAULT_PORT, config
@@ -33,10 +34,8 @@ from stormhook.home_assistant import main as prepare
 from stormhook.mqtt import Publisher
 from stormhook.service import Service
 from stormhook.storage import write_atomic
-from stormhook.ui import SetupState, UiContext, auth
+from stormhook.ui import UiContext, csrf, routes
 
-CODE = "12345-67890"
-PASSWORD = "a long enough password"
 # Made up, in the shape of the path Home Assistant shows an app under.
 PREFIX = "/api/hassio_ingress/made-up_token"
 TOKEN = "made-up-supervisor-token"
@@ -54,7 +53,6 @@ PAGES = (
     "/triggers/new",
     "/triggers/tornado/edit",
     "/history",
-    "/account",
     "/no-such-page",
     "/static/no-such-file.js",
 )
@@ -102,9 +100,8 @@ def data_dir(tmp_path: Path) -> Path:
 def ui_for(data_dir: Path) -> UiContext:
     return UiContext(
         data_dir=data_dir,
-        key=auth.session_key(b"k" * 32),
+        home_assistant=HomeAssistant(None, address=OWN_ADDRESS),
         restart=lambda: None,
-        setup=SetupState(CODE),
         boot="first",
     )
 
@@ -115,16 +112,6 @@ def csrf_of(response: httpx2.Response) -> str:
     return found.group(1)
 
 
-def alone(ui: UiContext) -> httpx2.AsyncClient:
-    """Return a client of the UI as the container serves it, at the root."""
-    return httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=create_app(None, ui=ui)),
-        base_url="http://stormhook.test",
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-
 def addresses(response: httpx2.Response) -> Iterator[str]:
     """Yield each address on the page that is stormhook's own."""
     found = ADDRESS.findall(response.text)
@@ -132,21 +119,7 @@ def addresses(response: httpx2.Response) -> Iterator[str]:
     yield from (a for a in found if not a.startswith(("https://", "/_my_redirect/")))
 
 
-# Pages at the root, and under a path
-
-
-@pytest.mark.anyio
-async def test_every_address_on_the_containers_pages_is_at_the_root(data_dir: Path) -> None:
-    async with alone(ui_for(data_dir)) as client:
-        token = csrf_of(await client.get("/setup"))
-        response = await client.post(
-            "/setup", data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD}
-        )
-        assert (response.status_code, response.headers["location"]) == (303, "/")
-        for path in PAGES:
-            for address in addresses(await client.get(path)):
-                assert re.match(r"/(?!static/static|api)", address), (path, address)
-        assert {cookie.path for cookie in client.cookies.jar} == {"/"}
+# Pages under a path
 
 
 def test_no_page_or_script_has_an_address_of_its_own() -> None:
@@ -252,12 +225,96 @@ def saved(data_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
 @pytest.mark.anyio
 async def test_home_assistant_opens_every_page_without_a_password(app_ui: UiContext) -> None:
     async with through(app_ui) as client:
-        for path in PAGES[:-3]:  # Not the password page, nor what is not there.
+        for path in PAGES[:-2]:  # Not what is not there.
             response = await client.get(path)
             assert response.status_code == 200, path
             for address in addresses(response):
                 assert address.startswith(f"{PREFIX}/"), (path, address)
         assert (await client.get("/static/style.css")).status_code == 200
+
+
+def every_route() -> list[tuple[str, str]]:
+    """Return each method and path the pages answer, with made-up names filled in."""
+    names = {
+        "source": "nws.alerts",
+        "target_id": "ha",
+        "trigger_id": "tornado",
+        "probe_id": "made-up",
+    }
+    return sorted(
+        (method, route.path.format(**names))
+        for route in routes.router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    )
+
+
+@pytest.mark.anyio
+async def test_no_route_answers_anybody_but_an_administrator_through_home_assistant(
+    app_ui: UiContext, data_dir: Path
+) -> None:
+    # Every route there is, so one added later is held to this without a test of its own.
+    walked = every_route()
+    assert len(walked) >= 25 and {"GET", "POST"} == {method for method, _ in walked}
+    before = saved(data_dir)
+    restarts: list[int] = []
+    app_ui.restart = lambda: restarts.append(1)
+    form = {"csrf": "made-up", "confirm": "1", "name": "Made up"}
+    async with (
+        through(app_ui, peer="192.0.2.77") as elsewhere,
+        through(app_ui, groups="system-users") as somebody,
+        through(app_ui, peer="192.0.2.77", x_forwarded_for=PROXY) as claiming,
+        through(app_ui) as administrator,
+    ):
+        for method, path in walked:
+            for client in (elsewhere, somebody, claiming):
+                refused = await client.request(method, path, data=form)
+                assert refused.status_code == 403, (method, path)
+            if method == "POST":
+                # An administrator's own, without the token of a form stormhook made.
+                for sent in ({"confirm": "1"}, form, {"csrf": ""}):
+                    refused = await administrator.post(path, data=sent)
+                    assert refused.status_code == 403, (method, path, sent)
+    assert saved(data_dir) == before
+    assert restarts == []
+
+
+@pytest.mark.anyio
+async def test_a_request_that_says_no_address_is_not_home_assistants(app_ui: UiContext) -> None:
+    app = create_app(None, ui=app_ui)
+
+    async def from_nowhere(scope: Scope, receive: Receive, send: Send) -> None:
+        await app({**scope, "client": None}, receive, send)
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=from_nowhere),
+        base_url="http://homeassistant.test",
+        headers={"x-remote-user-groups": ADMINISTRATORS},
+    ) as client:
+        assert (await client.get("/settings")).status_code == 403
+        assert (await client.get("/health")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("cookie", "form", "same"),
+    [
+        ("made-up-token", "made-up-token", True),
+        ("made-up-token", "another-token", False),
+        ("made-up-token", "made-up-toke", False),
+        # Nothing matches nothing: a request with neither has no token at all.
+        ("", "", False),
+        (None, None, False),
+        (None, "made-up-token", False),
+        ("made-up-token", None, False),
+        ("made-up-token", "", False),
+        # Not ASCII, which a comparison of text would refuse to make.
+        ("tok\u00e9n", "tok\u00e9n", True),
+    ],
+)
+def test_a_forms_token_has_to_be_there_and_be_the_cookies(
+    cookie: str | None, form: str | None, same: bool
+) -> None:
+    assert csrf.matches(cookie, form) is same
 
 
 @pytest.mark.anyio
@@ -273,20 +330,18 @@ async def test_a_page_that_is_not_there_leads_back_to_the_app(app_ui: UiContext)
 
 @pytest.mark.anyio
 async def test_the_cookie_is_the_apps_own(app_ui: UiContext) -> None:
-    # Home Assistant and its other apps share one address, and so its cookies, and a
-    # stormhook in Docker on the same machine sends its own for the whole of it.
+    # Home Assistant and its other apps share one address, and so its cookies. The
+    # token's goes only with the path the app is shown under.
     async with through(app_ui) as client:
-        client.cookies.set(auth.CSRF_COOKIE, "the-containers", domain="homeassistant.test")
         token = csrf_of(await client.get("/settings"))
-        assert token != "the-containers"
         paths = {cookie.name: cookie.path for cookie in client.cookies.jar}
-        assert paths == {auth.CSRF_COOKIE: "/", auth.APP_CSRF_COOKIE: PREFIX}
+        assert paths == {csrf.COOKIE: PREFIX}
         response = await client.post("/settings/location", data={"csrf": token})
         assert response.status_code == 200
 
 
 @pytest.mark.anyio
-async def test_the_password_pages_are_gone_inside_home_assistant(app_ui: UiContext) -> None:
+async def test_there_are_no_password_pages(app_ui: UiContext) -> None:
     async with through(app_ui) as client:
         page = await client.get("/")
         assert "Sign out" not in page.text
@@ -376,17 +431,11 @@ async def test_a_path_that_is_not_one_is_ignored(app_ui: UiContext, prefix: str 
 
 
 @pytest.mark.anyio
-async def test_home_assistant_may_show_the_pages_in_its_frame(
-    app_ui: UiContext, data_dir: Path
-) -> None:
+async def test_home_assistant_may_show_the_pages_in_its_frame(app_ui: UiContext) -> None:
     async with through(app_ui) as client:
         headers = (await client.get("/")).headers
         assert "frame-ancestors 'self'" in headers["content-security-policy"]
         assert headers["x-frame-options"] == "SAMEORIGIN"
-    async with alone(ui_for(data_dir)) as client:
-        headers = (await client.get("/setup")).headers
-        assert "frame-ancestors 'none'" in headers["content-security-policy"]
-        assert headers["x-frame-options"] == "DENY"
 
 
 @pytest.mark.anyio
@@ -641,18 +690,6 @@ async def test_the_broker_is_not_asked_for_without_the_forms_token(
     assert supervisor.requests == []
 
 
-@pytest.mark.anyio
-async def test_the_container_has_no_broker_to_ask_for(data_dir: Path) -> None:
-    async with alone(ui_for(data_dir)) as client:
-        token = csrf_of(await client.get("/setup"))
-        await client.post(
-            "/setup", data={"csrf": token, "code": CODE, "password": PASSWORD, "again": PASSWORD}
-        )
-        assert "Use Home Assistant's broker" not in (await client.get("/settings")).text
-        response = await client.post("/settings/mqtt/home-assistant", data={"csrf": token})
-        assert response.status_code == 404
-
-
 # The address callbacks come back to
 
 
@@ -748,10 +785,16 @@ def test_home_assistant_looks_where_the_app_listens() -> None:
     assert f"('127.0.0.1', {DEFAULT_PORT})" in check[0]
     # Nothing for the network at large, and nothing for people who are not administrators.
     text = (FOLDER / "config.yaml").read_text(encoding="utf-8")
-    assert not re.search(
-        r"^(ports|host_network|homeassistant_api|hassio_api|privileged):", text, re.M
-    )
+    assert not re.search(r"^(ports|host_network|hassio_api|privileged):", text, re.M)
     assert listed("panel_admin") == "true"
+    # Home Assistant's own API, for the notifications about stormhook's own failures.
+    assert listed("homeassistant_api") == "true"
+
+
+def test_the_app_makes_notifications_only_with_its_token() -> None:
+    address = "http://a1b2c3d4-stormhook:5002"
+    assert HomeAssistant(None, address=address).notifier() is None
+    assert HomeAssistant("made-up-supervisor-token", address=address).notifier() is not None
 
 
 def test_home_assistant_lists_the_app_from_this_repository() -> None:
@@ -1161,7 +1204,7 @@ def test_copies_that_are_not_valid_stop_the_start_and_stay(shared: Path, empty: 
 
 
 def test_settings_that_cannot_be_saved_stop_the_start(
-    shared: Path, empty: Path, monkeypatch: pytest.MonkeyPatch
+    shared: Path, empty: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     def fails(*args: object) -> None:
         raise PermissionError("made-up detail")
@@ -1170,8 +1213,9 @@ def test_settings_that_cannot_be_saved_stop_the_start(
     monkeypatch.setattr("sys.argv", ["stormhook", str(shared), str(empty)])
     with pytest.raises(SystemExit) as caught:
         prepare()
-    assert "PermissionError" in str(caught.value.code)
-    assert "made-up detail" not in str(caught.value.code)
+    assert caught.value.code == 1
+    assert "could not be taken in (PermissionError)" in caplog.text
+    assert "made-up detail" not in caplog.text
     assert len(list(shared.iterdir())) == 2
 
 

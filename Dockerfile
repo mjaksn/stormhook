@@ -1,4 +1,4 @@
-# stormhook in a container.
+# The image the Home Assistant app in home-assistant/ is built on.
 #
 # Two stages. The first builds a virtual environment, the second copies the
 # finished environment across, so the lock files, the source tree and the
@@ -49,11 +49,13 @@ LABEL org.opencontainers.image.title="stormhook" \
       org.opencontainers.image.source="https://github.com/mjaksn/stormhook" \
       org.opencontainers.image.licenses="MIT"
 
-# A fixed UID and GID, above the range Debian hands to system accounts, so a
-# bind-mounted state directory can be given a matching owner on the host.
+# A fixed UID and GID, above the range Debian hands to system accounts, so the
+# owner of /data is the same in every build of the image.
 # /data holds config.toml, secrets.toml and everything stormhook saves (each
 # source's state, the callback key, the delivery history), so it is the service
-# user's alone; a new named volume takes its owner and mode from here.
+# user's alone. Home Assistant makes the app's /data for root, and the app's
+# start script hands it over. Where the image is run by itself, as CI does, a
+# new named volume takes its owner and mode from here.
 RUN groupadd --gid 10001 stormhook \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin stormhook \
     && install --directory --owner stormhook --group stormhook --mode 0700 /data
@@ -67,13 +69,7 @@ ENV PATH="/opt/stormhook/venv/bin:$PATH" \
 
 EXPOSE 5002
 
-# urllib rather than curl, because the interpreter is already here and curl
-# is not. It fails on the 503 /health gives while a source it polls is stale,
-# once polling has stopped, or while an enabled trigger reads a source that is
-# not being polled (no location or contact address), as well as when the
-# process is not answering.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5002/health', timeout=4)"]
+# No HEALTHCHECK here: the app's Dockerfile has the one Home Assistant goes by.
 
 USER stormhook
 

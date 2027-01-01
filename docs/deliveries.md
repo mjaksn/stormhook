@@ -8,7 +8,7 @@ owner when it does not. The settings UI sits beside all of this on the same port
 pages edit both configuration files, send a made-up test to a trigger's target, and list
 the newest outcomes. The first three sections follow a delivery from the poll that
 planned it to its outcome, through a restart and its callback. Then comes the failure
-email, and last the settings UI: signing in, saving, and sending a test.
+email, and last the settings UI: who may open it, saving, and sending a test.
 
 Two things hold throughout. A target URL is a secret, since a Home Assistant webhook id
 is the whole of its key, and so is a callback token: a delivery stores its target's id,
@@ -76,7 +76,7 @@ update obsolete when its trigger reports `ended`.
 flowchart TD
     H(["The head of a lane"]) --> ST1{"Overtaken or obsolete?"}
     ST1 -->|"overtaken: a started known not to have<br/>arrived, and its ended is queued, or with<br/>no ended queued, the item is no<br/>longer tracked"| OVT["Drop it and the lane up to its end,<br/>save the state file"] --> SKIP
-    ST1 -->|"obsolete: not an ended, and the trigger is<br/>removed, disabled, on another source, target<br/>or day, no longer reports the transition,<br/>or no longer watches the item. Time passing<br/>alone does not count for a forecast start<br/>or update when the trigger reports ended"| SKIP["history: skipped. Its callback record<br/>forgotten. Logged as a warning"]
+    ST1 -->|"obsolete: not an ended, and the trigger is<br/>removed, disabled, on another source, target<br/>or day, no longer reports the transition,<br/>no longer watches the item, or has started it<br/>again since with no ended between. Time passing<br/>alone does not count for a forecast start<br/>or update when the trigger reports ended"| SKIP["history: skipped. Its callback record<br/>forgotten. Logged as a warning"]
     ST1 -->|"no"| CONF{"Did its automation call<br/>back between tries?"}
     CONF -->|"yes"| SKIP2["history: skipped, not sent again"]
     CONF -->|"no"| EXP["Expects a callback only while its trigger<br/>is enabled, expects one, reads this source<br/>and still points at this target; otherwise<br/>any record saved for it is forgotten"]
@@ -295,7 +295,7 @@ flowchart TD
         CL["A late callback said succeeded"]
     end
     ST & DF & CM & CF & CL --> SET{"[email] in config.toml<br/>and in secrets.toml?"}
-    SET -->|"no"| NONE(["The log only"])
+    SET -->|"no"| NONE(["No email: the log, and Home Assistant's<br/>notification where one applies (below)"])
     SET -->|"yes"| Q["Mailer.report: queued in memory,<br/>noting when the first was reported"]
     Q --> G["Wait until 60 s after the first event"]
     G --> B["Take everything queued as one batch.<br/>A later event waits for the next email,<br/>60 s after its own first"]
@@ -335,6 +335,36 @@ flowchart TD
     WAS -->|"yes"| CURRENT["The all-clear: fetched successfully again, with the<br/>last good fetch before it went stale and how many<br/>minutes earlier; or, where a part was named, that<br/>nothing is overdue now and when everything was last<br/>read. That matters when the outage also kept<br/>the stale email from going"]
 ```
 
+**The notifications in Home Assistant**
+
+In the Home Assistant app, the same events show as persistent notifications, titled
+"Stormhook Issue" (`stormhook/notifications.py`). They do not depend on the email being
+set up. A source's notification is worked out from what the source says now and not from
+its events, so one left by an earlier start is dismissed too. One about an automation is
+made once and left to the person.
+
+```mermaid
+flowchart TD
+    T(["Every 5 s, with the token Home Assistant<br/>gives the app"]) --> S(["Each of the four sources:<br/>stormhook.nws.alerts.problem and the like"])
+    S --> P{"Polled this run?"}
+    P -->|"no"| D["Wanted: none"]
+    P -->|"yes"| TR{"Stale at its last check?"}
+    TR -->|"yes"| C["Wanted: one, in the failure email's words,<br/>replaced when more goes unread"]
+    TR -->|"no"| RD{"Read whole since the start,<br/>or read by nothing now?"}
+    RD -->|"yes"| D
+    RD -->|"no"| L(["Left as it is, and not made again:<br/>one from before a restart may still be true"])
+    E(["For a trigger that expects a callback: a delivery failed,<br/>a callback was missed, or one said failed"]) --> W["Wanted: stormhook.callback.TRIGGER.problem,<br/>in the email's words, in place of the one before.<br/>stormhook never dismisses it"]
+    C & D & W --> DIFF{"Differs from what Home Assistant last took,<br/>or a stale source's taken 10 minutes ago?"}
+    DIFF -->|"no"| REST(["Nothing asked"])
+    DIFF -->|"yes"| ASK["POST persistent_notification create or dismiss,<br/>through the Supervisor, 10 s at most.<br/>The message is escaped, so Markdown shows it as written"]
+    ASK -->|"taken"| OK(["Remembered as said"])
+    ASK -->|"an error status, or no answer"| RETRY(["Logged once, by the status or the error's type.<br/>Everything still due is tried again 30 s later;<br/>the status page and /health say so"])
+```
+
+A late callback that says success dismisses nothing: the notification stays for the person
+to read, and the email's all-clear says the rest. A stop drops the notifications about
+automations not yet made, with a log line, as it drops emails not yet sent.
+
 **`stormhook --test-email`**
 
 It sends one email with the saved settings, says whether it worked, and exits, without
@@ -358,129 +388,50 @@ is already going, and the page asks `GET /settings/email/test` each second until
 shows "Sent" or "Not sent" with the same type and hint as above. It is never batched,
 never counted in `failed_emails` and never in the delivery history.
 
-## 5. The settings UI: first run and signing in
+## 5. The settings UI: who may open it
 
-One local user signs in with a password. Until one is set, the pages lead only to
-`/setup`, which also asks for a one-time code that stormhook writes to its log, so
-whoever reaches the port first on the network cannot claim it. Every page is read from
-the files on disk at each request, on a thread and two reads at a time at most, so that
-a slow disk holds up no poll or delivery, and carries a strict Content Security Policy,
-`no-store` and a refusal to be framed. An error shows as a page to a browser and as JSON
-to anything else.
+The pages have no login of their own. Home Assistant signs people in and passes each
+request on through its proxy. So every request but those for `/health` and
+`/callbacks/{token}` is refused with a 403 unless it comes from that proxy's address and
+the proxy names the administrators' group among those of the person asking. That holds
+however stormhook was started: outside Home Assistant the pages open for nobody. Every
+page is read from the files on disk at each request, on a thread and two reads at a time
+at most, so that a slow disk holds up no poll or delivery, and carries a strict Content
+Security Policy and `no-store`. Home Assistant may show the pages in its frame, and no
+other site may. An error shows as a page to a browser and as JSON to anything else.
 
-In the Home Assistant app the signing in is Home Assistant's: `/setup`, `/login`,
-`/logout` and `/account` do not exist, and every request but those for `/health` and
-`/callbacks/{token}` is refused with a 403 unless it comes from Home Assistant's proxy
-and the proxy names the administrators' group among those of the person asking. A form
-there passes the checks below, except that an `Origin` of `null` is let through, which
-Home Assistant's own headers make a browser send, and Home Assistant may show the pages
-in its frame.
-
-**At each start, and on every page**
+**Every request**
 
 ```mermaid
 flowchart TD
-    S(["Each start of the server: the first,<br/>and each after a save"]) --> PW{"[ui] password_hash<br/>in secrets.toml?"}
-    PW -->|"yes"| NOCODE(["No setup code"])
-    PW -->|"no"| CODE{"A code from an earlier start<br/>of this same process?"}
-    CODE -->|"no"| NEW["A new code: ten random digits,<br/>written as two groups of five"] --> LOG
-    CODE -->|"yes, kept"| LOG(["Logged as a warning: open /setup on the<br/>port and enter the setup code. Whoever can<br/>read the log is trusted with the service already"])
-    REQ(["GET a page: /, /settings, /targets,<br/>/triggers and a trigger's own page,<br/>/history, /account"]) --> G1{"Password set?"}
-    G1 -->|"no"| TOSETUP["303 to /setup"]
-    G1 -->|"yes"| G2{"Session cookie signed for the<br/>stored hash and not expired?"}
-    G2 -->|"no"| TOLOGIN["303 to /login"]
-    G2 -->|"yes"| PAGE["200, setting the CSRF cookie to the<br/>browser's own token or a new one:<br/>HttpOnly, SameSite Strict, Secure over HTTPS"]
-    FRAG(["The parts a page fetches in place:<br/>/status/sources, /status/sources/{source}/data,<br/>/probes/{id}, /settings/email/test,<br/>/targets/{id}/webhook-id"]) --> FS{"Signed in?"}
-    FS -->|"no"| F403["403"]
-    FS -->|"yes"| F200["200"]
-    OPEN(["Never behind the login: /health,<br/>/callbacks/{token}, /ui/boot,<br/>/static, /setup, /login, /logout"])
+    R(["Any request"]) --> OPEN{"For /health or<br/>/callbacks/{token}?"}
+    OPEN -->|"yes"| ANY(["Answered for whoever can reach the port.<br/>A callback's token is its own authentication"])
+    OPEN -->|"no"| PEER{"Does the connection come from 172.30.32.2,<br/>Home Assistant's proxy? The address<br/>itself decides, never a header"}
+    PEER -->|"no"| X403A["403: open stormhook from<br/>Home Assistant's sidebar"]
+    PEER -->|"yes"| ADMIN{"One X-Remote-User-Groups header,<br/>naming system-admin?"}
+    ADMIN -->|"no"| X403B["403: only an administrator of<br/>Home Assistant can open stormhook"]
+    ADMIN -->|"yes"| UNDER["Take the path the pages are shown under from<br/>X-Forwarded-Prefix, if it is a plain path.<br/>Every link, redirect and cookie carries it"]
+    UNDER --> PAGE(["The page, or the part of one fetched in place.<br/>A page sets the CSRF cookie to the browser's<br/>own token or a new one: HttpOnly,<br/>SameSite Strict, Secure over HTTPS"])
 ```
 
 **Every form**
 
-Every form that changes anything passes these checks first, the login and setup forms
-included, since anyone who can reach the port can post them. Each page then checks the
-session itself where it needs one, as the charts below show.
+Every form that changes anything passes these checks first. Home Assistant puts
+`no-referrer` on every page it passes on, so a browser posts each form with an `Origin`
+of `null`. That is let through, and the form's token decides.
 
 ```mermaid
 flowchart TD
     F(["A form posted to any page"]) --> SF{"Sec-Fetch-Site sent, and not<br/>same-origin or none?"}
     SF -->|"yes"| X403A["403: this form came from another site"]
-    SF -->|"no"| OR{"Origin sent, and its host not<br/>the request's Host?"}
+    SF -->|"no"| OR{"Origin sent and not null, the browser not<br/>saying same-origin, and its host neither the<br/>request's Host nor its X-Forwarded-Host?"}
     OR -->|"yes"| X403A
     OR -->|"no"| SZ{"A body over 64 KiB? A declared length<br/>over it is refused at once, a longer body<br/>as it arrives, before it is all held"}
     SZ -->|"yes"| X413["413: this form is too big"]
     SZ -->|"no"| RDF["Read as a form: at most 200 fields, no files"]
-    RDF --> CS{"The form's csrf field equals the<br/>stormhook_csrf cookie?<br/>compared in constant time"}
+    RDF --> CS{"The form's csrf field equals the<br/>stormhook_app_csrf cookie?<br/>compared in constant time"}
     CS -->|"no, or either missing"| X403B["403: this form has expired,<br/>reload the page and try again"]
     CS -->|"yes"| GO(["On to the page's own handling"])
-```
-
-**Setting the first password: `POST /setup`**
-
-```mermaid
-flowchart TD
-    P(["POST /setup: code, password, again"]) --> FC["The form checks pass"]
-    FC --> LK["Take the save lock, so tries sent all at once<br/>go one at a time and are held back as they come"]
-    LK --> TW{"This address, or every address<br/>together, made to wait?"}
-    TW -->|"yes"| X429["429: too many wrong tries,<br/>wait N seconds"]
-    TW -->|"no"| RD["Read the files"]
-    RD --> HAS{"A password set already?"}
-    HAS -->|"yes"| TOL["303 to /login"]
-    HAS -->|"no"| CODE{"The setup code, still unspent?<br/>only the digits entered count,<br/>compared in constant time"}
-    CODE -->|"no"| BAD["Counted as a wrong try, logged<br/>without what was entered"] --> X400A["400: that is not the setup code,<br/>it is in stormhook's log"]
-    CODE -->|"yes"| PWP{"Both passwords the same,<br/>10 to 256 characters?"}
-    PWP -->|"no"| X400B["400, saying which"]
-    PWP -->|"yes"| HASH["scrypt off the event loop: N = 16384, r = 8,<br/>p = 1, a 16-byte salt, a 32-byte hash"]
-    HASH --> SAVE["Write secrets.toml with [ui] password_hash,<br/>then config.toml, each atomically"]
-    SAVE -.->|"disk refuses"| X500["500: the password could not be saved"]
-    SAVE --> DONE["The setup code is spent; this address's and<br/>the total's wrong tries are cleared.<br/>No restart: nothing polled has changed"]
-    DONE --> IN["303 to /, with a session cookie"]
-```
-
-**Signing in: `POST /login`**
-
-```mermaid
-flowchart TD
-    L(["POST /login: password"]) --> FC["The form checks pass"]
-    FC --> WHO["Who is trying: the client address,<br/>or for IPv6 its /64, which one host may fill"]
-    WHO --> TW{"Made to wait? the longer of this<br/>address's wait and the total's"}
-    TW -->|"yes"| X429["429: too many wrong tries,<br/>wait N seconds"]
-    TW -->|"no"| HAS{"A password set?"}
-    HAS -->|"no"| TOS["303 to /setup"]
-    HAS -->|"yes"| CNT["Counted as a wrong try before it is checked,<br/>so tries sent all at once are held back as they come"]
-    CNT --> SEM["Wait for one of two check slots: each scrypt<br/>takes 16 MiB and runs off the event loop,<br/>so polling goes on"]
-    SEM --> CHK{"Matches the stored hash?<br/>over 256 characters never does"}
-    CHK -->|"no"| X400["400: that password is not right,<br/>logged without it"]
-    CHK -->|"yes"| CLR["This address's tries and the total cleared"]
-    CLR --> COOK["Session cookie stormhook_session: an expiry<br/>7 days on, signed with HMAC-SHA256 over the<br/>stored hash and the expiry, by a key derived<br/>from callback.key. HttpOnly, SameSite Strict,<br/>Secure over HTTPS"]
-    COOK --> R303["303 to /"]
-    subgraph THR["The throttle: in memory, kept across saves, forgotten when the process restarts"]
-        T1["From the 5th wrong try from one address:<br/>a wait of 2 s, doubling with each one more,<br/>up to 15 minutes"]
-        T2["From the 25th from all addresses<br/>together: the same, for everyone"]
-    end
-```
-
-**A new password, and signing out: `POST /account` and `POST /logout`**
-
-```mermaid
-flowchart TD
-    A(["POST /account: current, password, again"]) --> FC["The form checks pass"]
-    FC --> LK["Take the save lock, so tries waiting on it<br/>are held back once earlier ones fail"]
-    LK --> RD["Read the files"]
-    RD --> TW{"Made to wait? looked at after the read,<br/>so a login's try counted meanwhile holds this one back"}
-    TW -->|"yes"| X429["429"]
-    TW -->|"no"| SI{"Signed in?"}
-    SI -->|"no"| X403["403: sign in first"]
-    SI -->|"yes"| CNT["Counted as a wrong try, then the current<br/>password checked in a check slot"]
-    CNT -->|"wrong"| X400A["400: the current password is not right"]
-    CNT -->|"right"| CLR["Tries cleared"] --> NP{"New password the same twice,<br/>10 to 256 characters?"}
-    NP -->|"no"| X400B["400, saying which"]
-    NP -->|"yes"| SAVE["Hash it, write both files"]
-    SAVE -.->|"disk refuses"| X500["500: not saved"]
-    SAVE --> OTHERS["Every older session cookie was signed<br/>over the old hash, so every other browser<br/>is signed out at its next request"]
-    OTHERS --> NEWC["303 to /, with a new session cookie<br/>for this browser. No restart"]
-    LO(["POST /logout"]) --> LFC["The form checks pass"] --> DEL["Delete the session cookie,<br/>303 to /login"]
 ```
 
 ## 6. Editing settings, targets and triggers
@@ -499,9 +450,7 @@ flowchart TD
     FC --> LK["Take the save lock: one save at a time,<br/>since each reads both files and writes them back"]
     LK --> RD["Read both files from disk"]
     RD -.->|"a file the loader refuses"| X500A["500: the configuration cannot be read,<br/>naming the file and the setting"]
-    RD --> SI{"Signed in?"}
-    SI -->|"no"| X403["403: sign in first"]
-    SI -->|"yes"| DATA["Both files as plain data, secrets included"]
+    RD --> DATA["Both files as plain data, secrets included"]
     DATA --> CH["Apply the form to one file or both. A trigger's<br/>fields are gathered as text, for the models<br/>to check, a number included"]
     CH --> REF{"Refused by the page's own rule?"}
     REF -->|"a name another has, one that no longer<br/>exists, a target a trigger still uses,<br/>a new target with no URL, or the SMTP<br/>or MQTT password not entered again"| X400
@@ -540,7 +489,7 @@ flowchart TD
     PB -->|"no"| PNEW["The new password is saved"]
     PB -->|"yes"| SAME{"The same SMTP host, port,<br/>security and username as saved?"}
     SAME -->|"yes"| PKEEP["The saved password is kept"]
-    SAME -->|"no"| PX["400: enter the password again for a new<br/>server, port, security or username, so a<br/>session cannot send the saved password<br/>somewhere new, or in the clear"]
+    SAME -->|"no"| PX["400: enter the password again for a new<br/>server, port, security or username, so nobody<br/>at the pages can send the saved password<br/>somewhere new, or in the clear"]
 ```
 
 The MQTT form, `POST /settings/mqtt`, treats its login the same way: a blank password
@@ -552,17 +501,16 @@ login, and saves those.
 
 **Starting again in the same process, and the page that moves on**
 
-A save asks for a restart rather than changing the running service. The process stays,
-and so do the setup code and the login throttle; everything else starts as at a real
-start, section 2 included.
+A save asks for a restart rather than changing the running service. The process stays;
+everything else starts as at a real start, section 2 included.
 
 ```mermaid
 flowchart TD
     R(["A save succeeded: ui.restart(),<br/>1 s after the saved page is answered"]) --> EX["The server is told to exit: uvicorn stops<br/>taking connections and lets open requests<br/>finish, the saved page among them"]
-    EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed are<br/>dropped with a log line, the MQTT sensors are left<br/>unavailable or cleared, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
+    EX --> LS["The lifespan ends: tests under way are stopped,<br/>polling is cancelled, reports not yet emailed and<br/>notifications about an automation not yet made are<br/>dropped with a log line each, the MQTT sensors are left<br/>unavailable or cleared, clients are closed,<br/>saves of callbacks.json finished, history.json<br/>written. A delivery being tried stays in its outbox"]
     LS --> LOOP{"main(): asked to start again?"}
     LOOP -->|"no: stopped by a signal"| QUIT(["Return"])
-    LOOP -->|"polling stopped by itself"| ERR(["Exit with an error, so a<br/>restart policy starts it again"])
+    LOOP -->|"polling stopped by itself"| ERR(["Exit with an error, so Home Assistant's<br/>Watchdog, where it is on, starts it again"])
     LOOP -->|"yes"| RL["Logged: starting again with the saved<br/>settings. Both files read again"]
     RL -.->|"refused by the loader"| X(["Exit, naming the file and the setting"])
     RL --> NEW["A new service and pollers: outboxes, callbacks.json<br/>and history.json read again, the counts in /health<br/>from 0, and a new boot id"]
@@ -591,9 +539,7 @@ system clock.
 ```mermaid
 flowchart TD
     B(["Send a test: POST /triggers/{id}/test,<br/>sent by htmx"]) --> FC["The form checks pass"]
-    FC --> SI{"Signed in?"}
-    SI -->|"no"| X403["403: sign in first"]
-    SI -->|"yes"| TG{"The trigger exists?"}
+    FC --> TG{"The trigger exists?"}
     TG -->|"no"| X404["404: no such trigger"]
     TG -->|"yes"| FULL{"20 tests remembered, none finished?<br/>A finished one is forgotten after 10 minutes,<br/>or sooner, oldest first, to make room"}
     FULL -->|"yes"| BUSY["200: too many tests are waiting on a<br/>callback; try again once one ends"]
